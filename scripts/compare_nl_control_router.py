@@ -63,22 +63,60 @@ def changes(before: GenerationRequest, after: GenerationRequest) -> dict[str, st
     return {f: getattr(after, f) for f in FIELDS if getattr(after, f) != getattr(before, f)}
 
 
-def live_caller():
-    """Real HTTP call. Only reachable behind --live, and it is billed."""
-    import urllib.request
+def _read_key() -> str:
+    """Read the key without it ever reaching argv, output, or a log line.
 
+    A file path is safer than passing the secret itself: ``TYPESAFE_API_KEY``
+    still works, but a path in ``TYPESAFE_API_KEY_FILE`` keeps the value out of
+    the environment block that any child process can read.
+    """
+    path = os.environ.get(f"{API_KEY_ENV}_FILE")
+    if path:
+        return Path(path).read_text(encoding="utf-8").strip()
     key = os.environ.get(API_KEY_ENV)
     if not key:
-        raise SystemExit(f"--live needs {API_KEY_ENV} in the environment")
+        raise SystemExit(f"--live needs {API_KEY_ENV} or {API_KEY_ENV}_FILE")
+    return key.strip()
+
+
+def live_caller(stats: list[dict]):
+    """Real HTTP call. Only reachable behind --live, and it is billed.
+
+    Every error message is scrubbed of the key before it leaves this function:
+    servers echo request material, and an exception string is the easiest way
+    for a secret to end up in a log.
+    """
+    import time
+    import urllib.error
+    import urllib.request
+
+    key = _read_key()
+
+    def scrub(text: str) -> str:
+        return text.replace(key, "<redacted>") if key else text
 
     def call(payload):
         body = json.dumps(payload).encode()
-        req = urllib.request.Request(
+        request = urllib.request.Request(
             "https://api.typesafe.ai/v1/systemone", data=body,
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
         )
-        with urllib.request.urlopen(req, timeout=30) as response:
-            return json.loads(response.read())
+        started = time.perf_counter()
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                parsed = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            detail = scrub(exc.read().decode("utf-8", "replace")[:400])
+            # 401/402/429 are not worth retrying; surface the status and stop.
+            raise RuntimeError(f"HTTP {exc.code}: {detail}") from None
+        except Exception as exc:
+            raise RuntimeError(scrub(f"{type(exc).__name__}: {exc}")) from None
+        stats.append({
+            "latency_ms": (time.perf_counter() - started) * 1000,
+            "usage": parsed.get("usage"),
+            "model": parsed.get("model"),
+        })
+        return parsed
 
     return call
 
@@ -88,23 +126,33 @@ def main(argv=None) -> int:
     parser.add_argument("--live", action="store_true",
                         help="call the real API (billed; requires an API key)")
     parser.add_argument("--show-payload", action="store_true")
+    parser.add_argument("--only", help="comma-separated instruction substrings to run")
+    parser.add_argument("--limit", type=int, help="hard cap on live calls")
     args = parser.parse_args(argv)
 
-    call = live_caller() if args.live else None
+    cases = CASES
+    if args.only:
+        wanted = [w.strip() for w in args.only.split(",") if w.strip()]
+        cases = [c for c in CASES if any(w in c[0] for w in wanted)]
+    if args.limit is not None:
+        cases = cases[: args.limit]
+
+    stats: list[dict] = []
+    call = live_caller(stats) if args.live else None
 
     if args.show_payload:
         print(json.dumps(build_request_payload("숨 쉴 틈을 좀 줘", make_request("dense", "mid"),
                                                fields=FIELDS), ensure_ascii=False, indent=2))
         print()
 
-    width = max(len(c[0]) for c in CASES)
+    width = max(len(c[0]) for c in cases)
     header = f"{'instruction':<{width}}  {'now':<13} {'expected':<26} {'rules':<26}"
     if call:
         header += f" {'jev':<26}"
     print(header)
 
     tally = {"rules": [0, 0, 0], "jev": [0, 0, 0]}  # correct, wrong, missed
-    for text, (density, energy), expected in CASES:
+    for text, (density, energy), expected in cases:
         request = make_request(density, energy)
         results = {"rules": changes(request, route_with_rules(text, request).request)}
         if call:
@@ -127,13 +175,19 @@ def main(argv=None) -> int:
         print(row)
 
     print()
-    total = len(CASES)
+    total = len(cases)
     for name in ("rules",) + (("jev",) if call else ()):
         correct, wrong, missed = tally[name]
         print(f"{name:<6} correct {correct}/{total} ({correct / total * 100:.0f}%)  "
               f"wrong {wrong}  held-when-it-should-act {missed}")
     if not call:
         print("\njev column omitted: no live call was made. A mocked answer is not a measurement.")
+    elif stats:
+        latencies = sorted(s["latency_ms"] for s in stats)
+        tokens = sum((s["usage"] or {}).get("input_tokens") or 0 for s in stats)
+        print(f"\ncalls {len(stats)}  model {stats[0]['model']}  "
+              f"latency p50 {latencies[len(latencies) // 2]:.0f}ms max {latencies[-1]:.0f}ms  "
+              f"input_tokens {tokens}")
     return 0
 
 
