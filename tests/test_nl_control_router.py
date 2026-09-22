@@ -197,3 +197,50 @@ class ConstantsTests(unittest.TestCase):
     def test_documented_endpoint_and_env_var(self):
         self.assertEqual("https://api.typesafe.ai/v1/systemone", API_URL)
         self.assertEqual("TYPESAFE_API_KEY", API_KEY_ENV)
+
+
+class FloorSweepTests(unittest.TestCase):
+    """One paid run must be enough to score every floor we might pick."""
+
+    def _raw(self):
+        # Shapes match what --save-raw writes; values are synthetic, not Jev output.
+        return [
+            # Correct at any floor: confident and right.
+            {"instruction": "더 성기게", "current": {"density": "medium", "energy": "mid"},
+             "expected": {"density": "sparse"},
+             "response": {"answers": {"density": answer("sparse", 0.95),
+                                      "energy": answer(UNCHANGED, 0.9)}}},
+            # Wrong but unsure: a higher floor should turn this into a hold.
+            {"instruction": "너무 정신없어", "current": {"density": "dense", "energy": "mid"},
+             "expected": {"density": "medium"},
+             "response": {"answers": {"density": answer("sparse", 0.55),
+                                      "energy": answer(UNCHANGED, 0.9)}}},
+            # Wrong and confident: no floor can save this one.
+            {"instruction": "조용하지만 강하게", "current": {"density": "medium", "energy": "mid"},
+             "expected": {},
+             "response": {"answers": {"density": answer(UNCHANGED, 0.9),
+                                      "energy": answer("high", 0.97)}}},
+        ]
+
+    def test_raising_the_floor_converts_unsure_wrongs_into_holds(self):
+        from scripts.compare_nl_control_router import score_at_floor
+
+        raw = self._raw()
+        self.assertEqual((1, 2, 0), score_at_floor(raw, 0.5))
+        # Above 0.55 the unsure wrong answer is held instead of applied.
+        self.assertEqual((1, 1, 1), score_at_floor(raw, 0.6))
+        # Above 0.95 even the correct one is held; nothing is applied.
+        self.assertEqual((1, 0, 2), score_at_floor(raw, 0.99))
+
+    def test_replay_makes_no_network_call(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from scripts.compare_nl_control_router import replay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "raw.json"
+            path.write_text(json.dumps(self._raw()), encoding="utf-8")
+            # No `call` is involved anywhere in this path.
+            self.assertEqual(0, replay(path, sweep=True, floor=None))

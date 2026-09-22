@@ -21,7 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from inference.app.schemas import GenerationRequest
-from inference.control.nl_router import API_KEY_ENV, build_request_payload, route_instruction
+from inference.control.nl_router import (
+    API_KEY_ENV,
+    DEFAULT_CONFIDENCE_FLOOR,
+    build_request_payload,
+    interpret_response,
+    route_instruction,
+)
 from inference.control.rule_baseline import route_with_rules
 
 # (instruction, (density, energy), expected changes; {} means "must hold")
@@ -121,6 +127,55 @@ def live_caller(stats: list[dict]):
     return call
 
 
+def _confidences(entry: dict) -> str:
+    """Per-field confidence, so a wrong answer can be told from an unsure one."""
+    parts = [f"{d['field'][:3]}={d['confidence']:.2f}"
+             for d in entry["decisions"] if d.get("confidence") is not None]
+    return " ".join(parts) or "-"
+
+
+def score_at_floor(raw: list[dict], floor: float) -> tuple[int, int, int]:
+    """Re-score saved answers at a different floor. No network call."""
+    correct = wrong = missed = 0
+    for entry in raw:
+        request = make_request(**entry["current"])
+        routed = interpret_response(entry["response"], request, confidence_floor=floor)
+        got = changes(request, routed.request)
+        expected = entry["expected"]
+        if got == expected:
+            correct += 1
+        elif not got:
+            missed += 1
+        else:
+            wrong += 1
+    return correct, wrong, missed
+
+
+def replay(path: Path, *, sweep: bool, floor: float | None) -> int:
+    """Answer the confidence-floor question from one paid run."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    total = len(raw)
+    floors = [f / 100 for f in range(0, 100, 5)] if sweep else [
+        DEFAULT_CONFIDENCE_FLOOR if floor is None else floor
+    ]
+    print(f"replay {path} ({total} saved answers, no network call)\n")
+    print(f"{'floor':<8}{'correct':<10}{'wrong':<9}{'held':<8}")
+    best = None
+    for value in floors:
+        correct, wrong, missed = score_at_floor(raw, value)
+        print(f"{value:<8.2f}{correct:<10}{wrong:<9}{missed:<8}")
+        # A wrong knob change mid-performance is worse than no change, so rank
+        # by fewest wrong first and only then by most correct.
+        key = (wrong, -correct)
+        if best is None or key < best[0]:
+            best = (key, value, correct, wrong, missed)
+    if sweep and best:
+        _key, value, correct, wrong, missed = best
+        print(f"\nfewest-wrong floor {value:.2f}: correct {correct}/{total}  "
+              f"wrong {wrong}  held {missed}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true",
@@ -128,7 +183,18 @@ def main(argv=None) -> int:
     parser.add_argument("--show-payload", action="store_true")
     parser.add_argument("--only", help="comma-separated instruction substrings to run")
     parser.add_argument("--limit", type=int, help="hard cap on live calls")
+    parser.add_argument("--save-raw", type=Path,
+                        help="write the raw answers to JSON so floors can be swept later")
+    parser.add_argument("--replay", type=Path,
+                        help="re-score a saved --save-raw file; makes no network call")
+    parser.add_argument("--floor", type=float, default=None,
+                        help=f"confidence floor (default {DEFAULT_CONFIDENCE_FLOOR})")
+    parser.add_argument("--sweep", action="store_true",
+                        help="with --replay, score every floor from 0.0 to 0.95")
     args = parser.parse_args(argv)
+
+    if args.replay:
+        return replay(args.replay, sweep=args.sweep, floor=args.floor)
 
     cases = CASES
     if args.only:
@@ -148,16 +214,33 @@ def main(argv=None) -> int:
     width = max(len(c[0]) for c in cases)
     header = f"{'instruction':<{width}}  {'now':<13} {'expected':<26} {'rules':<26}"
     if call:
-        header += f" {'jev':<26}"
+        header += f" {'jev':<26} {'confidence':<22}"
     print(header)
 
+    floor = DEFAULT_CONFIDENCE_FLOOR if args.floor is None else args.floor
+    raw: list[dict] = []
     tally = {"rules": [0, 0, 0], "jev": [0, 0, 0]}  # correct, wrong, missed
     for text, (density, energy), expected in cases:
         request = make_request(density, energy)
         results = {"rules": changes(request, route_with_rules(text, request).request)}
         if call:
-            routed = route_instruction(text, request, call=call, fields=FIELDS)
+            captured: dict = {}
+
+            def capturing_call(payload, _sink=captured):
+                response = call(payload)
+                _sink.update(response)
+                return response
+
+            routed = route_instruction(text, request, call=capturing_call,
+                                       fields=FIELDS, confidence_floor=floor)
             results["jev"] = changes(request, routed.request)
+            # Keep the untouched answers: a floor is a post-hoc decision, so one
+            # paid run should be enough to score every floor we might pick.
+            raw.append({"instruction": text, "current": {"density": density, "energy": energy},
+                        "expected": expected, "response": dict(captured),
+                        "decisions": [{"field": d.field, "proposed": d.proposed,
+                                       "applied": d.applied, "confidence": d.confidence,
+                                       "reason": d.reason} for d in routed.decisions]})
 
         for name, got in results.items():
             correct, wrong, missed = tally[name]
@@ -171,7 +254,7 @@ def main(argv=None) -> int:
         row = (f"{text:<{width}}  {density + '/' + energy:<13} "
                f"{str(expected or 'hold'):<26} {str(results['rules'] or 'hold'):<26}")
         if call:
-            row += f" {str(results['jev'] or 'hold'):<26}"
+            row += f" {str(results['jev'] or 'hold'):<26} {_confidences(raw[-1]):<22}"
         print(row)
 
     print()
@@ -187,7 +270,12 @@ def main(argv=None) -> int:
         tokens = sum((s["usage"] or {}).get("input_tokens") or 0 for s in stats)
         print(f"\ncalls {len(stats)}  model {stats[0]['model']}  "
               f"latency p50 {latencies[len(latencies) // 2]:.0f}ms max {latencies[-1]:.0f}ms  "
-              f"input_tokens {tokens}")
+              f"input_tokens {tokens}  floor {floor:.2f}")
+        if args.save_raw:
+            args.save_raw.write_text(json.dumps(raw, ensure_ascii=False, indent=2),
+                                     encoding="utf-8")
+            print(f"raw answers -> {args.save_raw}  "
+                  f"(replay with --replay {args.save_raw} --sweep, no further calls)")
     return 0
 
 
