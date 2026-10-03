@@ -837,6 +837,9 @@ def main(argv=None):
     parser.add_argument("--comp-style", choices=["shell", "varied"], default="shell",
                         help="with --comp: shell = root-3rd-7th on beat 1 / & of 3 (#1620); varied = half-bar "
                              "figures with rootless voice leading (docs/experiments/COMPING.md)")
+    parser.add_argument("--comp-octave-move", action="store_true",
+                        help="with --comp: a comp note the solo plays at the same time moves an octave "
+                             "(E2-E4) instead of being dropped, keeping the chord's 3rd / 7th")
     parser.add_argument("--candidates", type=int, default=1, metavar="N",
                         help="generate N candidates per sub-block from the same primer and keep the fixed "
                              "ranker's pick (docs/experiments/CANDIDATE_SELECT.md); 1 = off")
@@ -1177,7 +1180,8 @@ def main(argv=None):
                     line_filter = lambda ns, t0=block_start: breath(ns, t0)
                 trace: dict = {}
                 tokens_out = render_block(tokens_out, lookahead_ms=sub_duration * 1000, comp_notes=comp,
-                                          stats=render_stats, line_filter=line_filter, trace=trace)
+                                          stats=render_stats, line_filter=line_filter, trace=trace,
+                                          octave_move=args.comp_octave_move)
                 if comp is not None:
                     # Per generated block (not per adopted block): planned vs emitted comp (#1647 review M1).
                     comp_trace[bar_index * args.chord_blocks_per_bar + sub_index] = {"chord": chord, **trace}

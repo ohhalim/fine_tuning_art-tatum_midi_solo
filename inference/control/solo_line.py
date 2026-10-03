@@ -107,7 +107,11 @@ def _note_row(n) -> list:
     return [int(n.pitch), round(float(n.start), 4), round(float(n.end), 4), int(n.velocity)]
 
 
-def solo_with_comp_tokens(tokens, comp_notes, line_filter=None, trace: dict | None = None) -> list[int]:
+COMP_OCTAVE_RANGE = (40, 64)      # where a clashing comp note may move (E2-E4)
+
+
+def solo_with_comp_tokens(tokens, comp_notes, line_filter=None, trace: dict | None = None,
+                          octave_move: bool = False) -> list[int]:
     """Top line plus ``comp_notes`` (e.g. the chord guide voicing), same total length.
 
     A comp note is left out only when the top line holds the same pitch at an
@@ -127,16 +131,28 @@ def solo_with_comp_tokens(tokens, comp_notes, line_filter=None, trace: dict | No
 
     def clashes(c) -> bool:
         return any(m.pitch == c.pitch and m.start < c.end and c.start < m.end for m in line)
-    comp, dropped = [], {}
+    comp, dropped, moved = [], {}, 0
     for n in comp_notes:
-        reason = "past_block_end" if n.start >= limit else "same_pitch_overlap" if clashes(n) else None
-        if reason:
-            dropped[reason] = dropped.get(reason, 0) + 1
+        if n.start >= limit:
+            dropped["past_block_end"] = dropped.get("past_block_end", 0) + 1
             continue
-        comp.append(pretty_midi.Note(velocity=n.velocity, pitch=n.pitch, start=n.start, end=min(n.end, limit)))
+        pitch = n.pitch
+        if clashes(n) and octave_move:
+            # Keep the pitch class (the 3rd / 7th that tells the chord), an octave away (#1649 follow-up)
+            taken = {c.pitch for c in comp_notes if c is not n and c.start == n.start}
+            for alt in (n.pitch - 12, n.pitch + 12):
+                probe = pretty_midi.Note(velocity=n.velocity, pitch=alt, start=n.start, end=n.end)
+                if COMP_OCTAVE_RANGE[0] <= alt <= COMP_OCTAVE_RANGE[1] and alt not in taken and not clashes(probe):
+                    pitch, moved = alt, moved + 1
+                    break
+        if pitch == n.pitch and clashes(n):
+            dropped["same_pitch_overlap"] = dropped.get("same_pitch_overlap", 0) + 1
+            continue
+        comp.append(pretty_midi.Note(velocity=n.velocity, pitch=pitch, start=n.start, end=min(n.end, limit)))
     if trace is not None:                            # where each planned comp note went (#1647 review M1)
         trace.update(planned=[_note_row(n) for n in comp_notes], emitted=[_note_row(n) for n in comp],
-                     dropped=dropped, clipped=sum(1 for n in comp_notes if n.start < limit < n.end))
+                     dropped=dropped, octave_moved=moved,
+                     clipped=sum(1 for n in comp_notes if n.start < limit < n.end))
     notes = sorted(line + comp, key=lambda n: (n.start, n.pitch))
     if not notes and line_filter is None:
         return tokens
@@ -150,7 +166,7 @@ def solo_with_comp_tokens(tokens, comp_notes, line_filter=None, trace: dict | No
 
 
 def render_block(tokens, *, lookahead_ms: float, comp_notes=None, stats: dict | None = None,
-                 line_filter=None, trace: dict | None = None) -> list[int]:
+                 line_filter=None, trace: dict | None = None, octave_move: bool = False) -> list[int]:
     """What to schedule for a generated block under --solo-line / --comp.
 
     Astra review: the raw model block is validated first. An invalid raw block
@@ -171,7 +187,7 @@ def render_block(tokens, *, lookahead_ms: float, comp_notes=None, stats: dict | 
         stats["raw_invalid"] = stats.get("raw_invalid", 0) + 1
         trace.update(outcome="raw_invalid", emitted=[])
         return raw
-    rendered = (solo_with_comp_tokens(raw, comp_notes, line_filter, trace) if comp_notes
+    rendered = (solo_with_comp_tokens(raw, comp_notes, line_filter, trace, octave_move) if comp_notes
                 else solo_line_tokens(raw, line_filter))
     if not valid(rendered):
         stats["rendered_invalid"] = stats.get("rendered_invalid", 0) + 1

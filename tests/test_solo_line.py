@@ -173,6 +173,19 @@ class CompTraceTest(unittest.TestCase):
         self.assertEqual(trace["dropped"], {"same_pitch_overlap": 1})
         self.assertEqual([r[0] for r in trace["emitted"]], [53])
 
+    def test_octave_move_keeps_the_pitch_class_instead_of_dropping(self) -> None:
+        trace = {}
+        out = render_block(self.block(), lookahead_ms=940, comp_notes=[note(62, 0.0, 0.3, 50), note(53, 0.0, 0.3, 50)],
+                           trace=trace, octave_move=True)
+        # the solo top line has 72 at 0-0.3; comp 62 does not clash, so nothing moves
+        self.assertEqual(trace["octave_moved"], 0)
+        trace = {}
+        out = render_block(self.block(), lookahead_ms=940, comp_notes=[note(74, 0.3, 0.5, 50), note(53, 0.3, 0.5, 50)],
+                           trace=trace, octave_move=True)
+        self.assertEqual((trace["octave_moved"], trace["dropped"]), (1, {}))
+        self.assertEqual(sorted(r[0] for r in trace["emitted"]), [53, 62])      # 74 -> 62, same pitch class
+        self.assertTrue(validate_generated_token_block(out, lookahead_ms=940, allow_rest_bar=True)["valid"])
+
     def test_past_block_end_and_clip(self) -> None:
         trace = {}
         render_block(self.block(), lookahead_ms=940, comp_notes=[note(53, 0.95, 1.2, 50), note(55, 0.8, 1.5, 50)],
