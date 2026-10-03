@@ -834,6 +834,9 @@ def main(argv=None):
     parser.add_argument("--comp", action="store_true",
                         help="with --solo-line: short shell-voicing hits (root, 3rd, 7th) on beat 1 and "
                              "the & of 3 so the progression stays audible")
+    parser.add_argument("--register-continuity", action="store_true",
+                        help="with --solo-line: move each block's top line by octaves so it starts nearest "
+                             "the previous block's last note (pitch classes and intervals kept)")
     parser.add_argument("--comp-style", choices=["shell", "varied"], default="shell",
                         help="with --comp: shell = root-3rd-7th on beat 1 / & of 3 (#1620); varied = half-bar "
                              "figures with rootless voice leading (docs/experiments/COMPING.md)")
@@ -950,6 +953,8 @@ def main(argv=None):
         parser.error("--candidates does not combine with --pattern-cache (the cache keeps per-run state)")
     if args.candidates > 1 and args.chord_blocks_per_bar < 2:
         parser.error("--candidates works on the sub-block path: --chord-primer --chord-blocks-per-bar 2")
+    if args.register_continuity and not args.solo_line:
+        parser.error("--register-continuity goes with --solo-line")
     if args.phrase_breath and not args.solo_line:
         parser.error("--phrase-breath goes with --solo-line")
     if args.phrase_breath < 0:
@@ -1052,6 +1057,10 @@ def main(argv=None):
         candidate_stats: dict = {}         # --candidates: blocks ranked, candidate 0 kept, none qualified
         comp_state: dict = {}              # --comp-style varied: previous figure / voicing / chord
         comp_trace: dict = {}              # --comp: per generated block, planned / emitted / dropped comp
+        register = None
+        if args.register_continuity:
+            from inference.control.solo_line import RegisterContinuity
+            register = RegisterContinuity()
         breath = None
         if args.phrase_breath:
             from inference.control.solo_line import PhraseBreath
@@ -1172,9 +1181,14 @@ def main(argv=None):
                     comp = [pretty_midi.Note(velocity=v, pitch=p, start=s0, end=min(e0, sub_duration))
                             for p, s0, e0, v in hits if s0 < sub_duration]
                 line_filter = None
-                if breath is not None:
+                if breath is not None or register is not None:
                     block_start = (bar_index * args.chord_blocks_per_bar + sub_index) * sub_duration
-                    line_filter = lambda ns, t0=block_start: breath(ns, t0)
+
+                    def line_filter(ns, t0=block_start):
+                        # register first (it may move the line), then breath (it only drops notes)
+                        if register is not None:
+                            ns = register(ns, t0)
+                        return breath(ns, t0) if breath is not None else ns
                 trace: dict = {}
                 tokens_out = render_block(tokens_out, lookahead_ms=sub_duration * 1000, comp_notes=comp,
                                           stats=render_stats, line_filter=line_filter, trace=trace)
@@ -1364,6 +1378,7 @@ def main(argv=None):
                 report["pattern_cache_stats"] = dict(cache_stats)
             if args.solo_line and not args.fallback_only:
                 report["solo_line_render"] = dict(render_stats)
+                report["register_continuity"] = {"shifts": register.shifts} if register else None
                 report["phrase_breath"] = ({"max_notes": breath.max_notes, "rest_s": breath.rest_s,
                                             "dropped_notes": breath.dropped} if breath else None)
             report["comp"] = bool(args.comp)

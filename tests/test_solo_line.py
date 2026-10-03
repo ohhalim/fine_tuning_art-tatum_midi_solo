@@ -8,7 +8,7 @@ from unittest import mock
 import pretty_midi
 
 from inference.control import solo_line
-from inference.control.solo_line import PhraseBreath, render_block, solo_line_tokens, solo_with_comp_tokens, top_notes
+from inference.control.solo_line import PhraseBreath, RegisterContinuity, render_block, solo_line_tokens, solo_with_comp_tokens, top_notes
 from scripts.generate import encode_notes_simple
 from scripts.run_continuous_jazz import main
 from scripts.run_resident_model_probe import stage_a_musical_duration_ms, validate_generated_token_block
@@ -212,6 +212,22 @@ class GridProvenanceTest(unittest.TestCase):
             self.assertEqual(sorted(key(n) for n in dec if n.pitch >= 66), sorted(key(n) for n in alone), trial)
             got = sorted((n.pitch, round(n.start, 3), round(n.end, 3)) for n in dec if n.pitch < 66)
             self.assertEqual(got, sorted((p, round(s0, 3), round(e0, 3)) for p, s0, e0, _ in trace["emitted"]), trial)
+
+
+class RegisterContinuityTest(unittest.TestCase):
+    def test_octave_nearest_to_previous_last_note_keeping_intervals(self) -> None:
+        rc = RegisterContinuity()
+        a = rc([note(72, 0.0, 0.1), note(76, 0.1, 0.2)])                 # first block: unchanged
+        self.assertEqual([n.pitch for n in a], [72, 76])
+        b = rc([note(62, 0.0, 0.1), note(65, 0.1, 0.2), note(60, 0.2, 0.3)])   # starts 14 below 76
+        self.assertEqual([n.pitch for n in b], [74, 77, 72])            # +12: first note 2 from 76
+        self.assertEqual(rc.shifts, {0: 1, 1: 1})
+
+    def test_range_limits_the_move(self) -> None:
+        rc = RegisterContinuity(low=55, high=88)
+        rc([note(86, 0.0, 0.1)])
+        b = rc([note(70, 0.0, 0.1), note(80, 0.1, 0.2)])                # +12 would put 80 at 92 > 88
+        self.assertEqual([n.pitch for n in b], [70, 80])
 
 
 class ShellVoicingTest(unittest.TestCase):

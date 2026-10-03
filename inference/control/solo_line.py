@@ -71,6 +71,43 @@ class PhraseBreath:
         return kept
 
 
+class RegisterContinuity:
+    """Opt-in: move a block's whole top line by octaves so its first note lands nearest
+    the previous block's last note (#1652 draft).
+
+    Each half-bar block is generated from the chord guide alone, so the line jumped
+    register at block boundaries (median 9 semitones vs 2 in real bebop right hands).
+    Pitch classes and the intervals inside the block are kept, so the harmony and the
+    lick stay as generated; only the register moves, within ``low``-``high``.
+    State follows generated blocks in order (not adoption), like PhraseBreath."""
+
+    MAX_LEAP = 7          # leave leaps up to 7 semitones alone (real bebop right hands: p90 9)
+    OCTAVE_COST = 4       # semitones of leap one octave of displacement must save, so the line
+                          # does not stay pinned away from the model's own register
+
+    def __init__(self, low: int = 55, high: int = 88) -> None:
+        self.low, self.high = low, high
+        self.last = None
+        self.shifts: dict[int, int] = {}
+
+    def __call__(self, notes, block_start: float = 0.0):
+        import pretty_midi
+
+        if not notes:
+            return notes
+        k = 0
+        if self.last is not None and abs(notes[0].pitch - self.last) > self.MAX_LEAP:
+            lo, hi = min(n.pitch for n in notes), max(n.pitch for n in notes)
+            ok = [j for j in range(-3, 4) if lo + 12 * j >= self.low and hi + 12 * j <= self.high]
+            if ok:
+                k = min(ok, key=lambda j: (abs(notes[0].pitch + 12 * j - self.last) + self.OCTAVE_COST * abs(j),
+                                           abs(j)))
+        self.shifts[k] = self.shifts.get(k, 0) + 1
+        out = [pretty_midi.Note(velocity=n.velocity, pitch=n.pitch + 12 * k, start=n.start, end=n.end) for n in notes]
+        self.last = out[-1].pitch
+        return out
+
+
 def _padded(notes, total: int):
     """``notes`` encoded and padded with rest to ``total`` steps; None if they do not fit."""
     from scripts.generate import encode_notes_simple
