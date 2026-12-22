@@ -1,0 +1,422 @@
+"""Two-hand overfit of Aria on one pianist (docs/experiments/TWO_HAND_OVERFIT.md).
+
+Left hand = piano tokens, right hand = guitar tokens whose rows are copies of the piano rows plus one learned vector.
+Modes:
+  data  <midi root> <artist> <out json>            split hands, write notes per song (outside the repository)
+  train <aria repo> <ckpt> <data json> <out dir>  2,000 LoRA updates, held-out CE at 0/500/1000/2000
+  gen   <aria repo> <ckpt> <data json> <out dir>  right hand over the real left hand of the held-out excerpts
+Notes are [onset ms, end ms, pitch, velocity, hand], hand 0 = left, 1 = right.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import math
+import os
+import random
+import sys
+import time
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+HELD = ("All God's Chillun Got Rhythm", "How High The Moon", "I Know That You Know")
+HEARD = ("All God's Chillun Got Rhythm", 69500, 99500)
+EXCERPTS = {HELD[0]: 2, HELD[1]: 1, HELD[2]: 1}
+PROMPT_MS, GEN_MS = 8000, 17000
+RANK, LR, LR_MIN, LR_VEC, UPDATES, MAX_TOK, SEED = 32, 2e-4, 2e-5, 1e-3, 2000, 1023, 0
+TARGETS = ("mixed_qkv", "att_proj_linear", "ff_gate_proj", "ff_up_proj", "ff_down_proj")
+SAVE_AT = (500, 1000, 2000)
+SEG = 5000
+INST = ("piano", "guitar")
+
+
+# ---------- hands
+
+def clusters(notes, width=50):
+    out = []
+    for n in sorted(notes, key=lambda n: (n[0], n[2])):
+        if out and n[0] - out[-1][0][0] <= width:
+            out[-1].append(n)
+        else:
+            out.append([n])
+    return out
+
+
+def split_hands(notes):
+    """Hand per note: Viterbi over the split point of every onset cluster (lowest k notes = left hand)."""
+    cl = [sorted(c, key=lambda n: n[2]) for c in clusters(notes)]
+
+    def static(c, k):
+        cost = 0.0
+        for hand, part in ((0, c[:k]), (1, c[k:])):
+            if not part:
+                continue
+            span = part[-1][2] - part[0][2]
+            cost += 0.5 * max(0, span - 12) ** 2 + 4.0 * max(0, len(part) - 5)
+            mid = sum(n[2] for n in part) / len(part)
+            cost += 0.15 * (max(0, mid - 60) if hand == 0 else max(0, 60 - mid))
+        return cost
+
+    beams = [(0.0, (48.0, 72.0), (0, 0), None)]     # cost, hand centres, last times, back pointer
+    for c in cl:
+        t, new = c[0][0], []
+        for k in range(len(c) + 1):
+            st, best = static(c, k), None
+            for b in beams:
+                cen, last, cost = list(b[1]), list(b[2]), b[0] + st
+                for hand, part in ((0, c[:k]), (1, c[k:])):
+                    if part:
+                        mid = sum(n[2] for n in part) / len(part)
+                        cost += 0.12 * abs(mid - cen[hand]) / max(0.25, min(2.0, (t - last[hand]) / 500))
+                        cen[hand], last[hand] = mid, t
+                if cen[0] > cen[1]:
+                    cost += 3.0
+                if best is None or cost < best[0]:
+                    best = (cost, tuple(cen), tuple(last), (k, b[3]))
+            new.append(best)
+        beams = sorted(new, key=lambda b: b[0])[:12]
+    ks, p = [], beams[0][3]
+    while p is not None:
+        ks.append(p[0])
+        p = p[1]
+    return [[*n[:4], int(i >= k)] for c, k in zip(cl, reversed(ks)) for i, n in enumerate(c)]
+
+
+def title(path):
+    return os.path.basename(path).rsplit(".", 1)[0].split(" - Live At")[0]
+
+
+def data(midi_root, artist, out):
+    import pretty_midi
+    songs = []
+    for p in sorted(glob.glob(os.path.join(midi_root, "*", artist, "*", "*.mid*"))):
+        ns = [[round(n.start * 1000), round(n.end * 1000), n.pitch, n.velocity]
+              for i in pretty_midi.PrettyMIDI(p).instruments for n in i.notes]
+        songs.append({"title": title(p), "held": title(p) in HELD, "notes": split_hands(ns)})
+    assert {s["title"] for s in songs if s["held"]} == set(HELD)
+    with open(out, "w") as f:
+        json.dump(songs, f)
+    for s in songs:
+        rh = [n for n in s["notes"] if n[4]]
+        lh = [n for n in s["notes"] if not n[4]]
+        print(s["title"][:40], "held" if s["held"] else "", "lh", len(lh), "rh", len(rh),
+              "median", sorted(n[2] for n in lh)[len(lh) // 2], sorted(n[2] for n in rh)[len(rh) // 2])
+
+
+# ---------- tokens
+
+def order(notes):
+    return sorted(notes, key=lambda n: (n[0] // 10, n[4], n[2]))
+
+
+def note_tokens(n, t0):
+    """The three tokens of a note; onset inside its 5 s segment."""
+    on = (n[0] - t0) // 10 * 10
+    return [(INST[n[4]], n[2], max(10, min(120, round(n[3] / 10) * 10))), ("onset", on % SEG),
+            ("dur", max(10, min(5000, round((n[1] - n[0]) / 10) * 10)))]
+
+
+def to_tokens(notes, t0):
+    out, seg = [("prefix", "instrument", "piano"), ("prefix", "genre", "jazz"), "<S>"], 0
+    for n in order(notes):
+        s = (n[0] - t0) // 10 * 10 // SEG
+        out += ["<T>"] * (s - seg) + note_tokens(n, t0)
+        seg = s
+    return out
+
+
+def window(notes, rng, max_tok=MAX_TOK, start=None):
+    """Consecutive notes from a random start that fit in max_tok tokens, all with the same time origin."""
+    notes = order(notes)
+    i = rng.randrange(max(1, len(notes) - 200)) if start is None else start
+    out, seg, used = [], 0, 3
+    for n in notes[i:]:
+        s = (n[0] - notes[i][0]) // 10 * 10 // SEG
+        used += 3 + s - seg
+        if used > max_tok:
+            break
+        out.append(n)
+        seg = s
+    return out, notes[i][0]
+
+
+def shift(notes, k, hands=(0, 1)):
+    return [[n[0], n[1], n[2] + k if n[4] in hands else n[2], *n[3:]] for n in notes]
+
+
+# ---------- model
+
+class Model:
+    def __init__(self, repo, ckpt, lora_file=None):
+        sys.path.insert(0, repo)
+        import torch
+        from safetensors.torch import load_file
+        from ariautils.tokenizer import AbsTokenizer
+        from aria.config import load_model_config
+        from aria.model import ModelConfig, TransformerLM, precompute_freqs_cis
+        from aria_lora import AriaLoRA
+        self.torch, self.tok, self.dev = torch, AbsTokenizer(), torch.device("mps")
+        cfg = ModelConfig(**load_model_config(name="medium"))
+        cfg.set_vocab_size(self.tok.vocab_size)
+        cfg.grad_checkpoint = True
+        self.net = TransformerLM(cfg)
+        self.net.load_state_dict(load_file(ckpt), strict=True)
+        vocab = [self.tok.decode([i])[0] for i in range(self.tok.vocab_size)]
+        self.id = {t: i for i, t in enumerate(vocab)}
+        self.vocab = vocab
+        lh = [i for i, t in enumerate(vocab) if isinstance(t, tuple) and t[0] == INST[0]]
+        rh = [self.id[(INST[1], *vocab[i][1:])] for i in lh]
+        with torch.no_grad():
+            for w in (self.net.model.tok_embeddings.weight, self.net.lm_head.weight):
+                w[rh] = w[lh]
+        for p in self.net.parameters():
+            p.requires_grad_(False)
+        self.net.to(self.dev)
+        self.lh, self.rh = lh, rh
+        self.is_rh = torch.zeros(len(vocab), device=self.dev)
+        self.is_rh[rh] = 1.0
+        self.vec = torch.nn.ParameterDict({k: torch.nn.Parameter(torch.zeros(cfg.d_model)) for k in ("inp", "out")}).to(self.dev)
+        self.net.model.tok_embeddings.register_forward_hook(
+            lambda _m, i, o: o + self.is_rh[i[0]][..., None] * self.vec["inp"])
+        self.net.lm_head.register_forward_hook(lambda _m, i, o: o + (i[0] @ self.vec["out"])[..., None] * self.is_rh)
+        self.lora = AriaLoRA(self.net, rank=RANK, alpha=RANK, targets=TARGETS, seed=SEED, device=self.dev)
+        self.freqs = precompute_freqs_cis(seq_len=2048, n_elem=cfg.d_model // cfg.n_heads, base=500000).to(self.dev)
+        if lora_file:
+            sd = torch.load(lora_file)
+            self.lora.load_state_dict(sd["lora"])
+            self.vec.load_state_dict(sd["vec"])
+
+    def ids(self, tokens):
+        return [self.id[t] for t in tokens]
+
+    def save(self, path):
+        self.torch.save({"lora": self.lora.state_dict(), "vec": {k: v.detach().cpu() for k, v in self.vec.state_dict().items()}}, path)
+
+    def ce(self, tokens):
+        """Cross-entropy per target token after <S>, on the device."""
+        x = self.torch.tensor([self.ids(tokens)], device=self.dev)
+        lg = self.net(x[:, :-1]).float()[0]
+        return self.torch.nn.functional.cross_entropy(lg, x[0, 1:], reduction="none")[2:]
+
+    # incremental forward with a cache that can be cut back
+    def reset(self):
+        self.cache, self.n = None, 0
+
+    def feed(self, tokens):
+        """Log-probabilities after the last of `tokens`, appended at position self.n."""
+        torch = self.torch
+        from aria.model import apply_rotary_emb
+        net = self.net.model
+        ids = torch.tensor([self.ids(tokens)], device=self.dev)
+        k = ids.shape[1]
+        if self.cache is None:
+            c = net.model_config
+            shape = (2, c.n_layers, 1, c.n_heads, 2048, c.d_model // c.n_heads)
+            self.cache = torch.zeros(shape, device=self.dev)
+        h, a, b = net.tok_embeddings(ids), self.n, self.n + k
+        mask = torch.ones(k, b, dtype=torch.bool, device=self.dev).tril(a)
+        for j, m in enumerate(net.encode_layers):
+            q, key, v = m.mixed_qkv(m.norm1(h)).chunk(3, -1)
+            q, key, v = (t.reshape(1, k, m.n_heads, m.d_head).contiguous() for t in (q, key, v))
+            q, key = apply_rotary_emb(q, self.freqs[a:b]), apply_rotary_emb(key, self.freqs[a:b])
+            self.cache[0, j, :, :, a:b], self.cache[1, j, :, :, a:b] = key.transpose(1, 2), v.transpose(1, 2)
+            att = torch.nn.functional.scaled_dot_product_attention(
+                q.transpose(1, 2), self.cache[0, j, :, :, :b], self.cache[1, j, :, :, :b], attn_mask=mask)
+            h = h + m.att_proj_linear(att.transpose(1, 2).reshape(1, k, -1))
+            h = h + m._ff_block(m.norm2(h))
+        self.n = b
+        return torch.log_softmax(self.net.lm_head(net.out_layer_norm(h[:, -1:]))[0, 0].float(), -1).cpu()
+
+    def cut(self, n):
+        self.n = n
+
+
+# ---------- training
+
+def heldout_ce(m, songs, n_win=4):
+    """Mean CE of right-hand and left-hand tokens on fixed held-out windows; also with the left hand moved 6 semitones."""
+    torch, out = m.torch, {}
+    m.net.eval()
+    with torch.no_grad():
+        for name, k in (("true_lh", 0), ("lh_plus6", 6)):
+            tot = [0.0, 0.0]
+            cnt = [0, 0]
+            for s in songs:
+                if not s["held"]:
+                    continue
+                for w in range(n_win):
+                    ns, t0 = window(s["notes"], None, start=len(s["notes"]) * w // n_win)
+                    toks = to_tokens(shift(ns, k, (0,)), t0)
+                    ce = m.ce(toks).cpu().tolist()
+                    hand = None
+                    for t, c in zip(toks[3:], ce):
+                        hand = {INST[0]: 0, INST[1]: 1}.get(t[0], hand) if isinstance(t, tuple) else None
+                        if hand is not None:
+                            tot[hand] += c
+                            cnt[hand] += 1
+            out[name] = {"rh": tot[1] / cnt[1], "lh": tot[0] / cnt[0], "rh_tokens": cnt[1]}
+    m.net.train()
+    return out
+
+
+def train(repo, ckpt, data_json, out_dir, updates=UPDATES):
+    updates = int(updates)
+    os.makedirs(out_dir, exist_ok=True)
+    songs = json.load(open(data_json))
+    pool = [s for s in songs if not s["held"]]
+    m = Model(repo, ckpt)
+    torch = m.torch
+    torch.manual_seed(SEED)
+    rng = random.Random(SEED)
+    opt = torch.optim.Adam([{"params": list(m.lora.parameters()), "lr": LR}, {"params": list(m.vec.parameters()), "lr": LR_VEC}])
+    base = [g["lr"] for g in opt.param_groups]
+    log = {"updates": updates, "loss": [], "heldout": {"0": heldout_ce(m, songs)}, "lora_params": m.lora.n_params()}
+    print("0", json.dumps(log["heldout"]["0"]), flush=True)
+    m.net.train()
+    weights = [len(s["notes"]) for s in pool]
+    t = time.time()
+    for u in range(1, updates + 1):
+        f = LR_MIN / LR + (1 - LR_MIN / LR) * 0.5 * (1 + math.cos(math.pi * u / updates))
+        for g, lr in zip(opt.param_groups, base):
+            g["lr"] = lr * f
+        ns, t0 = window(rng.choices(pool, weights)[0]["notes"], rng)
+        loss = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0)).mean()
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        norm = torch.nn.utils.clip_grad_norm_([*m.lora.parameters(), *m.vec.parameters()], 1.0)
+        if not math.isfinite(loss.item()) or not math.isfinite(norm.item()):
+            raise RuntimeError(f"non-finite at {u}")
+        opt.step()
+        log["loss"].append(round(loss.item(), 4))
+        if u % 50 == 0:
+            print(u, round(sum(log["loss"][-50:]) / 50, 3), f"{(time.time() - t) / u:.2f} s/update", flush=True)
+        if u in SAVE_AT or u == updates:
+            log["heldout"][str(u)] = heldout_ce(m, songs)
+            m.save(os.path.join(out_dir, f"lora_{u}.pt"))
+            print(u, json.dumps(log["heldout"][str(u)]), flush=True)
+            json.dump(log, open(os.path.join(out_dir, "train.json"), "w"))
+
+
+# ---------- generation
+
+def excerpts(songs):
+    """Registered rule: the windows with the most right-hand notes, left hand at least 1 attack/s, heard part excluded."""
+    out, total = [], PROMPT_MS + GEN_MS
+    for s in songs:
+        if s["title"] not in EXCERPTS:
+            continue
+        ns, cand = order(s["notes"]), []
+        for t0 in range(0, ns[-1][0] - total, 1000):
+            if s["title"] == HEARD[0] and t0 < HEARD[2] and t0 + total > HEARD[1]:
+                continue
+            part = [n for n in ns if t0 <= n[0] < t0 + total]
+            lh = len(clusters([n for n in part if not n[4]])) / total * 1000
+            rh = len(clusters([n for n in part if n[4] and n[0] >= t0 + PROMPT_MS]))
+            if lh >= 1.0:
+                cand.append((-rh, t0))
+        used = []
+        for _, t0 in sorted(cand):
+            if len(used) < EXCERPTS[s["title"]] and all(abs(t0 - x) >= total for x in used):
+                used.append(t0)
+        out += [(s["title"], t0) for t0 in sorted(used)]
+    return out
+
+
+def draw(torch, logp, allowed, gen):
+    p = torch.full_like(logp, -math.inf)
+    p[allowed] = logp[allowed]
+    return int(torch.multinomial(torch.softmax(p, -1), 1, generator=gen).item())
+
+
+def generate(m, prompt, left, t0, t_end, seed=0):
+    """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
+    a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
+    left-hand event that did not happen only moves the lower time bound."""
+    torch = m.torch
+    gen = torch.Generator().manual_seed(seed)
+    start = sorted(m.rh + m.lh + [m.id["<T>"]])
+    onset = {v: m.id[("onset", v)] for v in range(0, SEG, 10)}
+    durs = [m.id[t] for t in m.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
+    left = [n for n in order(left) if t0 <= n[0] < t_end]
+    m.reset()
+    logp = m.feed(to_tokens(prompt, t0))
+    last = order(prompt)[-1][0]
+    low, seg = (last - t0) // 10 * 10, (last - t0) // SEG
+    out, i, tries = [], 0, 0
+
+    def put_left():
+        nonlocal logp, seg, low, i
+        n = left[i]
+        s = (n[0] - t0) // 10 * 10
+        logp = m.feed(["<T>"] * (s // SEG - seg) + note_tokens(n, t0))
+        seg, low, i = s // SEG, s, i + 1
+
+    while True:
+        tries += 1
+        if tries > 20000:
+            raise RuntimeError("no progress")
+        nxt = (left[i][0] - t0) // 10 * 10 if i < len(left) else t_end - t0
+        tok = m.vocab[draw(torch, logp, start, gen)]
+        if low >= (seg + 1) * SEG or tok == "<T>":
+            if nxt < (seg + 1) * SEG:
+                if i >= len(left):
+                    return out
+                put_left()
+            else:
+                logp = m.feed(["<T>"])
+                seg += 1
+                low = max(low, seg * SEG)
+            continue
+        mark, keep = m.n, logp
+        lp = m.feed([tok])
+        s = seg * SEG + m.vocab[draw(torch, lp, [onset[v] for v in range(low - seg * SEG, SEG, 10)], gen)][1]
+        again = any(n[2] == tok[1] and n[0] - t0 == s for n in out[-10:])
+        if s >= nxt or tok[0] == INST[0] or again:
+            m.cut(mark)
+            logp = keep
+            if s >= nxt:
+                if i >= len(left):
+                    return out
+                put_left()
+            elif tok[0] == INST[0]:
+                low = s + 10
+            continue
+        lp = m.feed([("onset", s % SEG)])
+        d = m.vocab[draw(torch, lp, durs, gen)][1]
+        logp = m.feed([("dur", d)])
+        out.append([t0 + s, t0 + s + d, tok[1], tok[2], 1])
+        low = s
+
+
+def grams(notes, n=8):
+    p = [x[2] for x in order(notes)]
+    iv = [b - a for a, b in zip(p, p[1:])]
+    return [tuple(iv[i:i + n - 1]) for i in range(len(iv) - n + 2)]
+
+
+def gen(repo, ckpt, data_json, out_dir, step=UPDATES):
+    songs = json.load(open(data_json))
+    m = Model(repo, ckpt, os.path.join(out_dir, f"lora_{step}.pt"))
+    m.net.eval()
+    seen = {g for s in songs if not s["held"] for g in grams([n for n in s["notes"] if n[4]])}
+    rows = []
+    with m.torch.no_grad():
+        for k, (name, t0) in enumerate(excerpts(songs)):
+            ns = [n for s in songs if s["title"] == name for n in s["notes"]]
+            mid, end = t0 + PROMPT_MS, t0 + PROMPT_MS + GEN_MS
+            prompt = [n for n in ns if t0 <= n[0] < mid]
+            left = [n for n in ns if mid <= n[0] < end and not n[4]]
+            real = [n for n in ns if mid <= n[0] < end and n[4]]
+            t = time.time()
+            new = generate(m, prompt, left, t0, end)
+            row = {"item": k, "title": name, "t0": t0, "wall_s": round(time.time() - t, 1), "rh_notes": len(new), "real_rh_notes": len(real)}
+            for tag, x in (("gen", new), ("real", real)):
+                g = grams(x)
+                row[f"{tag}_copied"] = round(sum(y in seen for y in g) / max(1, len(g)), 3)
+                row[f"{tag}_attacks_per_s"] = round(len(clusters(x)) / GEN_MS * 1000, 2)
+            rows.append({**row, "prompt": prompt, "left": left, "gen": new, "real": real})
+            print(json.dumps(row), flush=True)
+    json.dump(rows, open(os.path.join(out_dir, f"gen_{step}.json"), "w"))
+
+
+if __name__ == "__main__":
+    {"data": data, "train": train, "gen": gen}[sys.argv[1]](*sys.argv[2:])

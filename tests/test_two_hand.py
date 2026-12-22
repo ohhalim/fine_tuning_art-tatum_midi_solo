@@ -1,0 +1,99 @@
+import math
+import os
+import random
+import sys
+import unittest
+
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")]
+import two_hand as h
+
+try:
+    import torch
+except ImportError:
+    torch = None
+
+
+class Fake:
+    """Vocabulary and an always-uniform model; records what it was fed."""
+
+    def __init__(self, bias=None):
+        self.torch = torch
+        self.vocab = [(i, p, 60) for i in h.INST for p in range(60, 66)] + [("onset", v) for v in range(0, h.SEG, 10)]
+        self.vocab += [("dur", 100), ("dur", 200), "<T>", "<S>", ("prefix", "instrument", "piano"), ("prefix", "genre", "jazz")]
+        self.id = {t: i for i, t in enumerate(self.vocab)}
+        self.lh, self.rh = list(range(6)), list(range(6, 12))
+        self.seq, self.n, self.bias = [], 0, bias or {}
+
+    def reset(self):
+        self.seq, self.n = [], 0
+
+    def feed(self, tokens):
+        self.seq = self.seq[:self.n] + list(tokens)
+        self.n = len(self.seq)
+        lp = torch.zeros(len(self.vocab))
+        if isinstance(tokens[-1], tuple) and tokens[-1][0] in h.INST:      # onsets soon after the last one
+            prev = next((t[1] for t in reversed(self.seq[:-1]) if t[0] == "onset" or t == "<T>"), 0) if len(self.seq) > 1 else 0
+            prev = prev if isinstance(prev, int) else 0
+            for v in range(0, h.SEG, 10):
+                lp[self.id[("onset", v)]] = -abs(v - prev - 150) / 50
+        return lp
+
+    def cut(self, n):
+        self.n = n
+
+
+class TwoHandTest(unittest.TestCase):
+    def test_split_chords_and_line(self):
+        notes = []
+        for b in range(8):
+            notes += [[b * 1000, b * 1000 + 400, p, 60] for p in (48, 52, 57)]
+            notes += [[b * 1000 + k * 125, b * 1000 + k * 125 + 100, 72 + (k * 2) % 7, 70] for k in range(8)]
+        got = h.split_hands(notes)
+        self.assertEqual(len(got), len(notes))
+        self.assertTrue(all(n[4] == (n[2] >= 72) for n in got))
+
+    def test_split_follows_a_low_right_hand(self):
+        line = [[k * 150, k * 150 + 120, 76 - k, 70] for k in range(26)]              # runs down to 51
+        bass = [[k * 600, k * 600 + 500, 36 + k % 3, 60] for k in range(7)]
+        got = h.split_hands(line + bass)
+        self.assertGreater(sum(n[4] for n in got if n[2] > 45) / 26, 0.9)
+        self.assertFalse(any(n[4] for n in got if n[2] < 45))
+
+    def test_tokens_cross_segments(self):
+        toks = h.to_tokens([[1000, 1200, 60, 64, 0], [12030, 12500, 72, 88, 1]], 1000)
+        self.assertEqual(toks[3:], [("piano", 60, 60), ("onset", 0), ("dur", 200), "<T>", "<T>",
+                                    ("guitar", 72, 90), ("onset", 1030), ("dur", 470)])
+
+    def test_window_fits(self):
+        ns = [[i * 700, i * 700 + 50, 60, 60, i % 2] for i in range(900)]
+        part, t0 = h.window(ns, random.Random(1), 200)
+        self.assertLessEqual(len(h.to_tokens(part, t0)), 200)
+        self.assertGreater(len(h.to_tokens(part, t0)), 190)
+
+    @unittest.skipUnless(torch, "torch missing")
+    def test_generate_keeps_real_left_and_never_looks_ahead(self):
+        prompt = [[1000, 1200, 60, 60, 0], [1500, 1700, 64, 60, 1]]
+        left = [[4000, 4300, 61, 60, 0], [9000, 9300, 62, 60, 0], [12500, 12900, 63, 60, 0]]
+        m = Fake()
+        a = h.generate(m, prompt, left, 1000, 15000, seed=3)
+        self.assertTrue(a and all(n[4] == 1 and 1500 <= n[0] < 15000 for n in a))
+        self.assertEqual([n[0] for n in a], sorted(n[0] for n in a))
+        seq = m.seq[:m.n]
+        fed = [seq[i + 1] for i, t in enumerate(seq) if t[0] == "piano"]
+        self.assertEqual([t[1] for t in fed], [0, 3000, 3000, 1500])                  # prompt note + the three real ones
+        changed = [left[0], [9000, 9900, 65, 60, 0], [11000, 11100, 60, 60, 0]]        # the future differs from 9 s on
+        b = h.generate(Fake(), prompt, changed, 1000, 15000, seed=3)
+        self.assertEqual([n for n in a if n[0] < 9000], [n for n in b if n[0] < 9000])
+
+    def test_copy_grams_ignore_transposition(self):
+        a = [[i * 100, i * 100 + 50, p, 60, 1] for i, p in enumerate((60, 62, 64, 65, 67, 69, 71, 72))]
+        self.assertEqual(h.grams(a), h.grams(h.shift(a, 5)))
+        self.assertEqual(len(h.grams(a)), 1)
+
+    def test_lr_schedule_end(self):
+        f = h.LR_MIN / h.LR + (1 - h.LR_MIN / h.LR) * 0.5 * (1 + math.cos(math.pi))
+        self.assertAlmostEqual(f * h.LR, h.LR_MIN)
+
+
+if __name__ == "__main__":
+    unittest.main()
