@@ -344,6 +344,8 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
             raise RuntimeError(f"non-finite at {u}")
         opt.step()
         log["loss"].append(round(loss.item(), 4))
+        if u % 10 == 0:                                # windows differ in length; without this the pool keeps growing
+            torch.mps.empty_cache()
         if u % 50 == 0:
             print(u, round(sum(log["loss"][-50:]) / 50, 3), f"{(time.time() - t) / u:.2f} s/update", flush=True)
         if u in SAVE_AT or u % 4000 == 0 or u == updates:
