@@ -19,6 +19,20 @@ class SoloJudgeTest(unittest.TestCase):
         self.assertEqual(j.direction(line([60, 62, 60, 62, 60])), 1.0)
         self.assertEqual(j.direction(line([60, 60, 62, 64])), 2.0)
 
+    def test_liked_parts(self):
+        run = [60 + (i % 12 if i // 12 % 2 == 0 else 12 - i % 12) + (i // 24) % 5 for i in range(400)]
+        slow = [[60000 + i * 600, 60000 + i * 600 + 500, 60 + i % 3, 70, 1] for i in range(100)]
+        lh = [[t, t + 400, 40 + t // 700 % 5, 60, 0] for t in range(0, 120000, 700)]
+        parts = j.liked_parts({"notes": line(run) + slow + lh})
+        self.assertEqual(len(parts), 1)
+        self.assertLess(parts[0][1], 60000)
+
+    def test_block_left(self):
+        lh = [[0, 200, 36, 60, 0], [10, 200, 52, 60, 0], [500, 700, 58, 60, 0], [1200, 1400, 41, 60, 0]]
+        got = j.block_left(lh + line([72, 74, 76]))
+        self.assertEqual([n for n in got if n[4]], line([72, 74, 76]))
+        self.assertEqual([(n[0], n[2]) for n in got if not n[4]], [(0, 36), (0, 52), (0, 58), (1200, 41)])
+
     def test_loop(self):
         self.assertGreater(j.loop(line([60, 62, 64] * 6)), 0.7)
         self.assertLess(j.loop(line([60, 62, 65, 69, 67, 72, 71, 66])), 0.2)

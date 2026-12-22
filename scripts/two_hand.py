@@ -264,7 +264,7 @@ def load_songs(path):
     import numpy as np
     songs = json.load(open(path))
     for s in songs:
-        s["held"] = any(s["title"].startswith(t) for t in HELD)
+        s["held"] = any(s["title"].lower().startswith(t.lower()) for t in HELD)
         s["notes"] = np.array(order(s["notes"]), dtype=np.int32)
     return songs
 
@@ -465,6 +465,8 @@ def grams(notes, n=8):
 def eval_windows(songs):
     """Every 17 s window of the held-out songs with both hands busy (solo_judge.windows) that has 8 s of music before it."""
     from solo_judge import windows
+    if any("at" in s for s in songs):                      # a file that names its own windows (solo_judge.py blocks)
+        return [(s, t0) for s in songs for t0 in s.get("at", [])]
     return [(s, t0) for s in songs if s["held"] for t0, _, _ in windows(s["notes"], GEN_MS) if t0 - PROMPT_MS >= min(n[0] for n in s["notes"])]
 
 

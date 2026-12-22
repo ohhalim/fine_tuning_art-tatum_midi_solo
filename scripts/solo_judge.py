@@ -4,6 +4,8 @@ It replaces listening only in the narrow sense "are the notes inside the range o
   split <midi root> <out json>          hands for every recording (outside the repository), 3 processes
   fit   <all json> <model json>         harmony and melody models from pianists other than the target
   score <gen json> <model json> <data json> <out>   generated windows against the real ones and broken ones
+  taste <all json> <out json>                     stretches of all pianists inside the ranges the user liked, for training
+  blocks <data json> <out json>                   held-out songs with the left hand reduced to block chords
   labels <model json> <out>             the user's old answers: 14 licks, 18 clips, 11 Aria excerpts
   check <all json> <model json> <out>   validation: real solos against broken ones, and the user's old answers
 Notes are [onset ms, end ms, pitch, velocity, hand].
@@ -235,7 +237,7 @@ def measure(rh, lh, model, seen=None):
 # ---------- fit and validation
 
 def held(s):
-    return s["title"] in HELD or any(s["title"].startswith(h) for h in HELD)
+    return any(s["title"].lower().startswith(h.lower()) for h in HELD)
 
 
 def hands(notes):
@@ -346,7 +348,7 @@ def separable(a, b, names, folds=5):
 def score(gen_json, model_json, data_json, out):
     """Registered comparison of generated windows with the real right hand of the same windows."""
     model, rows = json.load(open(model_json)), json.load(open(gen_json))
-    seen = {g for s in json.load(open(data_json)) if not s["held"] for g in grams(top_line(hands(s["notes"])[0]))}
+    seen = {g for s in json.load(open(data_json)) if not held(s) for g in grams(top_line(hands(s["notes"])[0]))}
     rng = random.Random(2)
     sets = {"real": [r["real"] for r in rows], "gen": [r["gen"] for r in rows]}
     for kind in ("moved", "foreign", "shuffled"):
@@ -371,6 +373,82 @@ def score(gen_json, model_json, data_json, out):
         print(f"{k:9s} inside {v['share_inside']} taste {v['taste_share']}")
         if k in ("real", "gen"):
             print("          median", v["median"])
+
+
+def liked(rh):
+    """Is this right hand a solo line inside the ranges the user liked so far (fast, long runs, long phrases)?"""
+    if len(rh) < 20:
+        return False
+    line = top_line(rh)
+    span = (line[-1][0] - line[0][0]) / 1000
+    single = sum(len(c) == 1 for c in clusters(rh)) / len(clusters(rh))
+    ph = phrases(line)
+    return bool(span and (len(line) - 1) / span >= TASTE["per_s"] and direction(line) >= TASTE["direction"]
+                and len(line) / len(ph) >= TASTE["phrase"] and single >= 0.7 and loop(line) <= 0.105)
+
+
+def liked_parts(s, size=WIN, hop=WIN // 2):
+    """Stretches of a song where every window is liked, as (start, end) in ms."""
+    ns, out = order(s["notes"]), []
+    for t0 in range(ns[0][0], ns[-1][0] - size, hop):
+        rh, lh = hands([n for n in ns if t0 <= n[0] < t0 + size])
+        if len(clusters(lh)) / size * 1000 >= 1 and liked(rh):
+            if out and out[-1][1] >= t0:
+                out[-1][1] = t0 + size
+            else:
+                out.append([t0, t0 + size])
+    return out
+
+
+def _parts(s):
+    return liked_parts(s)
+
+
+def taste(all_json, out):
+    """Training set of liked stretches from every pianist (held-out titles left out), one entry per stretch."""
+    from multiprocessing import Pool
+    songs = json.load(open(all_json))
+    free = [s for s in songs if not held(s) and len(s["notes"]) > 100]
+    with Pool(5) as p:
+        got = p.map(_parts, free, chunksize=20)
+    res, who = [{**s, "held": True} for s in songs if held(s) and s["artist"] == TARGET], {}
+    for s, parts in zip(free, got):
+        for a, b in parts:
+            res.append({**s, "title": s["title"], "held": False, "notes": [n for n in order(s["notes"]) if a - 4000 <= n[0] < b]})
+            who.setdefault(s["artist"], [0, 0])
+            who[s["artist"]][0] += 1
+            who[s["artist"]][1] += round((b - a) / 1000)
+    json.dump(res, open(out, "w"))
+    print("stretches", sum(v[0] for v in who.values()), "minutes", round(sum(v[1] for v in who.values()) / 60),
+          "notes", sum(len(s["notes"]) for s in res if not s["held"]))
+    print(sorted(((v[1], v[0], k) for k, v in who.items()), reverse=True)[:14], {k: v for k, v in who.items() if "Tigran" in k})
+
+
+def block_left(notes, every=1000):
+    """The performed left hand reduced to what a beginner would play: at a performed onset at most once per `every` ms, the
+    lowest note plus up to three other pitch classes of that second as one held chord between C3 and D4."""
+    rh, lh = hands(order(notes))
+    out, i = [], 0
+    while i < len(lh):
+        k = i
+        while k < len(lh) and lh[k][0] < lh[i][0] + every:
+            k += 1
+        group, t = lh[i:k], lh[i][0]
+        end = lh[k][0] if k < len(lh) and lh[k][0] - t < 3000 else t + 1000
+        low = min(n[2] for n in group)
+        pcs = [p for p, _ in collections.Counter(n[2] % 12 for n in group if n[2] % 12 != low % 12).most_common(3)]
+        for p in [low] + [48 + p if 48 + p > low else 60 + p for p in pcs]:
+            out.append([t, end - 30, p, 60, 0])
+        i = k
+    return order(out + rh)
+
+
+def blocks(data_json, out):
+    """Held-out songs with the left hand as plain block chords. An input test for the model, not something to listen to."""
+    songs = [s for s in json.load(open(data_json)) if held(s)]
+    res = [{**s, "at": [t0 for t0, _, _ in windows(s["notes"]) if t0 - 8000 >= min(n[0] for n in s["notes"])], "notes": block_left(s["notes"])} for s in songs]
+    json.dump(res, open(out, "w"))
+    print("songs", len(res), "windows", sum(len(s["at"]) for s in res))
 
 
 def labels(model_json, out):
@@ -405,4 +483,4 @@ def labels(model_json, out):
 
 
 if __name__ == "__main__":
-    {"labels": labels, "score": score, "split": split, "fit": fit, "check": check}[sys.argv[1]](*sys.argv[2:])
+    {"labels": labels, "blocks": blocks, "taste": taste, "score": score, "split": split, "fit": fit, "check": check}[sys.argv[1]](*sys.argv[2:])
