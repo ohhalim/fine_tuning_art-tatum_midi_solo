@@ -45,14 +45,15 @@ class Mrt3SoloTest(unittest.TestCase):
             t = np.arange(30 * m.RATE) / m.RATE
             sf.write(os.path.join(d, "inputs", "18_lh.wav"), np.stack([0.1 * np.sin(440 * t)] * 2, 1), m.RATE)
             y = np.zeros((30 * m.RATE, 2))
-            y[int(10 * m.RATE)] = 0.9                       # one click 10 s into the output
-            y += 1e-4 * np.sin(300 * t)[:, None]
+            on = 10 * m.RATE                                # a tone that starts 10 s into the output
+            y[on:] = 0.2 * np.sin(3000 * t[on:])[:, None]
             sf.write(os.path.join(d, "out", "18_P.wav"), y, m.RATE)
             p = os.path.join(d, "z.wav")
-            m.TARGET_DB = -40.0                             # a click would clip at the listening level
             m.mix(d, "18", "P", p)
             z, _ = sf.read(p)
-            self.assertAlmostEqual(np.abs(z[:, 0]).argmax() / m.RATE, 10 + m.OFFSET_FRAMES * 0.04 - m.EXCERPT[0], places=2)
+            self.assertAlmostEqual(20 * np.log10(np.sqrt((z ** 2).mean())), m.TARGET_DB, delta=0.3)
+            step = np.abs(np.diff(z[:, 0])) > 3 * np.abs(np.diff(z[: m.RATE, 0])).max()
+            self.assertAlmostEqual(step.argmax() / m.RATE, 10 + m.OFFSET_FRAMES * 0.04 - m.EXCERPT[0], places=2)
 
 
 if __name__ == "__main__":
