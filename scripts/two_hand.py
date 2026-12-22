@@ -4,6 +4,7 @@ Left hand = piano tokens, right hand = guitar tokens whose rows are copies of th
 Modes:
   data  <midi root> <artist> <out json>            split hands, write notes per song (outside the repository)
   train <aria repo> <ckpt> <data json> <out dir>  2,000 LoRA updates, held-out CE at 0/500/1000/2000
+  listen <out dir>                                blind page: 4 generated + 4 real excerpts (main venv)
   gen   <aria repo> <ckpt> <data json> <out dir>  right hand over the real left hand of the held-out excerpts
 Notes are [onset ms, end ms, pitch, velocity, hand], hand 0 = left, 1 = right.
 """
@@ -418,5 +419,59 @@ def gen(repo, ckpt, data_json, out_dir, step=UPDATES):
     json.dump(rows, open(os.path.join(out_dir, f"gen_{step}.json"), "w"))
 
 
+def listen(out_dir, step=UPDATES, issue=1852):
+    """Both hands on the same piano, 3 s of the real performance, then 17 s with the generated or the real right hand."""
+    import shutil
+    import subprocess
+    import wave
+
+    import numpy as np
+    import pretty_midi
+    from bebop_fragment_retrieval import SF2
+    from mrt3_solo import ANSWERS, page
+    rows = json.load(open(os.path.join(out_dir, f"gen_{step}.json")))
+    order_ = [(r["item"], a) for r in rows for a in ("gen", "real")]
+    random.Random(issue).shuffle(order_)
+    page_dir = os.path.join(out_dir, "listen")
+    os.makedirs(page_dir, exist_ok=True)
+    cards, key = [], []
+    for i, (k, arm) in enumerate(order_, 1):
+        r = rows[k]
+        cut = r["t0"] + PROMPT_MS - 3000
+        notes = [n for n in r["prompt"] if n[0] >= cut] + r["left"] + r[arm]
+        pm, inst = pretty_midi.PrettyMIDI(), pretty_midi.Instrument(0)
+        end = 3000 + GEN_MS
+        inst.notes = [pretty_midi.Note(min(127, max(1, round(n[3] / 10) * 10)), n[2], (n[0] - cut) / 1000,
+                                       min(n[1] - cut, end) / 1000) for n in notes]
+        pm.instruments.append(inst)
+        stem = os.path.join(page_dir, f"item{i}")
+        pm.write(stem + ".mid")
+        subprocess.run(["fluidsynth", "-ni", "-q", "-F", stem + ".wav", "-r", "48000", SF2, stem + ".mid"], check=True, stdout=subprocess.DEVNULL)
+        with wave.open(stem + ".wav") as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), np.int16).reshape(-1, 2)[: 48 * (end + 500)] / 32768
+        x = x * 10 ** (-26 / 20) / (np.sqrt((x ** 2).mean()) + 1e-9)
+        x[-24000:] *= np.linspace(1, 0, 24000)[:, None]
+        peak = float(np.abs(x).max())
+        if peak >= 1.0:
+            raise RuntimeError(f"item {i} clips: {peak}")
+        with wave.open(stem + ".wav", "wb") as w:
+            w.setparams((2, 2, 48000, 0, "NONE", ""))
+            w.writeframes((x * 32767).astype(np.int16).tobytes())
+        subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", stem + ".wav", stem + ".m4a"], check=True)
+        os.remove(stem + ".wav")
+        os.makedirs(os.path.join(out_dir, "mid"), exist_ok=True)
+        shutil.move(stem + ".mid", os.path.join(out_dir, "mid", f"item{i}.mid"))
+        key.append({"item": i, "excerpt": k, "arm": arm, "peak": round(peak, 2)})
+        radios = "".join(f"<label><input type='radio' name='q{i}' value='{a}'> {a}</label>" for a in ANSWERS)
+        cards.append(f"<div class='c'><b>{i}번</b><br><audio controls preload='none' src='item{i}.m4a'></audio><p>{radios}</p>"
+                     f"<p class='mu'>고른 답: <span id='s{i}'>없음</span></p><input type='text' id='m{i}' placeholder='한마디(선택)'></div>")
+    json.dump(key, open(os.path.join(out_dir, "key.json"), "w"), indent=1)
+    intro = ("<p>왼손은 모두 실제 연주입니다. 오른손은 AI일 수도, 실제 연주자일 수도 있습니다. 처음 3초는 항상 실제 연주입니다. "
+             "하나에 20초입니다.</p><p>질문: <b>이 오른손을 내 연주 파트너로 다시 쓰고 싶은가요?</b></p>")
+    with open(os.path.join(page_dir, "index.html"), "w") as f:
+        f.write(page(cards, len(cards), "양손 학습 솔로 청취", issue, intro))
+    print(len(cards), "items", os.path.join(page_dir, "index.html"), "peaks", [k["peak"] for k in key])
+
+
 if __name__ == "__main__":
-    {"data": data, "train": train, "gen": gen}[sys.argv[1]](*sys.argv[2:])
+    {"data": data, "train": train, "gen": gen, "listen": listen}[sys.argv[1]](*sys.argv[2:])
