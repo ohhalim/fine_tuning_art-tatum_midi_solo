@@ -284,6 +284,16 @@ def live_lengths(notes, rng):
     return [n if n[4] else [n[0], n[0] + ln, *n[2:]] for n in notes]
 
 
+def late_entry(notes, rng):
+    """A session starts with the left hand alone: in a third of the windows the right hand is missing for the first
+    1-10 s. Returns the notes and the time from which tokens count in the loss, so silence itself is not taught."""
+    t0 = notes[0][0]
+    t = t0 + rng.randrange(1000, 10000)
+    if rng.random() > 0.35 or sum(n[0] < t and not n[4] for n in notes) < 2:
+        return notes, t0
+    return [n for n in notes if not n[4] or n[0] >= t], t
+
+
 def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0):
     updates, lr = int(updates), float(lr)
     os.makedirs(out_dir, exist_ok=True)
@@ -308,10 +318,12 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
         f = LR_MIN / LR + (1 - LR_MIN / LR) * 0.5 * (1 + math.cos(math.pi * u / updates))
         for g, b in zip(opt.param_groups, base):
             g["lr"] = b * f
-        ns, t0 = window(crop(rng.choices(pool, weights)[0]["notes"], rng), rng, start=0)
+        ns, enter = crop(rng.choices(pool, weights)[0]["notes"], rng), None
         if int(live):
-            ns = live_lengths(ns, rng)
-        loss = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0)).mean()
+            ns, enter = late_entry(live_lengths(ns, rng), rng)
+        ns, t0 = window(ns, rng, start=0)
+        skip = len(to_tokens([n for n in ns if n[0] < (enter or t0)], t0)) - 3
+        loss = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0))[skip:].mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_([*m.lora.parameters(), *m.vec.parameters()], 1.0)
@@ -359,7 +371,30 @@ def draw(torch, logp, allowed, gen):
     return int(torch.multinomial(torch.softmax(p, -1), 1, generator=gen).item())
 
 
-def generate(m, prompt, left, t0, t_end, seed=0):
+def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12):
+    """Next event given that nothing happened before `lo` (ms inside the segment). Token and onset are drawn together;
+    an onset before `lo` rejects the token, whose weight is then multiplied by its chance of coming later, so the draw
+    follows P(token, onset | onset >= lo). Cutting only the onset distribution (the first version) kept tokens the
+    model meant for an earlier time and pushed them far away, which left holes of a second and more.
+    Returns ("<T>", None, None) or (token, onset, log-probabilities after the token); the token is then in the cache."""
+    late, early = [onset[v] for v in range(lo, SEG, 10)], [onset[v] for v in range(prev, SEG, 10)]
+    q, mark, known = logp / temp, m.n, {}
+    for k in range(tries + 1):
+        i = draw(torch, q, start if k < tries else [*known, m.id["<T>"]], gen)
+        tok = m.vocab[i]
+        if tok == "<T>":
+            return tok, None, None
+        lp = m.feed([tok])
+        s = m.vocab[draw(torch, lp / temp, late if i in known else early, gen)][1]
+        if s >= lo:
+            return tok, s, lp
+        m.cut(mark)
+        known[i] = float(torch.logsumexp(lp[late] / temp, 0) - torch.logsumexp(lp[early] / temp, 0))
+        q[i] += max(known[i], -50.0)
+    raise RuntimeError("unreachable: a known token is always accepted")
+
+
+def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0):
     """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
     a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
     left-hand event that did not happen only moves the lower time bound."""
@@ -373,22 +408,26 @@ def generate(m, prompt, left, t0, t_end, seed=0):
     logp = m.feed(to_tokens(prompt, t0))
     last = order(prompt)[-1][0]
     low, seg = (last - t0) // 10 * 10, (last - t0) // SEG
+    prev = low                                    # onset of the last event in the context
     out, i, tries = [], 0, 0
 
     def put_left():
-        nonlocal logp, seg, low, i
+        nonlocal logp, seg, low, i, prev
         n = left[i]
         s = (n[0] - t0) // 10 * 10
         logp = m.feed(["<T>"] * (s // SEG - seg) + note_tokens(n, t0))
-        seg, low, i = s // SEG, s, i + 1
+        seg, low, i, prev = s // SEG, s, i + 1, s
 
     while True:
         tries += 1
         if tries > 20000:
             raise RuntimeError("no progress")
         nxt = (left[i][0] - t0) // 10 * 10 if i < len(left) else t_end - t0
-        tok = m.vocab[draw(torch, logp, start, gen)]
-        if low >= (seg + 1) * SEG or tok == "<T>":
+        mark, keep = m.n, logp
+        tok = "<T>"
+        if low < (seg + 1) * SEG:
+            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, temp)
+        if tok == "<T>":
             if nxt < (seg + 1) * SEG:
                 if i >= len(left):
                     return out
@@ -398,9 +437,7 @@ def generate(m, prompt, left, t0, t_end, seed=0):
                 seg += 1
                 low = max(low, seg * SEG)
             continue
-        mark, keep = m.n, logp
-        lp = m.feed([tok])
-        s = seg * SEG + m.vocab[draw(torch, lp, [onset[v] for v in range(low - seg * SEG, SEG, 10)], gen)][1]
+        s += seg * SEG
         again = any(n[2] == tok[1] and n[0] - t0 == s for n in out[-10:])
         if s >= nxt or tok[0] == INST[0] or again:
             m.cut(mark)
@@ -416,7 +453,7 @@ def generate(m, prompt, left, t0, t_end, seed=0):
         d = m.vocab[draw(torch, lp, durs, gen)][1]
         logp = m.feed([("dur", d)])
         out.append([t0 + s, t0 + s + d, tok[1], tok[2], 1])
-        low = s
+        low = prev = s
 
 
 def grams(notes, n=8):

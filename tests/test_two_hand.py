@@ -1,4 +1,5 @@
 import math
+import math
 import os
 import random
 import sys
@@ -31,6 +32,7 @@ class Fake:
         self.seq = self.seq[:self.n] + list(tokens)
         self.n = len(self.seq)
         lp = torch.zeros(len(self.vocab))
+        lp[self.id["<T>"]] = -4.0                       # a pause to the next segment is rare
         if isinstance(tokens[-1], tuple) and tokens[-1][0] in h.INST:      # onsets soon after the last one
             prev = next((t[1] for t in reversed(self.seq[:-1]) if t[0] == "onset" or t == "<T>"), 0) if len(self.seq) > 1 else 0
             prev = prev if isinstance(prev, int) else 0
@@ -92,6 +94,42 @@ class TwoHandTest(unittest.TestCase):
         for g in got:
             self.assertEqual([n for n in g if n[4]], [n for n in ns if n[4]])
             self.assertEqual([[n[0], *n[2:]] for n in g], [[n[0], *n[2:]] for n in ns])
+
+    def test_next_event_matches_the_conditional_distribution(self):
+        """Token A is meant for 100 ms, token B for 900 ms. Given silence until 500 ms only B is plausible."""
+        class Two(Fake):
+            def feed(self, tokens):
+                lp = super().feed(tokens)
+                if isinstance(tokens[-1], tuple) and tokens[-1][0] in h.INST:
+                    at = 100 if tokens[-1][1] == 60 else 900
+                    for v in range(0, h.SEG, 10):
+                        lp[self.id[("onset", v)]] = -abs(v - at) / 5
+                return lp
+        m = Two()
+        m.feed(["<S>"])
+        lp = torch.full((len(m.vocab),), -math.inf)
+        lp[6], lp[7] = math.log(0.9), math.log(0.1)
+        onset = {v: m.id[("onset", v)] for v in range(0, h.SEG, 10)}
+        gen = torch.Generator().manual_seed(0)
+        for lo, least in ((0, 0), (500, 60)):
+            got = []
+            for _ in range(60):
+                got.append(h.next_event(torch, m, lp, [6, 7], onset, 0, lo, gen)[:2])
+                m.cut(1)
+            self.assertTrue(all(s >= lo for _, s in got))
+            b = sum(t[1] == 61 for t, _ in got)
+            self.assertGreaterEqual(b, least) if lo else self.assertLess(b, 15)
+
+    def test_late_entry_drops_only_early_right_hand(self):
+        ns = [[i * 100, i * 100 + 50, 60 + i % 7, 60, i % 2] for i in range(300)]
+        got = [h.late_entry(ns, random.Random(k)) for k in range(30)]
+        self.assertTrue(any(t == 0 for _, t in got) and any(t > 0 for _, t in got))
+        for g, t in got:
+            self.assertEqual(g, [n for n in ns if not n[4] or n[0] >= t])
+            ws, t0 = h.window(g, random.Random(0), start=0)
+            k = len(h.to_tokens([n for n in ws if n[0] < t], t0))
+            head = [x for x in h.to_tokens(ws, t0)[3:k] if isinstance(x, tuple)]
+            self.assertFalse(t and any(x[0] == h.INST[1] for x in head))      # what the loss skips has no right hand
 
     def test_copy_grams_ignore_transposition(self):
         a = [[i * 100, i * 100 + 50, p, 60, 1] for i, p in enumerate((60, 62, 64, 65, 67, 69, 71, 72))]

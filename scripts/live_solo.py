@@ -159,23 +159,22 @@ class Plan:
         for _ in range(60):
             if self.low >= until:
                 return None
-            tok = m.vocab[self.draw(self.logp, self.start)]
-            if self.low - self.t0 >= (self.seg + 1) * S or tok == "<T>":
-                if self.t0 + (self.seg + 1) * S > until:
+            mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
+            lo = max(0, -(-(self.low - seg0) // 10) * 10)
+            tok = "<T>"
+            if lo < S:
+                prev = self.ev[-1][0][0] if self.ev else seg0
+                tok, s, lp = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
+                                          self.gen, self.temp, 6)
+            if tok == "<T>":
+                if seg0 + S > until:
                     self.low = until                    # silence up to here; asked again from there
                     return None
                 self.logp = m.feed(["<T>"])
                 self.seg += 1
-                self.low = max(self.low, self.t0 + self.seg * S)
+                self.low = max(self.low, seg0 + S)
                 continue
-            mark, keep = m.n, self.logp
-            lp = m.feed([tok])
-            lo = max(0, -(-(self.low - self.t0 - self.seg * S) // 10) * 10)
-            if lo >= S:
-                m.cut(mark)
-                self.low = self.t0 + (self.seg + 1) * S
-                continue
-            s = self.t0 + self.seg * S + m.vocab[self.draw(lp, [self.onset[v] for v in range(lo, S, 10)])][1]
+            s += seg0
             again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
             if tok[0] == h.INST[0] or again or s > until:
                 m.cut(mark)
@@ -317,14 +316,14 @@ def stats(x):
     return {"n": len(s), "median": round(s[len(s) // 2], 1), "p95": round(s[int(len(s) * 0.95)], 1), "max": round(s[-1], 1)} if s else None
 
 
-def gen(repo, weights, data_json, out, bits=8, start="lh", every=1):
+def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
     songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
         end, t0 = mid + h.GEN_MS, mid - h.PROMPT_MS
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
-        new = h.generate(m, prompt, left, t0, end, seed=k)
+        new = h.generate(m, prompt, left, t0, end, seed=k, temp=float(temp))
         rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))
