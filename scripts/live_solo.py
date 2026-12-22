@@ -134,20 +134,22 @@ class Plan:
         self.logp = self.m.feed(["<T>"] * max(0, s - self.seg) + h.note_tokens(n, self.t0))
         self.seg, self.low = max(s, self.seg), max(self.low, n[0])
 
-    def left(self, notes):
-        """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound."""
+    def left(self, notes, sure=0):
+        """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
+        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready)."""
         t = min(n[0] for n in notes)
         back = [e for e in self.ev if e[0][0] > t]
         if back:
             _, self.m.n, self.seg = back[0]
             self.ev = self.ev[:len(self.ev) - len(back)]
-        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= t + KEEP]
+        stay = max(t + KEEP, sure)
+        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
         self.low = self.ev[-1][0][0] if self.ev else self.t0
         for n in h.order(keep + list(notes)):
             if n[0] >= self.t0:
                 self.put(n)
         self.low = max(self.low, t)
-        return [e[0] for e in back if e[0][4] and e[0][0] > t + KEEP]
+        return [e[0] for e in back if e[0][4] and e[0][0] > stay]
 
     def draw(self, logp, allowed):
         return h.draw(self.m.torch, logp / self.temp, allowed, self.gen)
@@ -214,7 +216,13 @@ class Live:
         self.plan, self.clock, self.inbox, self.look = plan, clock, inbox, look
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens = {}, []
+        self.cost = []                                     # ms from the start of a turn to its note, recent
         self.log = {"react_ms": [], "trim_ms": [], "late": 0, "notes": 0}
+
+    def lead(self):
+        """How far ahead a note must lie to be ready in time: the slow end of recent turns, 15 to 200 ms."""
+        c = sorted(self.cost[-40:])
+        return min(200, max(15, int(c[int(len(c) * 0.9)]) + 5)) if c else 40
 
     def take(self):
         """Everything the player did since the last look, as left-hand notes; lengths of finished notes are learned."""
@@ -240,17 +248,20 @@ class Live:
         got = self.take()
         now = self.clock()
         if got:
-            gone = self.plan.left(got)
+            gone = self.plan.left(got, now + self.lead())
             with self.lock:
                 self.future = [n for n in self.future if n not in gone]
-            first = self.plan.step(now + self.look, now + 15)
+            first = self.plan.step(now + self.look, now + self.lead())
+            self.cost.append(self.clock() - now)
             self.add(first)
             self.log["react_ms"].append(self.clock() - max(n[0] for n in got))
             return True
         t = time.perf_counter()
         if self.plan.trim(now):
             self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
-        n = self.plan.step(now + self.look, now + 15)
+        n = self.plan.step(now + self.look, now + self.lead())
+        if n is not None:
+            self.cost.append(self.clock() - now)
         self.add(n)
         return n is not None
 
