@@ -109,16 +109,17 @@ class MlxModel:
 # ---------- the plan
 
 def temps(x):
-    """"0.9", "0.9/0.6" or "0.9/0.6/0.5": randomness of the notes and of their onsets (the third is the beat lock's gain)."""
+    """"0.9", "0.9/0.6" or "0.9/0.6/0/70": randomness of the notes, of their onsets, gain of the beat lock (offline only)
+    and the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins)."""
     t = [float(v) for v in str(x).split("/")]
-    return t[0], t[min(1, len(t) - 1)]
+    return t[0], t[min(1, len(t) - 1)], (t + [0, 0])[2] if len(t) > 2 else 0.0, int(t[3]) if len(t) > 3 else 0
 
 
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
     def __init__(self, model, seed=0, temp="1.0"):
-        self.m, (self.temp, self.otemp) = model, temps(temp)
+        self.m, (self.temp, self.otemp, _, self.join) = model, temps(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -146,11 +147,24 @@ class Plan:
         self.logp = self.m.feed(["<T>"] * max(0, s - self.seg) + h.note_tokens(n, self.t0))
         self.seg, self.low = max(s, self.seg), max(self.low, n[0])
 
-    def left(self, notes, sure=0):
+    def together(self, t, waiting):
+        """Planned notes (still in `waiting`) that should sound with a left-hand attack at t: moved there and returned."""
+        right = [e[0] for e in self.ev if e[0][4]]
+        ahead = [n for n in right if n[0] > t]
+        last = max((n[0] for n in right if n[0] <= t), default=None)
+        if not ahead or not h.joins(True, ahead[0][0], t, last, self.join):
+            return []
+        first = ahead[0][0]
+        moved = [n for n in ahead if n[0] - first <= 10 and any(n is w for w in waiting)]
+        for n in moved:
+            n[0], n[1] = t, n[1] - (n[0] - t)
+        return moved
+
+    def left(self, notes, sure=0, moved=()):
         """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
-        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready)."""
+        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or just `moved` onto them)."""
         t = min(n[0] for n in notes)
-        back = [e for e in self.ev if e[0][0] > t]
+        back = [e for e in self.ev if e[0][0] > t or any(e[0] is n for n in moved)]
         if back:
             _, self.m.n, self.seg = back[0]
             self.ev = self.ev[:len(self.ev) - len(back)]
@@ -260,7 +274,9 @@ class Live:
         got = self.take()
         now = self.clock()
         if got:
-            gone = self.plan.left(got, now + self.lead())
+            with self.lock:                                # a note the sender already took stays where it was
+                moved = self.plan.together(min(n[0] for n in got), self.future)
+            gone = self.plan.left(got, now + self.lead(), moved)
             with self.lock:
                 self.future = [n for n in self.future if n not in gone]
             first = self.plan.step(now + self.look, now + self.lead())
@@ -347,7 +363,7 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
-        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[1], gain=float(str(temp).split("/")[2]) if str(temp).count("/") == 2 else 0.0)
+        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[1], gain=T[2], join=T[3])
         rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))

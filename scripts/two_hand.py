@@ -472,10 +472,17 @@ class Lock:
         return s
 
 
-def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0):
+def joins(right, s, attack, last, join):
+    """Should a right-hand note chosen for time s sound with the left-hand attack before it? Not when the right hand
+    has just played (`last`), which would turn two notes of a run into a stumble."""
+    return bool(join) and right and 0 <= s - attack <= join and (last is None or attack - last >= join)
+
+
+def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0, join=0):
     """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
     a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
-    left-hand event that did not happen only moves the lower time bound."""
+    left-hand event that did not happen only moves the lower time bound. With `join`, a right-hand note already chosen for
+    up to that many ms after a left-hand attack sounds together with it, as a player's two hands do."""
     torch = m.torch
     gen = torch.Generator().manual_seed(seed)
     start = sorted(m.rh + m.lh + [m.id["<T>"]])
@@ -517,18 +524,27 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0)
                 low = max(low, seg * SEG)
             continue
         s += seg * SEG
-        again = any(n[2] == tok[1] and n[0] - t0 == s for n in out[-10:])
-        if s >= nxt or tok[0] == INST[0] or again:
+
+        def repeated(at):
+            return any(n[2] == tok[1] and n[0] - t0 == at for n in out[-10:])
+        if s >= nxt:
             m.cut(mark)
             logp = keep
-            if s >= nxt:
-                if i >= len(left):
-                    return out
-                put_left()
-            elif tok[0] == INST[0]:
+            if i >= len(left):
+                return out
+            put_left()
+            if not joins(tok[0] == INST[1], s, nxt, out[-1][0] - t0 if out else None, join) or repeated(nxt):
+                continue
+            m.feed([tok])
+            s = nxt
+        elif tok[0] == INST[0] or repeated(s):
+            m.cut(mark)
+            logp = keep
+            if tok[0] == INST[0]:
                 low = s + 10
             continue
-        s = min(lock.right(s, low), nxt - 10 if nxt > low else s, (seg + 1) * SEG - 10)
+        else:
+            s = min(lock.right(s, low), nxt - 10 if nxt > low else s, (seg + 1) * SEG - 10)
         lp = m.feed([("onset", s % SEG)])
         d = m.vocab[draw(torch, lp, durs, gen)][1]
         logp = m.feed([("dur", d)])

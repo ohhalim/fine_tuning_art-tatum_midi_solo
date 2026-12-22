@@ -54,6 +54,30 @@ class LiveSoloTest(unittest.TestCase):
         self.assertGreaterEqual(n[0], t + 40)
         self.expect(p)
 
+    def test_planned_note_joins_the_left_hand(self):
+        joined = 0
+        for seed in range(12):
+            p = s.Plan(Fake(), seed=seed, temp="1.0/1.0/0/70")
+            waiting = []
+            while (n := p.step(3000)) is not None:
+                waiting.append(n)
+            for a, b in zip(waiting, waiting[1:]):
+                if b[0] - a[0] >= 140:
+                    break
+            else:
+                continue
+            t, was = b[0] - 60, list(b)
+            moved = p.together(t, waiting)
+            self.assertIn(b, moved)
+            self.assertEqual((b[0], b[1] - b[0], b[2:]), (t, was[1] - was[0], was[2:]))
+            gone = p.left([[t, t + 500, 40, 60, 0]], 0, moved)
+            self.assertNotIn(b, gone)
+            self.assertIn(b, [e[0] for e in p.ev])
+            self.expect(p)
+            joined += 1
+            self.assertEqual(p.together(t + 1000, []), [])          # nothing left to move once the sender has it
+        self.assertGreater(joined, 2)
+
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)
         n = p.step(23500, 23000)
