@@ -37,6 +37,7 @@ TOP_N = 10
 LIKED_P = 0.5                          # when a liked lick fits, how often one is taken
 MAX_LAST_S = 0.5                       # the last note of a lick is cut to this length
 MIN_LEFT_S = 1.2                       # stop when less than this is left
+ARIA_DIR = "aria_q8"                   # doc 10: the registered fp32 runs (aria/) miss the deadline, 91 of 93 stopped
 SOLO_VEL = 78                          # median solo velocity of both arms in the listening files
 
 
@@ -235,7 +236,7 @@ def aria_run(run_dir, line):
     from note_cap_listen import planned_notes
     stopped = []
     for seed in range(1, 21):
-        d = os.path.join(run_dir, "aria", f"{line}_a{seed}", "A_normal")
+        d = os.path.join(run_dir, ARIA_DIR, f"{line}_a{seed}", "A_normal")
         if not os.path.exists(os.path.join(d, "producer.json")):
             break
         prod, snd = json.load(open(os.path.join(d, "producer.json"))), json.load(open(os.path.join(d, "sender.json")))
@@ -333,7 +334,7 @@ def listen(run_dir, report_path):
     os.makedirs(os.path.join(run_dir, "key"), exist_ok=True)
     with open(os.path.join(run_dir, "key", "key.json"), "w") as f:
         json.dump(key, f, indent=1)
-    rep["aria"] = aria
+    rep["aria"], rep["aria_dir"] = aria, ARIA_DIR
     with open(report_path, "w") as f:
         json.dump(rep, f, ensure_ascii=False, indent=1)
     print(len(items), "pairs", os.path.join(out_dir, "index.html"))
