@@ -1,9 +1,9 @@
 """Live right-hand solo over a played left hand, note by note (docs/experiments/TWO_HAND_OVERFIT.md).
 
   merge <ckpt> <lora or -> <aria repo> <out safetensors>        adapter and right-hand rows written into plain Aria weights
-  gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every]    offline windows on MLX, same procedure as two_hand.gen
-  sim   <aria repo> <merged> <data json> <out json> [bits] [every]            held-out left hands fed in real time
-  play  <aria repo> <merged> <input port> <output port> [bits] [minutes]      a real keyboard; "virtual" makes a port
+  gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every] [temp]    offline windows on MLX, same procedure as two_hand.gen
+  sim   <aria repo> <merged> <data json> <out json> [bits] [every] [temp]     held-out left hands fed in real time
+  play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "virtual" makes a port
 
 The plan always runs LOOK ms ahead. When a left-hand note arrives, right-hand notes that start more than KEEP ms later
 are thrown away and written again with the new note in the context. Nothing in the plan is sent before its time.
@@ -23,6 +23,7 @@ import two_hand as h  # noqa: E402
 
 LOOK, KEEP = 500, 80              # ms
 CAP, KEEP_MS = 950, 9000          # tokens before the context is rebuilt, and how much music stays
+TEMP = "0.9/0.6"                  # TWO_HAND_OVERFIT.md, section 16
 HELD_MS = 500                     # assumed length of a left-hand note that is still down
 
 
@@ -104,11 +105,17 @@ class MlxModel:
 
 # ---------- the plan
 
+def temps(x):
+    """"0.9" or "0.9/0.6": randomness of the notes and of their onsets."""
+    t = [float(v) for v in str(x).split("/")]
+    return t[0], t[-1]
+
+
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
-    def __init__(self, model, seed=0, temp=1.0):
-        self.m, self.temp = model, temp
+    def __init__(self, model, seed=0, temp="1.0"):
+        self.m, (self.temp, self.otemp) = model, temps(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -169,7 +176,7 @@ class Plan:
             if lo < S:
                 prev = self.ev[-1][0][0] if self.ev else seg0
                 tok, s, lp = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
-                                          self.gen, self.temp, 6)
+                                          self.gen, self.temp, 6, self.otemp)
             if tok == "<T>":
                 if seg0 + S > until:
                     self.low = until                    # silence up to here; asked again from there
@@ -331,7 +338,7 @@ def stats(x):
 
 def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
     songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
-    T = [float(x) for x in str(temp).split("/")]                    # "0.9" or "0.9/0.7": notes / onsets
+    T = temps(temp)
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
         end, t0 = mid + h.GEN_MS, mid - h.PROMPT_MS
         part = [n for n in s["notes"] if t0 <= n[0] < end]
@@ -344,7 +351,7 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
     print(len(rows), "windows", round(time.time() - t_all), "s", out)
 
 
-def sim(repo, weights, data_json, out, bits=8, every=6):
+def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP):
     """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given."""
     songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits), []
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
@@ -359,7 +366,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6):
                         return
                     time.sleep(0.001)
                 inbox.put(a)
-        played, log = run(Plan(m, seed=k), feed, (h.PROMPT_MS + h.GEN_MS) / 1000, lambda *_: None)
+        played, log = run(Plan(m, seed=k, temp=temp), feed, (h.PROMPT_MS + h.GEN_MS) / 1000, lambda *_: None)
         new = [[p[1] + t0, p[2] + t0, *p[3:]] for p in played if p[1] >= h.PROMPT_MS]
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
@@ -369,7 +376,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6):
         print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)
 
 
-def play(repo, weights, in_port, out_port, bits=8, minutes=3):
+def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     import mido
     m = MlxModel(repo, weights, bits)
     out = mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port)
@@ -391,7 +398,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3):
     def send(kind, n):
         out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
     print("ready", flush=True)
-    played, log = run(Plan(m, seed=int(time.time())), feed, float(minutes) * 60, send)
+    played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send)
     out.close()
     json.dump({"left": heard, "right": played, "react": stats(log["react_ms"]), "late": log["late"]}, open(path, "w"))
     print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
