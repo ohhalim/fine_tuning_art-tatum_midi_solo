@@ -1,4 +1,6 @@
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,7 +11,33 @@ sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__f
 import mrt3_solo as m
 
 
+JS = r"""
+const js = require('fs').readFileSync(process.argv[1], 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
+const el = {go: {}, out: {select() {}}, s1: {}, s2: {}, m1: {value: ' ok '}, m2: {value: ''}};
+let cb;
+const document = {addEventListener: (t, f) => cb = f, getElementById: k => el[k], execCommand() {},
+                  querySelector: q => q.includes('"q1"') ? {value: 'yes'} : null};
+new Function('document', 'navigator', js)(document, {clipboard: {writeText() {}}});
+cb({target: {type: 'radio', name: 'q1', value: 'yes'}});
+el.go.onclick();
+console.log(el.s1.textContent + '\n' + el.out.value);
+"""
+
+
 class Mrt3SoloTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node missing")
+    def test_answer_button_works_in_the_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "index.html")
+            with open(p, "w") as f:
+                f.write(m.page(["card"], 2))
+            out = subprocess.run(["node", "-e", JS, p], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.strip().split("\n")
+        self.assertEqual(lines[0], "yes")
+        self.assertEqual([lines[2][:2], lines[3][:2]], ["1.", "2."])
+        self.assertIn("yes - ok", lines[2])
+
     def row(self, clip, arm, silent=0.1):
         return {"clip": clip, "arm": arm, "silent_share": silent}
 
