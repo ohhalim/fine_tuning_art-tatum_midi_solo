@@ -73,6 +73,14 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(n is None or n[0] >= now)
         self.expect(p)
 
+    def test_ports(self):
+        iac = "IAC 드라이버 AI In"
+        self.assertEqual(s.choose_ports([iac, "Keystation"], [iac, "IAC 드라이버 버스 2"]), ("Keystation", iac))
+        self.assertEqual(s.choose_ports([iac], [iac], "virtual", "virtual"), ("virtual", "virtual"))
+        for ins in ([iac], [iac, "A", "B"]):
+            with self.assertRaises(SystemExit):
+                s.choose_ports(ins, [iac])
+
     def test_live_loop_with_a_virtual_clock(self):
         now = [0]
         q = queue.Queue()

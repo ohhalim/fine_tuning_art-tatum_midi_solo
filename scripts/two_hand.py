@@ -307,7 +307,39 @@ def late_entry(notes, rng):
     return [n for n in notes if not n[4] or n[0] >= t], t
 
 
-def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0):
+def off_beat(notes, rng):
+    """In half of the windows the right hand is up to 120 ms off the left hand's beat for one to three stretches and then
+    back on it. Drifted right-hand notes are marked with a sixth value and leave the loss: what is taught is the return."""
+    if rng.random() < 0.5 or len(notes) < 60:
+        return notes
+    t0, t1 = notes[0][0], notes[min(len(notes), 330) - 1][0]
+    spans = []
+    for _ in range(rng.randint(1, 3)):
+        a = rng.uniform(t0, t1)
+        spans.append((a, a + rng.uniform(1500, 6000), rng.choice((-1, 1)) * rng.uniform(20, 120), rng.random() < 0.5))
+    out = []
+    for n in notes:
+        hit = next((x for x in spans if n[4] and x[0] <= n[0] < x[1]), None)
+        if hit is None:
+            out.append(n)
+            continue
+        a, b, d, ramp = hit
+        d = round(d * ((n[0] - a) / (b - a) if ramp else 1))
+        out.append([n[0] + d, n[1] + d, *n[2:5], 1])
+    return order(out)
+
+
+def drifted_tokens(notes, t0):
+    """For every token after the prefixes: does it belong to a drifted note (or to the segment steps before it)?"""
+    out, seg = [], 0
+    for n in order(notes):
+        s = (n[0] - t0) // 10 * 10 // SEG
+        out += [len(n) > 5] * (s - seg + 3)
+        seg = s
+    return out
+
+
+def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0):
     updates, lr = int(updates), float(lr)
     os.makedirs(out_dir, exist_ok=True)
     songs = load_songs(data_json)
@@ -322,7 +354,7 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
     opt = torch.optim.Adam([{"params": list(m.lora.parameters()), "lr": lr}, {"params": list(m.vec.parameters()), "lr": LR_VEC}])
     base = [g["lr"] for g in opt.param_groups]
     log = {"updates": updates, "loss": [], "heldout": {"0": heldout_ce(m, songs)}, "lora_params": m.lora.n_params(),
-           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live)}
+           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live), "drift": int(drift)}
     print("0", json.dumps(log["heldout"]["0"]), flush=True)
     m.net.train()
     weights = [len(s["notes"]) for s in pool]
@@ -334,9 +366,15 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
         ns, enter = crop(rng.choices(pool, weights)[0]["notes"], rng), None
         if int(live):
             ns, enter = late_entry(live_lengths(ns, rng), rng)
+        if int(drift):
+            ns = off_beat(ns, rng)
         ns, t0 = window(ns, rng, start=0)
         skip = len(to_tokens([n for n in ns if n[0] < (enter or t0)], t0)) - 3
-        loss = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0))[skip:].mean()
+        ce = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0))
+        keep = [i for i, off in enumerate(drifted_tokens(ns, t0)) if i >= skip and not off]
+        if not keep:
+            continue
+        loss = (ce if len(keep) == len(ce) else ce[torch.tensor(keep, device=m.dev)]).mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_([*m.lora.parameters(), *m.vec.parameters()], 1.0)
@@ -409,7 +447,32 @@ def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, 
     raise RuntimeError("unreachable: a known token is always accepted")
 
 
-def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None):
+class Lock:
+    """Keeps the right hand on the left hand's beat, like a player who listens. When a left-hand attack lands within
+    `reach` ms of a right-hand note, the next right-hand note moves by `gain` of the difference. Uses only the past."""
+
+    def __init__(self, gain, reach=70):
+        self.gain, self.reach, self.attack, self.last, self.move = gain, reach, None, None, 0
+
+    def left(self, t):
+        if self.attack is not None and t - self.attack < 40:         # the rest of the same chord
+            return
+        self.attack = t
+        if self.last is not None and t - self.last <= self.reach:
+            self.move = self.gain * (t - self.last)
+
+    def right(self, t, floor):
+        """Time for a right-hand note drawn at t, never before floor."""
+        s = max(floor, round((t + self.move) / 10) * 10) if self.move else t
+        self.move = 0
+        if self.last is None or s > self.last:
+            if self.attack is not None and 0 < s - self.attack <= self.reach and (self.last is None or self.last < self.attack - self.reach):
+                self.move = self.gain * (self.attack - s)
+            self.last = s
+        return s
+
+
+def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0):
     """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
     a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
     left-hand event that did not happen only moves the lower time bound."""
@@ -424,7 +487,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None):
     last = order(prompt)[-1][0]
     low, seg = (last - t0) // 10 * 10, (last - t0) // SEG
     prev = low                                    # onset of the last event in the context
-    out, i, tries = [], 0, 0
+    out, i, tries, lock = [], 0, 0, Lock(gain)
 
     def put_left():
         nonlocal logp, seg, low, i, prev
@@ -432,6 +495,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None):
         s = (n[0] - t0) // 10 * 10
         logp = m.feed(["<T>"] * (s // SEG - seg) + note_tokens(n, t0))
         seg, low, i, prev = s // SEG, s, i + 1, s
+        lock.left(s)
 
     while True:
         tries += 1
@@ -464,6 +528,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None):
             elif tok[0] == INST[0]:
                 low = s + 10
             continue
+        s = min(lock.right(s, low), nxt - 10 if nxt > low else s, (seg + 1) * SEG - 10)
         lp = m.feed([("onset", s % SEG)])
         d = m.vocab[draw(torch, lp, durs, gen)][1]
         logp = m.feed([("dur", d)])

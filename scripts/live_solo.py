@@ -3,7 +3,8 @@
   merge <ckpt> <lora or -> <aria repo> <out safetensors>        adapter and right-hand rows written into plain Aria weights
   gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every] [temp]    offline windows on MLX, same procedure as two_hand.gen
   sim   <aria repo> <merged> <data json> <out json> [bits] [every] [temp]     held-out left hands fed in real time
-  play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "virtual" makes a port
+  play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "auto" picks
+                     the keyboard and the IAC bus, "virtual" makes a port
 
 The plan always runs LOOK ms ahead. When a left-hand note arrives, right-hand notes that start more than KEEP ms later
 are thrown away and written again with the new note in the context. Nothing in the plan is sent before its time.
@@ -106,9 +107,9 @@ class MlxModel:
 # ---------- the plan
 
 def temps(x):
-    """"0.9" or "0.9/0.6": randomness of the notes and of their onsets."""
+    """"0.9", "0.9/0.6" or "0.9/0.6/0.5": randomness of the notes and of their onsets (the third is the beat lock's gain)."""
     t = [float(v) for v in str(x).split("/")]
-    return t[0], t[-1]
+    return t[0], t[min(1, len(t) - 1)]
 
 
 class Plan:
@@ -344,7 +345,7 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
-        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[-1])
+        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[1], gain=float(str(temp).split("/")[2]) if str(temp).count("/") == 2 else 0.0)
         rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))
@@ -376,8 +377,26 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP):
         print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)
 
 
+def choose_ports(ins, outs, in_port="auto", out_port="auto"):
+    """auto: the only keyboard that is not an IAC bus, and the IAC bus "AI In" that FL Studio already listens to."""
+    from rt_play import display_name, pick_port
+    if in_port == "auto":
+        keys = [n for n in ins if not display_name(n).upper().startswith("IAC") and "live solo" not in n]
+        if len(keys) != 1:
+            raise SystemExit("건반을 하나로 정할 수 없습니다. 연결된 입력: " + (", ".join(map(display_name, ins)) or "없음"))
+        in_port = keys[0]
+    elif in_port != "virtual":
+        in_port = pick_port(ins, in_port)
+    if out_port != "virtual":
+        out_port = pick_port(outs, "AI In" if out_port == "auto" else out_port)
+    return in_port, out_port
+
+
 def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     import mido
+    from rt_play import display_name
+    in_port, out_port = choose_ports(mido.get_input_names(), mido.get_output_names(), in_port, out_port)
+    print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
     m = MlxModel(repo, weights, bits)
     out = mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port)
     path = os.path.join("/Users/ohhalim/git_box/live_solo_sessions", time.strftime("%Y%m%d_%H%M%S") + ".json")
@@ -397,7 +416,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
 
     def send(kind, n):
         out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
-    print("ready", flush=True)
+    print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 끝내기: Ctrl+C", flush=True)
     played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send)
     out.close()
     json.dump({"left": heard, "right": played, "react": stats(log["react_ms"]), "late": log["late"]}, open(path, "w"))

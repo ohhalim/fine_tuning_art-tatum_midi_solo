@@ -120,6 +120,38 @@ class TwoHandTest(unittest.TestCase):
             b = sum(t[1] == 61 for t, _ in got)
             self.assertGreaterEqual(b, least) if lo else self.assertLess(b, 15)
 
+    def test_lock_pulls_a_late_line_onto_the_beat(self):
+        """Right hand plays every 150 ms but starts 60 ms late against a left hand every 600 ms."""
+        def run(gain):
+            lock, t, k, off = h.Lock(gain), 60, 0, []
+            while t < 12000:
+                while k * 600 <= t:
+                    lock.left(k * 600)
+                    k += 1
+                t = lock.right(t, 0)
+                off.append(min(t % 600, 600 - t % 600))
+                t += 150
+            return [x for x in off if x < 75]
+        self.assertGreater(sum(run(0.0)[-10:]) / 10, 50)
+        self.assertLess(sum(run(0.5)[-10:]) / 10, 20)
+
+    def test_off_beat_moves_and_marks_only_right_hand_stretches(self):
+        ns = [[i * 100, i * 100 + 50, 60 + i % 7, 60, i % 2] for i in range(300)]
+        moved = 0
+        for k in range(40):
+            got = h.off_beat(ns, random.Random(k))
+            self.assertEqual([n for n in got if not n[4]], [n for n in ns if not n[4]])
+            marked = [n for n in got if len(n) > 5]
+            moved += bool(marked)
+            self.assertEqual(len(got), len(ns))
+            clean = {tuple(n) for n in ns}
+            self.assertTrue(all(tuple(n) in clean for n in got if len(n) == 5))
+            ws, t0 = h.window(got, random.Random(0), start=0)
+            flags = h.drifted_tokens(ws, t0)
+            self.assertEqual(len(flags), len(h.to_tokens(ws, t0)) - 3)
+            self.assertGreaterEqual(sum(flags), 3 * sum(len(n) > 5 for n in ws))
+        self.assertTrue(10 < moved < 30)
+
     def test_late_entry_drops_only_early_right_hand(self):
         ns = [[i * 100, i * 100 + 50, 60 + i % 7, 60, i % 2] for i in range(300)]
         got = [h.late_entry(ns, random.Random(k)) for k in range(30)]
