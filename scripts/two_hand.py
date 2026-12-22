@@ -175,16 +175,29 @@ class Model:
         self.lh, self.rh = lh, rh
         self.is_rh = torch.zeros(len(vocab), device=self.dev)
         self.is_rh[rh] = 1.0
-        self.vec = torch.nn.ParameterDict({k: torch.nn.Parameter(torch.zeros(cfg.d_model)) for k in ("inp", "out")}).to(self.dev)
+        # One shared vector ("out") changes every right-hand pitch by the same amount, so both hands would share one pitch
+        # distribution. "pitch" and "vel" give the right hand its own rows: lh row + out + pitch[p] + vel[v].
+        shapes = {"inp": (cfg.d_model,), "out": (cfg.d_model,), "pitch": (128, cfg.d_model), "vel": (13, cfg.d_model)}
+        self.vec = torch.nn.ParameterDict({k: torch.nn.Parameter(torch.zeros(v)) for k, v in shapes.items()}).to(self.dev)
+        self.rh_t = torch.tensor(rh, device=self.dev)
+        self.rh_p = torch.tensor([vocab[i][1] for i in rh], device=self.dev)
+        self.rh_v = torch.tensor([vocab[i][2] // 10 for i in rh], device=self.dev)
         self.net.model.tok_embeddings.register_forward_hook(
             lambda _m, i, o: o + self.is_rh[i[0]][..., None] * self.vec["inp"])
-        self.net.lm_head.register_forward_hook(lambda _m, i, o: o + (i[0] @ self.vec["out"])[..., None] * self.is_rh)
+        self.net.lm_head.register_forward_hook(self.right_rows)
         self.lora = AriaLoRA(self.net, rank=RANK, alpha=RANK, targets=TARGETS, seed=SEED, device=self.dev)
         self.freqs = precompute_freqs_cis(seq_len=2048, n_elem=cfg.d_model // cfg.n_heads, base=500000).to(self.dev)
         if lora_file:
             sd = torch.load(lora_file)
             self.lora.load_state_dict(sd["lora"])
-            self.vec.load_state_dict(sd["vec"])
+            with torch.no_grad():                               # older adapters have no pitch and velocity rows
+                for k, v in sd["vec"].items():
+                    self.vec[k].copy_(v)
+
+    def right_rows(self, _m, i, o):
+        h = i[0]
+        d = (h @ self.vec["out"])[..., None] + (h @ self.vec["pitch"].T)[..., self.rh_p] + (h @ self.vec["vel"].T)[..., self.rh_v]
+        return o.index_add(-1, self.rh_t, d.to(o.dtype))
 
     def ids(self, tokens):
         return [self.id[t] for t in tokens]

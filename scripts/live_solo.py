@@ -42,6 +42,8 @@ def merge(ckpt, lora, repo, out):
     for name, k in (("model.tok_embeddings.weight", "inp"), ("lm_head.weight", "out")):
         x = w[name].clone()
         x[rh] = x[lh] + (sd["vec"][k] if sd else 0)
+        if sd and k == "out" and "pitch" in sd["vec"]:
+            x[rh] += sd["vec"]["pitch"][[vocab[i][1] for i in lh]] + sd["vec"]["vel"][[vocab[i][2] // 10 for i in lh]]
         w[name] = x
     if sd:
         for key in {k.rsplit(".", 1)[0] for k in sd["lora"]}:
