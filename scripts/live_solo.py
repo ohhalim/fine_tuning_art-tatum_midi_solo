@@ -6,6 +6,8 @@
   play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "auto" picks
                      the keyboard and the IAC bus, "virtual" makes a port
 
+  liked <sessions folder> <out json>                                          marked stretches as training data for two_hand.py train
+
 The plan always runs LOOK ms ahead. When a left-hand note arrives, right-hand notes that start more than KEEP ms later
 are thrown away and written again with the new note in the context. Nothing in the plan is sent before its time.
 """
@@ -377,6 +379,46 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP):
         print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)
 
 
+SESSIONS = "/Users/ohhalim/git_box/live_solo_sessions"
+LIKED_MS = 12000                  # a mark covers this much music before it
+
+
+def notes_of(acts, end):
+    """Left-hand notes from (on/off, time, pitch, velocity) events; a note still down at the end stops there."""
+    out, down = [], {}
+    for kind, t, p, v in acts:
+        if p in down:
+            down.pop(p)[1] = t
+        if kind == "on":
+            down[p] = [t, end, p, v, 0]
+            out.append(down[p])
+    return [[n[0], max(n[1], n[0] + 20), *n[2:]] for n in out]
+
+
+def liked(folder, out_json):
+    """Training songs from the stretches the player marked with Enter: both hands of the last LIKED_MS and 4 s before."""
+    songs, marks_all = [], 0
+    for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
+        d = json.load(open(os.path.join(folder, f)))
+        marks = sorted(d.get("marks", []))
+        marks_all += len(marks)
+        end = max([a[1] for a in d["left"]] + [p[2] for p in d["right"]] + marks, default=0)
+        notes = notes_of(d["left"], end) + [list(p[1:]) for p in d["right"]]
+        parts = []
+        for m in marks:
+            a = max(0, m - LIKED_MS)
+            if parts and a <= parts[-1][1]:
+                parts[-1][1] = m
+            else:
+                parts.append([a, m])
+        for a, b in parts:
+            ns = h.order([n for n in notes if a - 4000 <= n[0] < b])
+            if sum(n[4] for n in ns) >= 10 and any(not n[4] for n in ns):
+                songs.append({"title": f"{f[:-5]} {a}", "artist": "me", "held": False, "notes": ns})
+    json.dump(songs, open(out_json, "w"))
+    print("sessions marked", marks_all, "times;", len(songs), "stretches,", sum(len(s["notes"]) for s in songs), "notes")
+
+
 def choose_ports(ins, outs, in_port="auto", out_port="auto"):
     """auto: the only keyboard that is not an IAC bus, and the IAC bus "AI In" that FL Studio already listens to."""
     from rt_play import display_name, pick_port
@@ -399,11 +441,18 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
     m = MlxModel(repo, weights, bits)
     out = mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port)
-    path = os.path.join("/Users/ohhalim/git_box/live_solo_sessions", time.strftime("%Y%m%d_%H%M%S") + ".json")
+    path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    heard = []
+    heard, marks = [], []
 
     def feed(inbox, clock, stop):
+        def listen():
+            for _ in sys.stdin:                          # Enter = "I like what just came out"
+                if stop.is_set():
+                    return
+                marks.append(clock())
+                print("마음에 든 솔로로 표시했습니다", len(marks), flush=True)
+
         def cb(msg):
             if msg.type in ("note_on", "note_off"):
                 on = msg.type == "note_on" and msg.velocity > 0
@@ -411,17 +460,18 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
                 heard.append(a)
                 inbox.put(a)
         port = mido.open_input("live solo in", virtual=True, callback=cb) if in_port == "virtual" else mido.open_input(in_port, callback=cb)
+        threading.Thread(target=listen, daemon=True).start()
         stop.wait()
         port.close()
 
     def send(kind, n):
         out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
-    print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 끝내기: Ctrl+C", flush=True)
+    print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
     played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send)
     out.close()
-    json.dump({"left": heard, "right": played, "react": stats(log["react_ms"]), "late": log["late"]}, open(path, "w"))
+    json.dump({"weights": weights, "temp": temp, "left": heard, "right": played, "marks": marks, "react": stats(log["react_ms"]), "late": log["late"]}, open(path, "w"))
     print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
 
 
 if __name__ == "__main__":
-    {"merge": merge, "gen": gen, "sim": sim, "play": play}[sys.argv[1]](*sys.argv[2:])
+    {"merge": merge, "gen": gen, "sim": sim, "play": play, "liked": liked}[sys.argv[1]](*sys.argv[2:])

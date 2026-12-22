@@ -1,6 +1,8 @@
+import json
 import os
 import queue
 import sys
+import tempfile
 import unittest
 
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"), os.path.dirname(os.path.abspath(__file__))]
@@ -72,6 +74,26 @@ class LiveSoloTest(unittest.TestCase):
         n = p.step(now + 3000, now)
         self.assertTrue(n is None or n[0] >= now)
         self.expect(p)
+
+    def test_liked_stretches_become_training_songs(self):
+        left = [a for t in range(0, 40000, 1000) for a in (("on", t, 48, 60), ("off", t + 400, 48, 0))]
+        right = [[t + 1, t, t + 100, 72 + t // 200 % 5, 70, 1] for t in range(100, 40000, 200)]
+        with tempfile.TemporaryDirectory() as d:
+            json.dump({"left": left, "right": right, "marks": [20000, 25000, 39000]}, open(d + "/a.json", "w"))
+            json.dump({"left": left, "right": right, "marks": []}, open(d + "/b.json", "w"))
+            json.dump({"left": left, "right": right}, open(d + "/old.json", "w"))
+            s.liked(d, d + "/out.txt")
+            songs = json.load(open(d + "/out.txt"))
+        self.assertEqual(len(songs), 2)                       # 8-25 s joined, 27-39 s
+        a = songs[0]["notes"]
+        self.assertTrue(all(4000 <= n[0] < 25000 for n in a))
+        self.assertEqual(sum(not n[4] for n in a), 21)
+        self.assertEqual({n[1] - n[0] for n in a if not n[4]}, {400})
+        self.assertEqual(a, h.order(a))
+
+    def test_notes_of_repeated_and_held_keys(self):
+        got = s.notes_of([("on", 0, 60, 50), ("on", 100, 60, 50), ("off", 300, 60, 0), ("on", 400, 62, 50)], 1000)
+        self.assertEqual([n[:3] for n in got], [[0, 100, 60], [100, 300, 60], [400, 1000, 62]])
 
     def test_ports(self):
         iac = "IAC 드라이버 AI In"
