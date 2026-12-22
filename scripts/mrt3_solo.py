@@ -150,7 +150,7 @@ def listen(base, report):
         what = "AI는 베이스와 드럼" if arm == "T" else "AI는 솔로"
         radios = "".join(f"<label><input type='radio' name='q{i}' value='{a}'> {a}</label>" for a in ANSWERS)
         cards.append(f"<div class='c'><b>{i}번</b> <span class='mu'>{what}</span><br><audio controls preload='none' src='item{i}.m4a'></audio>"
-                     f"<p>{radios}</p><input type='text' id='m{i}' placeholder='한마디(선택)'></div>")
+                     f"<p>{radios}</p><p class='mu'>고른 답: <span id='s{i}'>없음</span></p><input type='text' id='m{i}' placeholder='한마디(선택)'></div>")
     with open(os.path.join(base, "key.json"), "w") as f:
         json.dump(key, f, indent=1)
     html = """<!doctype html><html lang='ko'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>
@@ -165,7 +165,8 @@ label{display:inline-block;margin-right:14px;padding:4px 0}.mu{color:var(--mu);f
 <p>질문: <b>AI 쪽을 내 연주 파트너로 다시 쓰고 싶은가요?</b></p>
 CARDS
 <div class='c'><button id='go'>답 만들고 복사</button><textarea id='out' placeholder='버튼을 누르면 답이 만들어지고 복사됩니다. 채팅에 붙여 주세요.'></textarea></div>
-<script>document.getElementById('go').onclick=function(){var L=['[Magenta 3 청취 #1848]'];
+<script>document.addEventListener('change',function(e){if(e.target.type==='radio')document.getElementById('s'+e.target.name.slice(1)).textContent=e.target.value;});
+document.getElementById('go').onclick=function(){var L=['[Magenta 3 청취 #1848]'];
 for(var i=1;i<=COUNT;i++){var r=document.querySelector('input[name="q'+i+'"]:checked'),m=document.getElementById('m'+i).value.trim();
 L.push(i+'. '+(r?r.value:'미응답')+(m?' - '+m:''));}
 var o=document.getElementById('out');o.value=L.join('\n');o.select();
