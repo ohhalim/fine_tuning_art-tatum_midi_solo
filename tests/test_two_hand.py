@@ -85,6 +85,14 @@ class TwoHandTest(unittest.TestCase):
         b = h.generate(Fake(), prompt, changed, 1000, 15000, seed=3)
         self.assertEqual([n for n in a if n[0] < 9000], [n for n in b if n[0] < 9000])
 
+    def test_live_lengths_change_only_left_lengths(self):
+        ns = [[i * 100, i * 100 + 50 * (1 + i % 5), 60 + i % 7, 60, i % 2] for i in range(40)]
+        got = [h.live_lengths(ns, random.Random(k)) for k in range(12)]
+        self.assertTrue(any(g == ns for g in got) and any(g != ns for g in got))
+        for g in got:
+            self.assertEqual([n for n in g if n[4]], [n for n in ns if n[4]])
+            self.assertEqual([[n[0], *n[2:]] for n in g], [[n[0], *n[2:]] for n in ns])
+
     def test_copy_grams_ignore_transposition(self):
         a = [[i * 100, i * 100 + 50, p, 60, 1] for i, p in enumerate((60, 62, 64, 65, 67, 69, 71, 72))]
         self.assertEqual(h.grams(a), h.grams(h.shift(a, 5)))

@@ -1,0 +1,388 @@
+"""Live right-hand solo over a played left hand, note by note (docs/experiments/TWO_HAND_OVERFIT.md).
+
+  merge <ckpt> <lora or -> <aria repo> <out safetensors>        adapter and right-hand rows written into plain Aria weights
+  gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every]    offline windows on MLX, same procedure as two_hand.gen
+  sim   <aria repo> <merged> <data json> <out json> [bits] [every]            held-out left hands fed in real time
+  play  <aria repo> <merged> <input port> <output port> [bits] [minutes]      a real keyboard; "virtual" makes a port
+
+The plan always runs LOOK ms ahead. When a left-hand note arrives, right-hand notes that start more than KEEP ms later
+are thrown away and written again with the new note in the context. Nothing in the plan is sent before its time.
+"""
+from __future__ import annotations
+
+import heapq
+import json
+import os
+import queue
+import sys
+import threading
+import time
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+import two_hand as h  # noqa: E402
+
+LOOK, KEEP = 500, 80              # ms
+CAP, KEEP_MS = 950, 9000          # tokens before the context is rebuilt, and how much music stays
+HELD_MS = 500                     # assumed length of a left-hand note that is still down
+
+
+# ---------- weights and model
+
+def merge(ckpt, lora, repo, out):
+    import torch
+    from safetensors.torch import load_file, save_file
+    sys.path.insert(0, repo)
+    from ariautils.tokenizer import AbsTokenizer
+    tok, w = AbsTokenizer(), load_file(ckpt)
+    vocab = [tok.decode([i])[0] for i in range(tok.vocab_size)]
+    ids = {t: i for i, t in enumerate(vocab)}
+    lh = [i for i, t in enumerate(vocab) if isinstance(t, tuple) and t[0] == h.INST[0]]
+    rh = [ids[(h.INST[1], *vocab[i][1:])] for i in lh]
+    sd = torch.load(lora) if lora != "-" else None
+    for name, k in (("model.tok_embeddings.weight", "inp"), ("lm_head.weight", "out")):
+        x = w[name].clone()
+        x[rh] = x[lh] + (sd["vec"][k] if sd else 0)
+        w[name] = x
+    if sd:
+        for key in {k.rsplit(".", 1)[0] for k in sd["lora"]}:
+            i, name = key.split("_", 1)
+            t = f"model.encode_layers.{i}.{name}.weight"
+            w[t] = w[t] + sd["lora"][key + ".B"] @ sd["lora"][key + ".A"]
+    save_file({k: v.contiguous() for k, v in w.items()}, out)
+    print("merged", out)
+
+
+class MlxModel:
+    """Same surface as two_hand.Model for generation: vocab, id, lh, rh, reset, feed, cut."""
+
+    def __init__(self, repo, weights, bits=8):
+        sys.path.insert(0, repo)
+        import mlx.core as mx
+        import mlx.nn as nn
+        import numpy as np
+        import torch
+        from ariautils.tokenizer import AbsTokenizer
+        from aria.config import load_model_config
+        from aria.inference.model_mlx import TransformerLM
+        from aria.model import ModelConfig
+        self.mx, self.np, self.torch = mx, np, torch
+        tok = AbsTokenizer()
+        self.vocab = [tok.decode([i])[0] for i in range(tok.vocab_size)]
+        self.id = {t: i for i, t in enumerate(self.vocab)}
+        self.lh = [i for i, t in enumerate(self.vocab) if isinstance(t, tuple) and t[0] == h.INST[0]]
+        self.rh = [self.id[(h.INST[1], *self.vocab[i][1:])] for i in self.lh]
+        cfg = ModelConfig(**load_model_config(name="medium"))
+        cfg.set_vocab_size(tok.vocab_size)
+        self.net = TransformerLM(cfg)
+        self.net.load_weights(weights, strict=True)
+        if int(bits) == 8:
+            nn.quantize(self.net, group_size=64, bits=8, class_predicate=lambda _p, m: isinstance(m, nn.Linear))
+        mx.eval(self.net.parameters())
+        self.net.eval()
+        self.net.setup_cache(batch_size=1, max_seq_len=2048, dtype=mx.float32)
+        self.n = 0
+
+    def reset(self):
+        self.n = 0
+
+    def cut(self, n):
+        self.n = n
+
+    def feed(self, tokens):
+        mx, a = self.mx, self.n
+        ids = [self.id[t] for t in tokens]
+        pos = mx.arange(a, a + len(ids), dtype=mx.int32)
+        x = self.net.model(idxs=mx.array([ids], dtype=mx.int32), input_pos=pos, offset=pos[0], max_kv_pos=a + len(ids) - 1)
+        o = self.net.lm_head(x[:, -1:])[0, 0].astype(mx.float32)
+        o = o - mx.logsumexp(o)
+        mx.eval(o)
+        self.n = a + len(ids)
+        return self.torch.from_numpy(self.np.array(o))
+
+
+# ---------- the plan
+
+class Plan:
+    """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
+
+    def __init__(self, model, seed=0, temp=1.0):
+        self.m, self.temp = model, temp
+        self.gen = model.torch.Generator().manual_seed(seed)
+        self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
+        self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
+        self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
+        self.ev = []                                   # [note, tokens fed before it, segment before it]
+        self.rebuild([], 0)
+
+    def rebuild(self, notes, t0):
+        self.t0, self.seg, self.low, self.ev = t0, 0, t0, []
+        self.m.reset()
+        self.logp = self.m.feed([("prefix", "instrument", "piano"), ("prefix", "genre", "jazz"), "<S>"])
+        if notes:
+            toks = []
+            for n in h.order(notes):
+                s = (n[0] - t0) // 10 * 10 // h.SEG
+                self.ev.append([n, 3 + len(toks), self.seg])
+                toks += ["<T>"] * (s - self.seg) + h.note_tokens(n, t0)
+                self.seg = s
+            self.logp = self.m.feed(toks)
+            self.low = h.order(notes)[-1][0]
+
+    def put(self, n):
+        s = (n[0] - self.t0) // 10 * 10 // h.SEG
+        self.ev.append([n, self.m.n, self.seg])
+        self.logp = self.m.feed(["<T>"] * max(0, s - self.seg) + h.note_tokens(n, self.t0))
+        self.seg, self.low = max(s, self.seg), max(self.low, n[0])
+
+    def left(self, notes):
+        """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound."""
+        t = min(n[0] for n in notes)
+        back = [e for e in self.ev if e[0][0] > t]
+        if back:
+            _, self.m.n, self.seg = back[0]
+            self.ev = self.ev[:len(self.ev) - len(back)]
+        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= t + KEEP]
+        self.low = self.ev[-1][0][0] if self.ev else self.t0
+        for n in h.order(keep + list(notes)):
+            if n[0] >= self.t0:
+                self.put(n)
+        self.low = max(self.low, t)
+        return [e[0] for e in back if e[0][4] and e[0][0] > t + KEEP]
+
+    def draw(self, logp, allowed):
+        return h.draw(self.m.torch, logp / self.temp, allowed, self.gen)
+
+    def step(self, until, floor=0):
+        """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`."""
+        m, S = self.m, h.SEG
+        self.low = max(self.low, floor)
+        for _ in range(60):
+            if self.low >= until:
+                return None
+            tok = m.vocab[self.draw(self.logp, self.start)]
+            if self.low - self.t0 >= (self.seg + 1) * S or tok == "<T>":
+                if self.t0 + (self.seg + 1) * S > until:
+                    self.low = until                    # silence up to here; asked again from there
+                    return None
+                self.logp = m.feed(["<T>"])
+                self.seg += 1
+                self.low = max(self.low, self.t0 + self.seg * S)
+                continue
+            mark, keep = m.n, self.logp
+            lp = m.feed([tok])
+            lo = max(0, -(-(self.low - self.t0 - self.seg * S) // 10) * 10)
+            if lo >= S:
+                m.cut(mark)
+                self.low = self.t0 + (self.seg + 1) * S
+                continue
+            s = self.t0 + self.seg * S + m.vocab[self.draw(lp, [self.onset[v] for v in range(lo, S, 10)])][1]
+            again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
+            if tok[0] == h.INST[0] or again or s > until:
+                m.cut(mark)
+                self.logp = keep
+                if s > until:
+                    self.low = until                    # nothing starts before `until`
+                    return None
+                if tok[0] == h.INST[0]:
+                    self.low = s + 10
+                continue
+            lp = m.feed([("onset", (s - self.t0) % S)])
+            d = m.vocab[self.draw(lp, self.durs)][1]
+            self.logp = m.feed([("dur", d)])
+            n = [s, s + d, tok[1], tok[2], 1]
+            self.ev.append([n, mark, self.seg])
+            self.low = s
+            return n
+        return None
+
+    def trim(self, now):
+        """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did."""
+        if self.m.n < CAP:
+            return False
+        notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
+        low = self.low
+        self.rebuild(notes, min([n[0] for n in notes] + [now]) // 10 * 10)
+        self.low = max(self.low, low)
+        return True
+
+
+# ---------- running against a clock
+
+class Live:
+    """Model loop. `clock` gives ms, `inbox` holds (kind, time ms, pitch, velocity), `emit(note)` may be replaced later."""
+
+    def __init__(self, plan, clock, inbox, look=LOOK):
+        self.plan, self.clock, self.inbox, self.look = plan, clock, inbox, look
+        self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
+        self.down, self.lens = {}, []
+        self.log = {"react_ms": [], "trim_ms": [], "late": 0, "notes": 0}
+
+    def take(self):
+        """Everything the player did since the last look, as left-hand notes; lengths of finished notes are learned."""
+        got = []
+        while True:
+            try:
+                kind, t, p, v = self.inbox.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "on":
+                est = sorted(self.lens[-24:])[len(self.lens[-24:]) // 2] if self.lens else HELD_MS
+                n = [t // 10 * 10, t // 10 * 10 + est, p, v, 0]
+                self.down[p] = n
+                got.append(n)
+            elif p in self.down:
+                n = self.down.pop(p)
+                n[1] = max(n[0] + 20, t)                   # seen by the model at the next rebuild
+                self.lens.append(n[1] - n[0])
+        return got
+
+    def turn(self):
+        """One unit of work; False when there is nothing to do yet."""
+        got = self.take()
+        now = self.clock()
+        if got:
+            gone = self.plan.left(got)
+            with self.lock:
+                self.future = [n for n in self.future if n not in gone]
+            first = self.plan.step(now + self.look, now + 15)
+            self.add(first)
+            self.log["react_ms"].append(self.clock() - max(n[0] for n in got))
+            return True
+        t = time.perf_counter()
+        if self.plan.trim(now):
+            self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
+        n = self.plan.step(now + self.look, now + 15)
+        self.add(n)
+        return n is not None
+
+    def add(self, n):
+        if n is None:
+            return
+        self.log["notes"] += 1
+        if n[0] < self.clock():
+            self.log["late"] += 1
+        with self.lock:
+            self.future.append(n)
+
+    def due(self, now):
+        with self.lock:
+            out = [n for n in self.future if n[0] <= now]
+            self.future = [n for n in self.future if n[0] > now]
+        return out
+
+
+def run(plan, feed, seconds, send, look=LOOK):
+    """feed(inbox, clock, stop) runs in its own thread; send(kind, note) is called at the right time from another."""
+    t0 = time.perf_counter()
+
+    def clock():
+        return int((time.perf_counter() - t0) * 1000)
+    inbox, stop = queue.Queue(), threading.Event()
+    live = Live(plan, clock, inbox, look)
+    played, err = [], []
+
+    def sender():
+        off = []
+        while not stop.is_set() or off:
+            now = clock()
+            while off and off[0][0] <= now:
+                send("off", heapq.heappop(off)[2])
+            if not stop.is_set():
+                for n in live.due(now):
+                    send("on", n)
+                    played.append([now, *n])
+                    heapq.heappush(off, (n[1], len(played), n))
+            elif off and off[0][0] > now + 3000:
+                break
+            time.sleep(0.001)
+        while off:
+            send("off", heapq.heappop(off)[2])
+    ts = [threading.Thread(target=sender, daemon=True), threading.Thread(target=feed, args=(inbox, clock, stop), daemon=True)]
+    for x in ts:
+        x.start()
+    try:
+        while clock() < seconds * 1000:
+            if not live.turn():
+                time.sleep(0.003)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        ts[0].join(5)
+    return played, live.log
+
+
+def stats(x):
+    s = sorted(x)
+    return {"n": len(s), "median": round(s[len(s) // 2], 1), "p95": round(s[int(len(s) * 0.95)], 1), "max": round(s[-1], 1)} if s else None
+
+
+def gen(repo, weights, data_json, out, bits=8, start="lh", every=1):
+    songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
+    for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
+        end, t0 = mid + h.GEN_MS, mid - h.PROMPT_MS
+        part = [n for n in s["notes"] if t0 <= n[0] < end]
+        prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
+        left = [n for n in part if n[0] >= mid and not n[4]]
+        new = h.generate(m, prompt, left, t0, end, seed=k)
+        rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
+                     "real": [n for n in part if n[0] >= mid and n[4]]})
+        json.dump(rows, open(out, "w"))
+    print(len(rows), "windows", round(time.time() - t_all), "s", out)
+
+
+def sim(repo, weights, data_json, out, bits=8, every=6):
+    """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given."""
+    songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits), []
+    for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
+        t0 = mid - h.PROMPT_MS
+        left = [[n[0] - t0, n[1] - t0, *n[2:]] for n in h.order(s["notes"]) if t0 <= n[0] < mid + h.GEN_MS and not n[4]]
+        acts = sorted([("on", n[0], n[2], n[3]) for n in left] + [("off", n[1], n[2], 0) for n in left], key=lambda a: a[1])
+
+        def feed(inbox, clock, stop):
+            for a in acts:
+                while clock() < a[1]:
+                    if stop.is_set():
+                        return
+                    time.sleep(0.001)
+                inbox.put(a)
+        played, log = run(Plan(m, seed=k), feed, (h.PROMPT_MS + h.GEN_MS) / 1000, lambda *_: None)
+        new = [[p[1] + t0, p[2] + t0, *p[3:]] for p in played if p[1] >= h.PROMPT_MS]
+        rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
+                     "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
+                     "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "planned": log["notes"],
+                     "send_delay": stats([p[0] - p[1] for p in played])})
+        json.dump(rows, open(out, "w"))
+        print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)
+
+
+def play(repo, weights, in_port, out_port, bits=8, minutes=3):
+    import mido
+    m = MlxModel(repo, weights, bits)
+    out = mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port)
+    path = os.path.join("/Users/ohhalim/git_box/live_solo_sessions", time.strftime("%Y%m%d_%H%M%S") + ".json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    heard = []
+
+    def feed(inbox, clock, stop):
+        def cb(msg):
+            if msg.type in ("note_on", "note_off"):
+                on = msg.type == "note_on" and msg.velocity > 0
+                a = ("on" if on else "off", clock(), msg.note, msg.velocity)
+                heard.append(a)
+                inbox.put(a)
+        port = mido.open_input("live solo in", virtual=True, callback=cb) if in_port == "virtual" else mido.open_input(in_port, callback=cb)
+        stop.wait()
+        port.close()
+
+    def send(kind, n):
+        out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
+    print("ready", flush=True)
+    played, log = run(Plan(m, seed=int(time.time())), feed, float(minutes) * 60, send)
+    out.close()
+    json.dump({"left": heard, "right": played, "react": stats(log["react_ms"]), "late": log["late"]}, open(path, "w"))
+    print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
+
+
+if __name__ == "__main__":
+    {"merge": merge, "gen": gen, "sim": sim, "play": play}[sys.argv[1]](*sys.argv[2:])

@@ -1,0 +1,98 @@
+import os
+import queue
+import sys
+import unittest
+
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"), os.path.dirname(os.path.abspath(__file__))]
+import live_solo as s
+import two_hand as h
+
+try:
+    import torch
+except ImportError:
+    torch = None
+from test_two_hand import Fake
+
+
+@unittest.skipUnless(torch, "torch missing")
+class LiveSoloTest(unittest.TestCase):
+    def tokens(self, plan):
+        return plan.m.seq[:plan.m.n]
+
+    def expect(self, plan):
+        """The fed tokens must equal a fresh serialisation of the same notes (extra trailing <T> allowed)."""
+        want = h.to_tokens([e[0] for e in plan.ev], plan.t0)
+        got = self.tokens(plan)
+        self.assertEqual(got[:len(want)], want)
+        self.assertTrue(all(t == "<T>" for t in got[len(want):]))
+
+    def test_plan_reaches_the_horizon_in_order(self):
+        p = s.Plan(Fake(), seed=1)
+        out = []
+        while (n := p.step(12000)) is not None:
+            out.append(n)
+        self.assertGreater(len(out), 8)
+        self.assertEqual([n[0] for n in out], sorted(n[0] for n in out))
+        self.assertLessEqual(out[-1][0], 12000)
+        self.assertTrue(all(n[4] == 1 for n in out))
+        self.expect(p)
+
+    def test_left_note_replaces_only_the_later_plan(self):
+        p = s.Plan(Fake(), seed=2)
+        out = []
+        while (n := p.step(3000)) is not None:
+            out.append(n)
+        t = out[len(out) // 2][0] + 10
+        gone = p.left([[t, t + 500, 61, 60, 0], [t, t + 500, 63, 60, 0]])
+        self.assertEqual(gone, [n for n in out if n[0] > t + s.KEEP])
+        self.assertEqual([e[0] for e in p.ev if e[0][4]], [n for n in out if n[0] <= t + s.KEEP])
+        self.assertEqual(sum(not e[0][4] for e in p.ev), 2)
+        self.expect(p)
+        n = p.step(5000, t + 40)
+        self.assertGreaterEqual(n[0], t + 40)
+        self.expect(p)
+
+    def test_floor_is_respected_after_a_pause(self):
+        p = s.Plan(Fake(), seed=3)
+        n = p.step(23500, 23000)
+        self.assertTrue(n is None or 23000 <= n[0] <= 23500)
+        self.expect(p)
+
+    def test_trim_keeps_recent_music(self):
+        p = s.Plan(Fake(), seed=4)
+        now = 0
+        while p.m.n < s.CAP:
+            now += 200
+            p.step(now + 500, now)
+        before = [e[0] for e in p.ev if e[0][0] >= now - s.KEEP_MS]
+        self.assertTrue(p.trim(now))
+        self.assertEqual([e[0] for e in p.ev], h.order(before))
+        self.assertLess(p.m.n, s.CAP)
+        self.expect(p)
+        n = p.step(now + 3000, now)
+        self.assertTrue(n is None or n[0] >= now)
+        self.expect(p)
+
+    def test_live_loop_with_a_virtual_clock(self):
+        now = [0]
+        q = queue.Queue()
+        live = s.Live(s.Plan(Fake(), seed=5), lambda: now[0], q)
+        played = []
+        for t in range(0, 20000, 5):
+            now[0] = t
+            if t % 1000 == 0:
+                q.put(("on", t, 61, 60))
+            if t % 1000 == 400:
+                q.put(("off", t, 61, 0))
+            live.turn()
+            played += live.due(t)
+        self.assertGreater(len(played), 50)
+        self.assertEqual([n[0] for n in played], sorted(n[0] for n in played))
+        self.assertEqual(live.lens[-1], 400)
+        self.assertEqual(live.log["late"], 0)
+        fed = [e[0] for e in live.plan.ev if e[0][4] and e[0][0] <= now[0]]
+        self.assertEqual(fed[-20:], played[-20:])          # what the model believes it played is what was played
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,7 +3,7 @@
 Left hand = piano tokens, right hand = guitar tokens whose rows are copies of the piano rows plus one learned vector.
 Modes:
   data  <midi root> <artist> <out json>            split hands, write notes per song (outside the repository)
-  train <aria repo> <ckpt> <data json> <out dir>  2,000 LoRA updates, held-out CE at 0/500/1000/2000
+  train <aria repo> <ckpt> <data json> <out dir> [updates] [start adapter or -] [lr] [artists, comma separated, or -]
   listen <out dir>                                blind page: 4 generated + 4 real excerpts (main venv)
   gen   <aria repo> <ckpt> <data json> <out dir>  right hand over the real left hand of the held-out excerpts
 Notes are [onset ms, end ms, pitch, velocity, hand], hand 0 = left, 1 = right.
@@ -259,27 +259,58 @@ def heldout_ce(m, songs, n_win=4):
     return out
 
 
-def train(repo, ckpt, data_json, out_dir, updates=UPDATES):
-    updates = int(updates)
+def load_songs(path):
+    """Songs of a split file with notes as sorted int arrays; held-out titles are held out for every pianist."""
+    import numpy as np
+    songs = json.load(open(path))
+    for s in songs:
+        s["held"] = any(s["title"].startswith(t) for t in HELD)
+        s["notes"] = np.array(order(s["notes"]), dtype=np.int32)
+    return songs
+
+
+def crop(notes, rng, span=420):
+    """A random stretch of a sorted array as lists, long enough for one training window."""
+    i = rng.randrange(max(1, len(notes) - 200))
+    return notes[i:i + span].tolist()
+
+
+def live_lengths(notes, rng):
+    """Live, the length of a left-hand note is unknown when it starts; half of the windows get one common length."""
+    if rng.random() < 0.5:
+        return notes
+    ln = sorted(n[1] - n[0] for n in notes if not n[4])
+    ln = ln[len(ln) // 2] if ln else 500
+    return [n if n[4] else [n[0], n[0] + ln, *n[2:]] for n in notes]
+
+
+def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0):
+    updates, lr = int(updates), float(lr)
     os.makedirs(out_dir, exist_ok=True)
-    songs = json.load(open(data_json))
-    pool = [s for s in songs if not s["held"]]
-    m = Model(repo, ckpt)
+    songs = load_songs(data_json)
+    pool = [s for s in songs if not s["held"] and (artists == "-" or s["artist"] in artists.split(","))]
+    ref = [s for s in songs if s["held"] and s.get("artist", "Barry Harris") == "Barry Harris"]
+    songs = [{**s, "notes": s["notes"].tolist()} for s in ref]
+    m = Model(repo, ckpt, None if init == "-" else init)
+    m.net.model.model_config.grad_checkpoint = bool(int(checkpoint))
     torch = m.torch
     torch.manual_seed(SEED)
     rng = random.Random(SEED)
-    opt = torch.optim.Adam([{"params": list(m.lora.parameters()), "lr": LR}, {"params": list(m.vec.parameters()), "lr": LR_VEC}])
+    opt = torch.optim.Adam([{"params": list(m.lora.parameters()), "lr": lr}, {"params": list(m.vec.parameters()), "lr": LR_VEC}])
     base = [g["lr"] for g in opt.param_groups]
-    log = {"updates": updates, "loss": [], "heldout": {"0": heldout_ce(m, songs)}, "lora_params": m.lora.n_params()}
+    log = {"updates": updates, "loss": [], "heldout": {"0": heldout_ce(m, songs)}, "lora_params": m.lora.n_params(),
+           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live)}
     print("0", json.dumps(log["heldout"]["0"]), flush=True)
     m.net.train()
     weights = [len(s["notes"]) for s in pool]
     t = time.time()
     for u in range(1, updates + 1):
         f = LR_MIN / LR + (1 - LR_MIN / LR) * 0.5 * (1 + math.cos(math.pi * u / updates))
-        for g, lr in zip(opt.param_groups, base):
-            g["lr"] = lr * f
-        ns, t0 = window(rng.choices(pool, weights)[0]["notes"], rng)
+        for g, b in zip(opt.param_groups, base):
+            g["lr"] = b * f
+        ns, t0 = window(crop(rng.choices(pool, weights)[0]["notes"], rng), rng, start=0)
+        if int(live):
+            ns = live_lengths(ns, rng)
         loss = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0)).mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -290,7 +321,7 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES):
         log["loss"].append(round(loss.item(), 4))
         if u % 50 == 0:
             print(u, round(sum(log["loss"][-50:]) / 50, 3), f"{(time.time() - t) / u:.2f} s/update", flush=True)
-        if u in SAVE_AT or u == updates:
+        if u in SAVE_AT or u % 4000 == 0 or u == updates:
             log["heldout"][str(u)] = heldout_ce(m, songs)
             m.save(os.path.join(out_dir, f"lora_{u}.pt"))
             print(u, json.dumps(log["heldout"][str(u)]), flush=True)
