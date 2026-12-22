@@ -916,5 +916,121 @@
    ]
   }
  ],
- "aria_dir": "aria_q8"
+ "aria_dir": "aria_q8",
+ "listening": {
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "clip": "1A",
+    "line": "iiVIF_s1",
+    "arm": "aria",
+    "answer": "아니다",
+    "reasons": [
+     "릭 사이 이음새가 어색함"
+    ]
+   },
+   {
+    "clip": "1B",
+    "line": "iiVIF_s1",
+    "arm": "lick",
+    "answer": "아니다",
+    "reasons": [
+     "기계적으로 들림"
+    ]
+   },
+   {
+    "clip": "2A",
+    "line": "iiVIF_s2",
+    "arm": "lick",
+    "answer": "아니다",
+    "reasons": [
+     "릭 사이 이음새가 어색함",
+     "릭 자체가 별로"
+    ]
+   },
+   {
+    "clip": "2B",
+    "line": "iiVIF_s2",
+    "arm": "aria",
+    "answer": "아니다",
+    "reasons": [
+     "릭 사이 이음새가 어색함",
+     "코드와 안 맞음"
+    ]
+   },
+   {
+    "clip": "3A",
+    "line": "rhythmA_s1",
+    "arm": "aria",
+    "answer": "미응답",
+    "reasons": [
+     "릭 자체가 별로",
+     "코드와 안 맞음"
+    ]
+   },
+   {
+    "clip": "3B",
+    "line": "rhythmA_s1",
+    "arm": "lick",
+    "answer": "아니다",
+    "reasons": [
+     "릭 사이 이음새가 어색함"
+    ]
+   },
+   {
+    "clip": "4A",
+    "line": "minorA_s1",
+    "arm": "lick",
+    "answer": "미응답",
+    "reasons": []
+   },
+   {
+    "clip": "4B",
+    "line": "minorA_s1",
+    "arm": "aria",
+    "answer": "미응답",
+    "reasons": []
+   },
+   {
+    "clip": "5A",
+    "line": "minorA_s2",
+    "arm": "aria",
+    "answer": "미응답",
+    "reasons": []
+   },
+   {
+    "clip": "5B",
+    "line": "minorA_s2",
+    "arm": "lick",
+    "answer": "다시 쓰고 싶다",
+    "reasons": []
+   },
+   {
+    "clip": "6A",
+    "line": "rhythmA_s2",
+    "arm": "aria",
+    "answer": "미응답",
+    "reasons": []
+   },
+   {
+    "clip": "6B",
+    "line": "rhythmA_s2",
+    "arm": "lick",
+    "answer": "다시 쓰고 싶다",
+    "reasons": []
+   }
+  ],
+  "decide": {
+   "yes": {
+    "lick": 2,
+    "aria": 0
+   },
+   "n": {
+    "lick": 6,
+    "aria": 6
+   },
+   "verdict": "incomplete"
+  },
+  "user_comment": "그나마 나은 것을 고름. 컴핑이 너무 빡빡함. 이 방법으로는 답이 없을 것 같음"
+ }
 }
