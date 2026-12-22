@@ -1,0 +1,62 @@
+import os
+import random
+import sys
+import unittest
+
+import numpy as np
+
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")]
+import solo_judge as j
+
+
+def line(ps, step=120, t0=0):
+    return [[t0 + i * step, t0 + i * step + step - 10, p, 70, 1] for i, p in enumerate(ps)]
+
+
+class SoloJudgeTest(unittest.TestCase):
+    def test_direction(self):
+        self.assertEqual(j.direction(line([60, 62, 64, 65, 64, 62, 60])), 3.0)
+        self.assertEqual(j.direction(line([60, 62, 60, 62, 60])), 1.0)
+        self.assertEqual(j.direction(line([60, 60, 62, 64])), 2.0)
+
+    def test_loop(self):
+        self.assertGreater(j.loop(line([60, 62, 64] * 6)), 0.7)
+        self.assertLess(j.loop(line([60, 62, 65, 69, 67, 72, 71, 66])), 0.2)
+
+    def test_harmony_prefers_the_key_it_was_fitted_on(self):
+        rng = random.Random(0)
+        rows, songs = [], []
+        for _ in range(60):
+            k = rng.randrange(12)
+            lh = [[t, t + 900, 36 + k + p, 60, 0] for t in range(0, 8000, 1000) for p in (0, 16, 22)]
+            rh = [[t, t + 100, 72 + k + rng.choice((0, 4, 7, 10)), 70, 1] for t in range(100, 8000, 130)]
+            songs.append((rh, lh))
+            rows += j.harmony_rows(rh, lh)
+        w, _ = j.fit_harmony(rows, 150)
+        s, rank = j.harmony(*songs[0], w)
+        self.assertGreater(s, 0.5)
+        self.assertEqual(rank, 0)
+        self.assertLess(j.harmony([[*n[:2], n[2] + 1, *n[3:]] for n in songs[0][0]], songs[0][1], w)[0], 0)
+
+    def test_melody_prefers_seen_moves(self):
+        up = [line([60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77]) for _ in range(5)]
+        c = [{" ".join(k.split()): dict(v) for k, v in d.items()} for d in j.fit_melody(up)]
+        self.assertGreater(j.melody(up[0], c), j.melody(line([60, 71, 61, 73, 59, 70, 66, 75, 58, 77, 60]), c))
+
+    def test_shared_beat(self):
+        lh = [[t, t + 200, 48, 60, 0] for t in range(0, 17000, 613)]
+        on = [[t + 10, t + 90, 70, 60, 1] for t in range(0, 17000, 613)]
+        off = [[t + 240, t + 300, 70, 60, 1] for t in range(0, 17000, 613)]
+        self.assertGreater(j.shared_beat(on, lh), 0.8)
+        self.assertLess(j.shared_beat(off, lh), 0.3)
+
+    def test_separable(self):
+        r = np.random.default_rng(0)
+        a = [{"x": float(v), "y": float(u)} for v, u in r.normal(0, 1, (60, 2))]
+        b = [{"x": float(v) + 3, "y": float(u)} for v, u in r.normal(0, 1, (60, 2))]
+        self.assertLess(j.separable(a[:30], a[30:], ["x", "y"]), 0.75)
+        self.assertGreater(j.separable(a, b, ["x", "y"]), 0.9)
+
+
+if __name__ == "__main__":
+    unittest.main()

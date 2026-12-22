@@ -394,29 +394,31 @@ def grams(notes, n=8):
     return [tuple(iv[i:i + n - 1]) for i in range(len(iv) - n + 2)]
 
 
-def gen(repo, ckpt, data_json, out_dir, step=UPDATES):
+def eval_windows(songs):
+    """Every 17 s window of the held-out songs with both hands busy (solo_judge.windows) that has 8 s of music before it."""
+    from solo_judge import windows
+    return [(s, t0) for s in songs if s["held"] for t0, _, _ in windows(s["notes"], GEN_MS) if t0 - PROMPT_MS >= min(n[0] for n in s["notes"])]
+
+
+def gen(repo, ckpt, data_json, out_dir, step=UPDATES, start="both", every=1, tag=""):
+    """start: both = 8 s of the real two hands before the window; lh = the real left hand only (how a session begins)."""
     songs = json.load(open(data_json))
-    m = Model(repo, ckpt, os.path.join(out_dir, f"lora_{step}.pt"))
+    m = Model(repo, ckpt, None if str(step) == "0" else os.path.join(out_dir, f"lora_{step}.pt"))
     m.net.eval()
-    seen = {g for s in songs if not s["held"] for g in grams([n for n in s["notes"] if n[4]])}
-    rows = []
+    rows, t_all = [], time.time()
+    path = os.path.join(out_dir, f"gen_{step}_{start}{tag}.json")
     with m.torch.no_grad():
-        for k, (name, t0) in enumerate(excerpts(songs)):
-            ns = [n for s in songs if s["title"] == name for n in s["notes"]]
-            mid, end = t0 + PROMPT_MS, t0 + PROMPT_MS + GEN_MS
-            prompt = [n for n in ns if t0 <= n[0] < mid]
-            left = [n for n in ns if mid <= n[0] < end and not n[4]]
-            real = [n for n in ns if mid <= n[0] < end and n[4]]
+        for k, (s, mid) in enumerate(eval_windows(songs)[::int(every)]):
+            end, t0 = mid + GEN_MS, mid - PROMPT_MS
+            part = [n for n in s["notes"] if t0 <= n[0] < end]
+            prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
+            left = [n for n in part if n[0] >= mid and not n[4]]
             t = time.time()
-            new = generate(m, prompt, left, t0, end)
-            row = {"item": k, "title": name, "t0": t0, "wall_s": round(time.time() - t, 1), "rh_notes": len(new), "real_rh_notes": len(real)}
-            for tag, x in (("gen", new), ("real", real)):
-                g = grams(x)
-                row[f"{tag}_copied"] = round(sum(y in seen for y in g) / max(1, len(g)), 3)
-                row[f"{tag}_attacks_per_s"] = round(len(clusters(x)) / GEN_MS * 1000, 2)
-            rows.append({**row, "prompt": prompt, "left": left, "gen": new, "real": real})
-            print(json.dumps(row), flush=True)
-    json.dump(rows, open(os.path.join(out_dir, f"gen_{step}.json"), "w"))
+            new = generate(m, prompt, left, t0, end, seed=k)
+            rows.append({"item": k, "title": s["title"], "t0": t0, "wall_s": round(time.time() - t, 1), "prompt": prompt, "left": left,
+                         "gen": new, "real": [n for n in part if n[0] >= mid and n[4]]})
+            json.dump(rows, open(path, "w"))
+    print(len(rows), "windows", round(time.time() - t_all), "s", path, flush=True)
 
 
 def listen(out_dir, step=UPDATES, issue=1852):
@@ -429,7 +431,7 @@ def listen(out_dir, step=UPDATES, issue=1852):
     import pretty_midi
     from bebop_fragment_retrieval import SF2
     from mrt3_solo import ANSWERS, page
-    rows = json.load(open(os.path.join(out_dir, f"gen_{step}.json")))
+    rows = json.load(open(os.path.join(out_dir, f"gen_{step}_both.json")))
     order_ = [(r["item"], a) for r in rows for a in ("gen", "real")]
     random.Random(issue).shuffle(order_)
     page_dir = os.path.join(out_dir, "listen")
