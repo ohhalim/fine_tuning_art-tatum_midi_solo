@@ -101,7 +101,7 @@ def measure(base, report):
 
 
 EXCERPT = (5.0, 25.0)                          # 3 s of the player alone, then the model joins
-SOLO_DB, TARGET_DB = 3.0, -23.0
+SOLO_DB, TARGET_DB = 3.0, -26.0
 ANSWERS = ("다시 쓰고 싶다", "아니다", "모르겠다")
 
 

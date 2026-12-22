@@ -1,0 +1,250 @@
+{
+ "revision": "d432ee581d834114ee99e1b11cca1b1d91f5b61b",
+ "arms": {
+  "P": [
+   "lh",
+   "other",
+   "solo jazz piano improvisation, fast bebop lines"
+  ],
+  "S": [
+   "lh",
+   "other",
+   "jazz fusion synth lead solo, fast virtuosic lines"
+  ],
+  "T": [
+   "full",
+   "bass+drums",
+   "modern jazz trio, upright bass and drums"
+  ]
+ },
+ "cfg": {
+  "musiccoca": 1.4,
+  "audio": 0.6,
+  "role": 3.6
+ },
+ "rows": [
+  {
+   "clip": "18",
+   "arm": "P",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 39.5,
+   "ms_p95": 45.4,
+   "ms_max": 69.1,
+   "share_over_40ms": 0.372,
+   "silent_share": 0.069,
+   "rms_db": -34.1,
+   "onsets_per_s": 4.95,
+   "harmony_own_lh": 0.042,
+   "harmony_other_lh": [
+    0.036,
+    -0.02
+   ],
+   "onset_overlap": 0.339,
+   "onset_overlap_shifted": 0.257
+  },
+  {
+   "clip": "16",
+   "arm": "P",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 38.2,
+   "ms_p95": 42.6,
+   "ms_max": 74.1,
+   "share_over_40ms": 0.153,
+   "silent_share": 0.193,
+   "rms_db": -34.3,
+   "onsets_per_s": 4.23,
+   "harmony_own_lh": 0.087,
+   "harmony_other_lh": [
+    0.03,
+    0.052
+   ],
+   "onset_overlap": 0.462,
+   "onset_overlap_shifted": 0.355
+  },
+  {
+   "clip": "06",
+   "arm": "P",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 38.7,
+   "ms_p95": 40.7,
+   "ms_max": 53.6,
+   "share_over_40ms": 0.153,
+   "silent_share": 0.089,
+   "rms_db": -35.0,
+   "onsets_per_s": 5.36,
+   "harmony_own_lh": 0.081,
+   "harmony_other_lh": [
+    0.05,
+    -0.002
+   ],
+   "onset_overlap": 0.508,
+   "onset_overlap_shifted": 0.424
+  },
+  {
+   "clip": "18",
+   "arm": "S",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 38.6,
+   "ms_p95": 41.6,
+   "ms_max": 48.2,
+   "share_over_40ms": 0.288,
+   "silent_share": 0.015,
+   "rms_db": -33.8,
+   "onsets_per_s": 8.68,
+   "harmony_own_lh": 0.146,
+   "harmony_other_lh": [
+    0.063,
+    0.019
+   ],
+   "onset_overlap": 0.272,
+   "onset_overlap_shifted": 0.257
+  },
+  {
+   "clip": "16",
+   "arm": "S",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 40.5,
+   "ms_p95": 47.4,
+   "ms_max": 130.3,
+   "share_over_40ms": 0.596,
+   "silent_share": 0.018,
+   "rms_db": -34.5,
+   "onsets_per_s": 8.18,
+   "harmony_own_lh": 0.203,
+   "harmony_other_lh": [
+    0.025,
+    0.095
+   ],
+   "onset_overlap": 0.383,
+   "onset_overlap_shifted": 0.411
+  },
+  {
+   "clip": "06",
+   "arm": "S",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 41.6,
+   "ms_p95": 55.3,
+   "ms_max": 108.6,
+   "share_over_40ms": 0.913,
+   "silent_share": 0.058,
+   "rms_db": -34.6,
+   "onsets_per_s": 7.73,
+   "harmony_own_lh": 0.093,
+   "harmony_other_lh": [
+    0.034,
+    0.097
+   ],
+   "onset_overlap": 0.459,
+   "onset_overlap_shifted": 0.476
+  },
+  {
+   "clip": "18",
+   "arm": "T",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 40.4,
+   "ms_p95": 44.0,
+   "ms_max": 61.2,
+   "share_over_40ms": 0.639,
+   "silent_share": 0.103,
+   "rms_db": -30.1,
+   "onsets_per_s": 5.0,
+   "harmony_own_lh": 0.098,
+   "harmony_other_lh": [
+    0.034,
+    0.006
+   ],
+   "onset_overlap": 0.291,
+   "onset_overlap_shifted": 0.218
+  },
+  {
+   "clip": "16",
+   "arm": "T",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 40.3,
+   "ms_p95": 41.7,
+   "ms_max": 43.9,
+   "share_over_40ms": 0.708,
+   "silent_share": 0.193,
+   "rms_db": -32.2,
+   "onsets_per_s": 5.05,
+   "harmony_own_lh": 0.028,
+   "harmony_other_lh": [
+    -0.117,
+    0.05
+   ],
+   "onset_overlap": 0.387,
+   "onset_overlap_shifted": 0.387
+  },
+  {
+   "clip": "06",
+   "arm": "T",
+   "frames": 750,
+   "out_s": 29.96,
+   "ms_median": 41.1,
+   "ms_p95": 45.8,
+   "ms_max": 89.5,
+   "share_over_40ms": 0.887,
+   "silent_share": 0.103,
+   "rms_db": -31.4,
+   "onsets_per_s": 5.59,
+   "harmony_own_lh": 0.221,
+   "harmony_other_lh": [
+    -0.099,
+    0.194
+   ],
+   "onset_overlap": 0.472,
+   "onset_overlap_shifted": 0.431
+  },
+  {
+   "clip": "18",
+   "arm": "real line",
+   "silent_share": 0.111,
+   "rms_db": -38.1,
+   "onsets_per_s": 5.91,
+   "harmony_own_lh": 0.162,
+   "harmony_other_lh": [
+    0.055,
+    0.024
+   ],
+   "onset_overlap": 0.377,
+   "onset_overlap_shifted": 0.254
+  },
+  {
+   "clip": "16",
+   "arm": "real line",
+   "silent_share": 0.367,
+   "rms_db": -40.7,
+   "onsets_per_s": 3.36,
+   "harmony_own_lh": 0.145,
+   "harmony_other_lh": [
+    0.072,
+    -0.039
+   ],
+   "onset_overlap": 0.243,
+   "onset_overlap_shifted": 0.419
+  },
+  {
+   "clip": "06",
+   "arm": "real line",
+   "silent_share": 0.522,
+   "rms_db": -43.0,
+   "onsets_per_s": 2.55,
+   "harmony_own_lh": 0.063,
+   "harmony_other_lh": [
+    0.03,
+    0.065
+   ],
+   "onset_overlap": 0.304,
+   "onset_overlap_shifted": 0.393
+  }
+ ],
+ "quality_claimed": false
+}
