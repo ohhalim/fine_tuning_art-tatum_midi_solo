@@ -76,18 +76,19 @@ def measure(base, report):
     sr, rows = 22050, []
     lh = {c: librosa.load(os.path.join(base, "inputs", f"{c}_lh.wav"), sr=sr)[0][int(LISTEN_S * sr): 30 * sr] for c in CLIPS}
     lc = {c: chroma(v, sr) for c, v in lh.items()}
-    for arm in ARMS:
+    for arm in [*ARMS, "real line"]:           # the pianist's own line, measured the same way
         for c in CLIPS:
-            p = os.path.join(base, "out", f"{c}_{arm}.wav")
+            p = os.path.join(base, "out", f"{c}_{arm}.wav") if arm in ARMS else os.path.join(base, "inputs", f"{c}_line.wav")
             if not os.path.exists(p):
                 continue
             y = librosa.load(p, sr=sr)[0][int(LISTEN_S * sr):]
-            y = np.concatenate([np.zeros(int(OFFSET_FRAMES * FRAME / RATE * sr)), y])[: len(lh[c])]
+            y = np.concatenate([np.zeros(int(OFFSET_FRAMES * FRAME / RATE * sr) if arm in ARMS else 0), y])[: len(lh[c])]
             rms = librosa.feature.rms(y=y, hop_length=512)[0]
             on = librosa.onset.onset_detect(y=y, sr=sr, units="time")
             src = librosa.onset.onset_detect(y=lh[c], sr=sr, units="time")
             yc = chroma(y, sr)
-            rows.append({**json.load(open(p[:-4] + ".json")), "silent_share": round(float((rms < 10 ** (-50 / 20)).mean()), 3),
+            head = json.load(open(p[:-4] + ".json")) if arm in ARMS else {"clip": c, "arm": arm}
+            rows.append({**head, "silent_share": round(float((rms < 10 ** (-50 / 20)).mean()), 3),
                          "rms_db": round(float(20 * np.log10(np.sqrt((y ** 2).mean()) + 1e-9)), 1),
                          "onsets_per_s": round(len(on) / (len(y) / sr), 2),
                          "harmony_own_lh": similarity(yc, lc[c], sr),

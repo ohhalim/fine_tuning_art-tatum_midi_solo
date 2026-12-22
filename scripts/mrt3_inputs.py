@@ -2,7 +2,8 @@
 
 Usage: python scripts/mrt3_inputs.py <out dir>
 Reads the real-performance clips the user picked (listening/reference_candidates), removes the top line
-(bebop_fragment_retrieval.split_song) and renders 48 kHz piano audio: <id>_lh.wav (left hand only), <id>_full.wav (as played).
+(bebop_fragment_retrieval.split_song) and renders 48 kHz piano audio: <id>_lh.wav (left hand only), <id>_full.wav (as played),
+<id>_line.wav (the real solo line, only a reference for the measurements).
 Note data and audio stay outside the repository."""
 import json
 import os
@@ -38,6 +39,7 @@ def main(out):
         lh = [n for _, n in acc]
         render(lh, os.path.join(out, c + "_lh"))
         render([n for _, n in notes], os.path.join(out, c + "_full"))
+        render([n for _, n in line], os.path.join(out, c + "_line"))
         on = sorted({round(n.start / 0.05) for n in lh})
         gaps = [b.start - a.start for a, b in zip(lh, lh[1:])]
         rep[c] = {"notes": len(notes), "line": len(line), "lh": len(lh), "lh_attacks_per_s": round(len(on) / 30, 2),
