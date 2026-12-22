@@ -419,6 +419,26 @@ def liked(folder, out_json):
     print("sessions marked", marks_all, "times;", len(songs), "stretches,", sum(len(s["notes"]) for s in songs), "notes")
 
 
+class Echo:
+    """FL Studio sends the solo back through the selected MIDI Out channel; each sent message cancels one equal one soon after."""
+
+    def __init__(self, ms=30):
+        self.ms, self.sent, self.lock, self.dropped = ms, [], threading.Lock(), 0
+
+    def out(self, kind, pitch, now):
+        with self.lock:
+            self.sent = [x for x in self.sent if now - x[2] <= self.ms] + [(kind, pitch, now)]
+
+    def back(self, kind, pitch, now):
+        with self.lock:
+            for x in self.sent:
+                if x[:2] == (kind, pitch) and 0 <= now - x[2] <= self.ms:
+                    self.sent.remove(x)
+                    self.dropped += 1
+                    return True
+        return False
+
+
 def choose_ports(ins, outs, in_port="auto", out_port="auto"):
     """auto: the only keyboard that is not an IAC bus, and the IAC bus "AI In" that FL Studio already listens to."""
     from rt_play import display_name, pick_port
@@ -443,7 +463,10 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     out = mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port)
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    heard, marks = [], []
+    heard, marks, echo = [], [], Echo()
+
+    def ms():
+        return time.perf_counter() * 1000
 
     def feed(inbox, clock, stop):
         def listen():
@@ -456,6 +479,8 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
         def cb(msg):
             if msg.type in ("note_on", "note_off"):
                 on = msg.type == "note_on" and msg.velocity > 0
+                if echo.back("on" if on else "off", msg.note, ms()):
+                    return
                 a = ("on" if on else "off", clock(), msg.note, msg.velocity)
                 heard.append(a)
                 inbox.put(a)
@@ -465,11 +490,12 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
         port.close()
 
     def send(kind, n):
+        echo.out(kind, n[2], ms())
         out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
     played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send)
     out.close()
-    json.dump({"weights": weights, "temp": temp, "left": heard, "right": played, "marks": marks, "react": stats(log["react_ms"]), "late": log["late"]}, open(path, "w"))
+    json.dump({"weights": weights, "temp": temp, "left": heard, "right": played, "marks": marks, "react": stats(log["react_ms"]), "late": log["late"], "echo": echo.dropped}, open(path, "w"))
     print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
 
 

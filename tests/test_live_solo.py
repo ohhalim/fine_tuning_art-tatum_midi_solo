@@ -95,6 +95,17 @@ class LiveSoloTest(unittest.TestCase):
         got = s.notes_of([("on", 0, 60, 50), ("on", 100, 60, 50), ("off", 300, 60, 0), ("on", 400, 62, 50)], 1000)
         self.assertEqual([n[:3] for n in got], [[0, 100, 60], [100, 300, 60], [400, 1000, 62]])
 
+    def test_echo_drops_only_returned_notes(self):
+        e = s.Echo(30)
+        e.out("on", 72, 1000)
+        self.assertFalse(e.back("on", 60, 1005))              # the player's own note
+        self.assertFalse(e.back("off", 72, 1005))
+        self.assertTrue(e.back("on", 72, 1010))
+        self.assertFalse(e.back("on", 72, 1012))              # one sent note cancels one
+        e.out("off", 72, 1100)
+        self.assertFalse(e.back("off", 72, 1140))             # too late to be an echo
+        self.assertEqual(e.dropped, 1)
+
     def test_ports(self):
         iac = "IAC 드라이버 AI In"
         self.assertEqual(s.choose_ports([iac, "Keystation"], [iac, "IAC 드라이버 버스 2"]), ("Keystation", iac))
