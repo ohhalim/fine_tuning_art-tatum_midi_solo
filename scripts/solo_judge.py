@@ -5,6 +5,7 @@ It replaces listening only in the narrow sense "are the notes inside the range o
   fit   <all json> <model json>         harmony and melody models from pianists other than the target
   score <gen json> <model json> <data json> <out>   generated windows against the real ones and broken ones
   taste <all json> <out json> [model json]        stretches of all pianists inside the ranges the user liked, for training
+  mix <data json> <taste json> <out json>         one pianist's solo stretches with liked stretches of others that keep time
   blocks <data json> <out json>                   held-out songs with the left hand reduced to block chords
   labels <model json> <out>             the user's old answers: 14 licks, 18 clips, 11 Aria excerpts
   check <all json> <model json> <out>   validation: real solos against broken ones, and the user's old answers
@@ -438,6 +439,44 @@ def taste(all_json, out, model_json=None):
     print(sorted(((v[1], v[0], k) for k, v in who.items()), reverse=True)[:14], {k: v for k, v in who.items() if "Tigran" in k})
 
 
+def solo_parts(s, size=WIN, hop=WIN // 2, per_s=4.5, single=0.6):
+    """Stretches of a song where the right hand plays a line rather than chords or a slow theme."""
+    ns, out = order(s["notes"]), []
+    for t0 in range(ns[0][0], ns[-1][0] - size, hop):
+        rh, lh = hands([n for n in ns if t0 <= n[0] < t0 + size])
+        c = clusters(rh)
+        if len(c) < 20 or len(clusters(lh)) / size * 1000 < 1:
+            continue
+        line = top_line(rh)
+        if (len(line) - 1) * 1000 / (line[-1][0] - line[0][0]) >= per_s and sum(len(x) == 1 for x in c) / len(c) >= single:
+            if out and out[-1][1] >= t0:
+                out[-1][1] = t0 + size
+            else:
+                out.append([t0, t0 + size])
+    return out
+
+
+def mix(data_json, taste_json, out, times=6, beat=0.22):
+    """One pianist's solo stretches (repeated) with the liked stretches of others that keep time as well as that pianist."""
+    res, me, rest = [], 0, 0
+    for s in json.load(open(data_json)):
+        if held(s):
+            res.append({**s, "artist": TARGET, "held": True})
+            continue
+        for a, b in solo_parts(s):
+            me += (b - a) / 60000
+            res += [{**s, "artist": TARGET, "notes": [n for n in order(s["notes"]) if a - 4000 <= n[0] < b]}] * int(times)
+    for s in json.load(open(taste_json)):
+        if held(s) or s["artist"] == TARGET:
+            continue
+        rh, lh = hands(s["notes"])
+        if (shared_beat(rh, lh) or 0) >= float(beat):
+            rest += (s["notes"][-1][0] - s["notes"][0][0]) / 60000
+            res.append(s)
+    json.dump(res, open(out, "w"))
+    print(TARGET, round(me), "minutes x", times, "| others", round(rest), "minutes | notes", sum(len(s["notes"]) for s in res if not held(s)))
+
+
 def block_left(notes, every=1000):
     """The performed left hand reduced to what a beginner would play: at a performed onset at most once per `every` ms, the
     lowest note plus up to three other pitch classes of that second as one held chord between C3 and D4."""
@@ -497,4 +536,4 @@ def labels(model_json, out):
 
 
 if __name__ == "__main__":
-    {"labels": labels, "blocks": blocks, "taste": taste, "score": score, "split": split, "fit": fit, "check": check}[sys.argv[1]](*sys.argv[2:])
+    {"labels": labels, "mix": mix, "blocks": blocks, "taste": taste, "score": score, "split": split, "fit": fit, "check": check}[sys.argv[1]](*sys.argv[2:])

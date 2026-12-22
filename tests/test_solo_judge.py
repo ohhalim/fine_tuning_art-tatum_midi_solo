@@ -27,6 +27,15 @@ class SoloJudgeTest(unittest.TestCase):
         self.assertEqual(len(parts), 1)
         self.assertLess(parts[0][1], 60000)
 
+    def test_solo_parts_skip_chords_and_slow_themes(self):
+        run = line([60 + i % 13 for i in range(200)], 150)                                   # 0-30 s
+        slow = [[40000 + i * 700, 40600 + i * 700, 60 + i % 5, 70, 1] for i in range(60)]     # 40-82 s
+        lh = [[t, t + 400, 40, 60, 0] for t in range(0, 90000, 700)]
+        parts = j.solo_parts({"notes": run + slow + lh})
+        self.assertEqual(len(parts), 1)
+        self.assertEqual(parts[0][0], 0)
+        self.assertLess(parts[0][1], 45000)
+
     def test_block_left(self):
         lh = [[0, 200, 36, 60, 0], [10, 200, 52, 60, 0], [500, 700, 58, 60, 0], [1200, 1400, 41, 60, 0]]
         got = j.block_left(lh + line([72, 74, 76]))
