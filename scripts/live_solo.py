@@ -331,12 +331,13 @@ def stats(x):
 
 def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
     songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
+    T = [float(x) for x in str(temp).split("/")]                    # "0.9" or "0.9/0.7": notes / onsets
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
         end, t0 = mid + h.GEN_MS, mid - h.PROMPT_MS
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
-        new = h.generate(m, prompt, left, t0, end, seed=k, temp=float(temp))
+        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[-1])
         rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))

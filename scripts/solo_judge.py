@@ -4,7 +4,7 @@ It replaces listening only in the narrow sense "are the notes inside the range o
   split <midi root> <out json>          hands for every recording (outside the repository), 3 processes
   fit   <all json> <model json>         harmony and melody models from pianists other than the target
   score <gen json> <model json> <data json> <out>   generated windows against the real ones and broken ones
-  taste <all json> <out json>                     stretches of all pianists inside the ranges the user liked, for training
+  taste <all json> <out json> [model json]        stretches of all pianists inside the ranges the user liked, for training
   blocks <data json> <out json>                   held-out songs with the left hand reduced to block chords
   labels <model json> <out>             the user's old answers: 14 licks, 18 clips, 11 Aria excerpts
   check <all json> <model json> <out>   validation: real solos against broken ones, and the user's old answers
@@ -387,12 +387,13 @@ def liked(rh):
                 and len(line) / len(ph) >= TASTE["phrase"] and single >= 0.7 and loop(line) <= 0.105)
 
 
-def liked_parts(s, size=WIN, hop=WIN // 2):
-    """Stretches of a song where every window is liked, as (start, end) in ms."""
+def liked_parts(s, size=WIN, hop=WIN // 2, weights=None):
+    """Stretches of a song where every window is liked, as (start, end) in ms. With harmony weights a window must also keep
+    the beat with the left hand and fit its harmony better than most other keys (TIGHT)."""
     ns, out = order(s["notes"]), []
     for t0 in range(ns[0][0], ns[-1][0] - size, hop):
         rh, lh = hands([n for n in ns if t0 <= n[0] < t0 + size])
-        if len(clusters(lh)) / size * 1000 >= 1 and liked(rh):
+        if len(clusters(lh)) / size * 1000 >= 1 and liked(rh) and (weights is None or tight(rh, lh, weights)):
             if out and out[-1][1] >= t0:
                 out[-1][1] = t0 + size
             else:
@@ -400,17 +401,30 @@ def liked_parts(s, size=WIN, hop=WIN // 2):
     return out
 
 
-def _parts(s):
-    return liked_parts(s)
+TIGHT = {"beat": 0.15, "harmony": 0.10, "rank": 2}
 
 
-def taste(all_json, out):
-    """Training set of liked stretches from every pianist (held-out titles left out), one entry per stretch."""
+def tight(rh, lh, weights):
+    b = shared_beat(rh, lh)
+    if b is None or b < TIGHT["beat"]:
+        return False
+    m, rank = harmony(rh, lh, weights)
+    return m is not None and m >= TIGHT["harmony"] and rank <= TIGHT["rank"]
+
+
+def _parts(a):
+    return liked_parts(a[0], weights=a[1])
+
+
+def taste(all_json, out, model_json=None):
+    """Training set of liked stretches from every pianist (held-out titles left out), one entry per stretch.
+    With the judge model only stretches that also pass TIGHT are kept."""
+    w = json.load(open(model_json))["harmony"] if model_json else None
     from multiprocessing import Pool
     songs = json.load(open(all_json))
     free = [s for s in songs if not held(s) and len(s["notes"]) > 100]
     with Pool(5) as p:
-        got = p.map(_parts, free, chunksize=20)
+        got = p.map(_parts, [(s, w) for s in free], chunksize=20)
     res, who = [{**s, "held": True} for s in songs if held(s) and s["artist"] == TARGET], {}
     for s, parts in zip(free, got):
         for a, b in parts:

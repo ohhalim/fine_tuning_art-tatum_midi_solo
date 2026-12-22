@@ -386,30 +386,30 @@ def draw(torch, logp, allowed, gen):
     return int(torch.multinomial(torch.softmax(p, -1), 1, generator=gen).item())
 
 
-def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12):
+def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None):
     """Next event given that nothing happened before `lo` (ms inside the segment). Token and onset are drawn together;
     an onset before `lo` rejects the token, whose weight is then multiplied by its chance of coming later, so the draw
     follows P(token, onset | onset >= lo). Cutting only the onset distribution (the first version) kept tokens the
     model meant for an earlier time and pushed them far away, which left holes of a second and more.
     Returns ("<T>", None, None) or (token, onset, log-probabilities after the token); the token is then in the cache."""
     late, early = [onset[v] for v in range(lo, SEG, 10)], [onset[v] for v in range(prev, SEG, 10)]
-    q, mark, known = logp / temp, m.n, {}
+    q, mark, known, ot = logp / temp, m.n, {}, otemp or temp          # onsets may have their own temperature
     for k in range(tries + 1):
         i = draw(torch, q, start if k < tries else [*known, m.id["<T>"]], gen)
         tok = m.vocab[i]
         if tok == "<T>":
             return tok, None, None
         lp = m.feed([tok])
-        s = m.vocab[draw(torch, lp / temp, late if i in known else early, gen)][1]
+        s = m.vocab[draw(torch, lp / ot, late if i in known else early, gen)][1]
         if s >= lo:
             return tok, s, lp
         m.cut(mark)
-        known[i] = float(torch.logsumexp(lp[late] / temp, 0) - torch.logsumexp(lp[early] / temp, 0))
+        known[i] = float(torch.logsumexp(lp[late] / ot, 0) - torch.logsumexp(lp[early] / ot, 0))
         q[i] += max(known[i], -50.0)
     raise RuntimeError("unreachable: a known token is always accepted")
 
 
-def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0):
+def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None):
     """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
     a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
     left-hand event that did not happen only moves the lower time bound."""
@@ -441,7 +441,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0):
         mark, keep = m.n, logp
         tok = "<T>"
         if low < (seg + 1) * SEG:
-            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, temp)
+            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, temp, otemp=otemp)
         if tok == "<T>":
             if nxt < (seg + 1) * SEG:
                 if i >= len(left):
