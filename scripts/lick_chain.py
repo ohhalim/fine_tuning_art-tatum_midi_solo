@@ -29,6 +29,7 @@ PROGRESSIONS = {"iiVIF": ["Gm7", "C7", "Fmaj7", "Fmaj7"], "rhythmA": ["Bbmaj7", 
 SEEDS = (1, 2)
 LIKED = (("18", 1), ("18", 2), ("18", 3), ("18", 4), ("06", 1), ("06", 2), ("06", 3), ("16", 1))   # "원하는 릭" (#1809)
 SPEED = (5.77, 10.41)                  # notes per second of the liked licks (#1809)
+TARGET_RMS_DB = -23.0                  # doc 11: same loudness for every excerpt
 LOW, HIGH = 60, 88                     # solo range after transposition (above the C3-B3 left hand)
 GATE = {"outside": 0.05, "chord_tone": 0.45, "harsh": 0.10, "seam": 7}
 MAX_SHIFT = 12                         # at most an octave, so a lick stays near the register it was played in
@@ -250,6 +251,28 @@ def aria_run(run_dir, line):
     return None, [], stopped
 
 
+def match_loudness(m4a, target_db=TARGET_RMS_DB):
+    """Re-encode so every excerpt has the same RMS level; returns (rms before, peak after)."""
+    import subprocess
+    import wave
+    import numpy as np
+    wav = m4a[:-4] + ".wav"
+    subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16", m4a, wav], check=True)
+    with wave.open(wav) as f:
+        params, x = f.getparams(), np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype(np.float64) / 32768
+    before = 20 * np.log10(np.sqrt((x ** 2).mean()))
+    y = x * 10 ** ((target_db - before) / 20)
+    peak = float(np.abs(y).max())
+    if peak >= 1.0:
+        raise RuntimeError(f"{m4a} would clip at {target_db} dB")
+    with wave.open(wav, "wb") as f:
+        f.setparams(params)
+        f.writeframes((y * 32767).astype("<i2").tobytes())
+    subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", wav, m4a], check=True)
+    os.remove(wav)
+    return round(float(before), 1), round(peak, 2)
+
+
 def write(solo, comp, path):
     import pretty_midi
     pm = pretty_midi.PrettyMIDI(initial_tempo=BPM)
@@ -313,7 +336,7 @@ def listen(run_dir, report_path):
     rng = random.Random(rep["issue"])
     order = list(rep["lines"])
     rng.shuffle(order)
-    items, key, aria = [], [], []
+    items, key, aria, levels = [], [], [], []
     for i, line in enumerate(order, 1):
         d = json.load(open(os.path.join(run_dir, f"{line['line']}_lick.json")))
         seed, solo, stopped = aria_run(run_dir, line["line"])
@@ -327,13 +350,15 @@ def listen(run_dir, report_path):
             name = f"item{i}{lab}.mid"
             write(level(ns), d["comp"], os.path.join(out_dir, name))
             render(os.path.join(out_dir, name))
+            before, peak = match_loudness(os.path.join(out_dir, name[:-4] + ".m4a"))
+            levels.append({"item": i, "arm": arm, "rms_before_db": before, "peak_after": peak})
             it[lab] = {"audio": name[:-4] + ".m4a"}
         items.append(it)
         key.append({"item": i, "line": line["line"], "A": sides[0][0], "B": sides[1][0], "aria_seed": seed})
     page(out_dir, items)
     os.makedirs(os.path.join(run_dir, "key"), exist_ok=True)
     with open(os.path.join(run_dir, "key", "key.json"), "w") as f:
-        json.dump(key, f, indent=1)
+        json.dump({"key": key, "levels": levels}, f, indent=1)          # both name the arms: kept out of the report until answered
     rep["aria"], rep["aria_dir"] = aria, ARIA_DIR
     with open(report_path, "w") as f:
         json.dump(rep, f, ensure_ascii=False, indent=1)
