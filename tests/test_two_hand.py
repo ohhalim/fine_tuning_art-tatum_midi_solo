@@ -120,6 +120,31 @@ class TwoHandTest(unittest.TestCase):
             b = sum(t[1] == 61 for t, _ in got)
             self.assertGreaterEqual(b, least) if lo else self.assertLess(b, 15)
 
+    def test_rest_of_a_chord_does_not_silence_the_right_hand(self):
+        """The model expects more of the chord now (.4), a left-hand note later (.1), the right hand now (.3) or nothing (.2)."""
+        class Chord(Fake):
+            def feed(self, tokens):
+                lp = super().feed(tokens)
+                if isinstance(tokens[-1], tuple) and tokens[-1][0] in h.INST:
+                    lp[[self.id[("onset", v)] for v in range(0, h.SEG, 10)]] = -50.0
+                    lp[self.id[("onset", 0)]] = 0.0
+                    if tokens[-1][0] == h.INST[0]:
+                        lp[self.id[("onset", 0)]], lp[self.id[("onset", 300)]] = math.log(0.8), math.log(0.2)
+                return lp
+        m = Chord()
+        m.feed(["<S>"])
+        lp, T = torch.full((len(m.vocab),), -math.inf), m.id["<T>"]
+        lp[[0, 1]], lp[6], lp[T] = math.log(0.25), math.log(0.3), math.log(0.2)
+        onset, gen = {v: m.id[("onset", v)] for v in range(0, h.SEG, 10)}, torch.Generator().manual_seed(0)
+        for chord, want in ((None, (0.4, 0.1, 0.3, 0.2)), (40, (0, 1 / 6, 1 / 2, 1 / 3)), (h.SEG + 20, (0, 0, 3 / 5, 2 / 5))):
+            n = [0] * 4
+            for _ in range(600):
+                tok, s, _ = h.next_event(torch, m, lp, [0, 1, 6, T], onset, 0, 0, gen, chord=chord)
+                m.cut(1)
+                n[3 if tok == "<T>" else 2 if tok[0] == h.INST[1] else int(s > 0)] += 1
+            for a, b in zip(n, want):
+                self.assertAlmostEqual(a / 600, b, delta=0.07)
+
     def test_lock_pulls_a_late_line_onto_the_beat(self):
         """Right hand plays every 150 ms but starts 60 ms late against a left hand every 600 ms."""
         def run(gain):

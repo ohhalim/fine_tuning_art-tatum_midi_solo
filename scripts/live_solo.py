@@ -151,6 +151,7 @@ class Plan:
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
         self.stop = lambda: False                      # true while a left-hand note waits to be written
+        self.chord = None                              # see step
         self.ev = []                                   # [note, tokens fed before it, segment before it]
         self.next = None                               # (time, token) already drawn but beyond the horizon; token None: silence until then
         self.rebuild([], 0)
@@ -192,11 +193,12 @@ class Plan:
     def draw(self, logp, allowed):
         return h.draw(self.m.torch, logp / self.temp, allowed, self.gen)
 
-    def step(self, until, floor=0, emit=None):
+    def step(self, until, floor=0, emit=None, chord=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
-        `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later."""
+        `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later.
+        `chord`: more notes of the left-hand chord just begun may come until then (two_hand.next_event)."""
         m, S = Gate(self.m, self.stop), h.SEG
-        self.low = max(self.low, floor)
+        self.low, self.chord = max(self.low, floor), chord
         for _ in range(60):
             here = m.n, self.logp
             try:
@@ -224,7 +226,7 @@ class Plan:
             if lo < S:
                 prev = self.ev[-1][0][0] if self.ev else seg0
                 tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
-                                         self.gen, self.temp, 4, self.otemp)
+                                         self.gen, self.temp, 4, self.otemp, None if self.chord is None else self.chord - seg0)
                 s = None if s is None else s + seg0
         if s is None or tok is None:                # nothing in the rest of this segment
             if seg0 + S > until:
@@ -342,7 +344,7 @@ class Live:
                 if not self.write(first[:1], start):       # nothing was about to sound with this chord
                     # reading a whole chord takes longer than a hand may be late, so the right hand answers its first note
                     self.quiet = True
-                    self.plan.step(heard + self.plan.snap, heard, self.add)
+                    self.plan.step(heard + self.plan.snap, heard, self.add, heard + CHORD_MS + 10)
                     self.quiet = False
                     self.log["react_ms"].append(self.clock() - heard)
                 got = [n for n in got if n is not first[0]]

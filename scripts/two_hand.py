@@ -431,29 +431,38 @@ def draw(torch, logp, allowed, gen):
     return int(torch.multinomial(torch.softmax(p, -1), 1, generator=gen).item())
 
 
-def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None):
+def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None, chord=None):
     """Next event given that nothing happened before `lo` (ms inside the segment). Token and onset are drawn together;
     an onset before `lo` rejects the token, whose weight is then multiplied by its chance of coming later, so the draw
     follows P(token, onset | onset >= lo). Cutting only the onset distribution (the first version) kept tokens the
     model meant for an earlier time and pushed them far away, which left holes of a second and more.
+    `chord`: only the first note of a left-hand chord is in the context, the rest may still come until then. A left-hand note
+    before `chord` is that rest and says nothing about the right hand, so it is left out in the same way.
     Returns ("<T>", None, None) or (token, onset, log-probabilities after the token); the token is then in the cache."""
     late, early = [onset[v] for v in range(lo, SEG, 10)], [onset[v] for v in range(prev, SEG, 10)]
     q, mark, known, ot = logp / temp, m.n, {}, otemp or temp          # onsets may have their own temperature
+    left, late_left = set(), []
+    if chord is not None:
+        left, late_left = {i for i in start if m.vocab[i][0] == INST[0]}, [onset[v] for v in range(max(lo, chord), SEG, 10)]
+        start = start if late_left else [i for i in start if i not in left]
     for k in range(tries + 1):
         if k == tries:                             # the tokens not tried are taken to come late as often as those tried
             rest = [i for i in start if i not in known and i != m.id["<T>"]]
-            q[rest] += max(-50.0, math.log(max(1e-22, sum(math.exp(v) for v in known.values()) / len(known))))
+            tried = [math.exp(v) for j, v in known.items() if j not in left]
+            q[rest] += max(-50.0, math.log(max(1e-22, sum(tried) / len(tried)))) if tried else 0.0
         i = draw(torch, q, start, gen)
         tok = m.vocab[i]
         if tok == "<T>":
             return tok, None, None
-        lp = m.feed([tok])
-        s = m.vocab[draw(torch, lp / ot, late if i in known or k == tries else early, gen)][1]
-        if s >= lo:
-            return tok, s, lp
+        lp, ok = m.feed([tok]), late_left if i in left else late
+        s = draw(torch, lp / ot, ok if i in known or k == tries else early, gen)
+        if s in ok:
+            return tok, m.vocab[s][1], lp
         m.cut(mark)
-        known[i] = float(torch.logsumexp(lp[late] / ot, 0) - torch.logsumexp(lp[early] / ot, 0))
-        q[i] += max(known[i], -50.0)
+        w = float(torch.logsumexp(lp[ok] / ot, 0) - torch.logsumexp(lp[early] / ot, 0))
+        for j in left if i in left else (i,):      # one look at the rest of the chord stands for all its possible notes
+            known[j] = w
+            q[j] += max(w, -50.0)
     raise RuntimeError("unreachable: the last draw is always accepted")
 
 
