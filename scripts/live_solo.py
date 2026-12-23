@@ -117,9 +117,9 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn."""
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due."""
     t = [float(v) for v in str(x).split("/")]
-    return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0)))
+    return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
 
 
 class Hurry(Exception):
@@ -145,7 +145,7 @@ class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
     def __init__(self, model, seed=0, temp="1.0"):
-        self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap) = model, temps(temp)
+        self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -295,11 +295,12 @@ class Live:
         t = t // 10 * 10
         self.waiting = bool(self.plan.snap)
         with self.lock:
-            first = min((n[0] for n in self.future), default=None)
-            if first is None or not h.joins(True, first, t, self.last, self.plan.join):
+            first = min((n[0] for n in self.future if n[0] >= t), default=None)
+            last = max([n[0] for n in self.future if n[0] < t] + [self.last] * (self.last is not None), default=None)
+            if first is None or not h.joins(True, first, t, last, self.plan.join):
                 return
             for n in self.future:
-                if n[0] - first <= 10:
+                if 0 <= n[0] - first <= 10:
                     n[0], n[1] = t, n[1] - (n[0] - t)
                     self.moved.append(n)
 
@@ -403,16 +404,19 @@ class Live:
         if n is None:
             return
         self.log["notes"] += 1
-        if n[0] < self.clock():
+        late = self.clock() - n[0] - self.plan.hold
+        if late > 0:
             self.log["late"] += 1
-            self.log["late_ms"].append(self.clock() - n[0])
+            self.log["late_ms"].append(late)
         with self.lock:
             self.future.append(n)
 
     def due(self, now):
+        """Notes to sound now. Both hands sound HOLD ms after their place in the music (the left hand after its key), so that
+        an answer that took up to HOLD ms to compute still sounds together with the left hand."""
         with self.lock:
-            out = [n for n in self.future if n[0] <= now]
-            self.future = [n for n in self.future if n[0] > now]
+            out = [n for n in self.future if n[0] + self.plan.hold <= now]
+            self.future = [n for n in self.future if n[0] + self.plan.hold > now]
             if out:
                 self.last = max(n[0] for n in out)
         return out
@@ -546,7 +550,8 @@ def call_cost(ms):
 def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=0):
     """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given.
     With ms = "a/b" time is virtual and a call of the model with n tokens takes a + b * n ms; with "a,b,c" a call with one
-    token takes a ms, with two b ms, with three or more c ms. A note counts from the moment it sounds."""
+    token takes a ms, with two b ms, with three or more c ms. A note counts from the moment it sounds, measured against the left
+    hand as it sounds (HOLD ms after its keys)."""
     songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits), []
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
         t0 = mid - h.PROMPT_MS
@@ -565,6 +570,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
             played, log = run(plan, feed, seconds, lambda *_: None)
         else:
             played, log = run_virtual(plan, acts, seconds, call_cost(ms))
+        played = [[p[0] - plan.hold, *p[1:]] for p in played]
         new = [[p[0] + t0, max(p[2], p[0] + 20) + t0, *p[3:]] for p in played if p[0] >= h.PROMPT_MS]
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],

@@ -123,6 +123,19 @@ class LiveSoloTest(unittest.TestCase):
             want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
             self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
 
+    def test_hold_gives_time_to_answer(self):
+        """With both hands sounding 40 ms later, the same slow machine plays fewer late notes, none before its place + 40."""
+        acts = [(k, t + d, p, 70) for t in range(0, 12000, 500) for k, d, p in (("on", 0, 45), ("off", 300, 45))]
+        acts.sort(key=lambda a: a[1])
+        late = [0, 0]
+        for i, hold in enumerate((0, 40)):
+            for seed in range(3):
+                p = s.Plan(Fake(), seed=seed, temp=f"1/1/0/70/0/0/0/60/{hold}")
+                out, log = s.run_virtual(p, acts, 12, lambda n: 30)
+                self.assertTrue(all(o[0] >= o[1] + hold for o in out))
+                late[i] += sum(o[0] - o[1] - hold for o in out)
+        self.assertLess(late[1], late[0] / 2)
+
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)
         n = p.step(23500, 23000)
