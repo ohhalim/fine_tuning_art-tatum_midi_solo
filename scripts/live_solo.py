@@ -54,7 +54,8 @@ def merge(ckpt, lora, repo, out):
             i, name = key.split("_", 1)
             t = f"model.encode_layers.{i}.{name}.weight"
             w[t] = w[t] + sd["lora"][key + ".B"] @ sd["lora"][key + ".A"]
-    save_file({k: v.contiguous() for k, v in w.items()}, out)
+    names = {"adapter": os.path.abspath(lora), "base": os.path.abspath(ckpt)} if sd else None     # read by personalize.py
+    save_file({k: v.contiguous() for k, v in w.items()}, out, metadata=names)
     print("merged", out)
 
 
@@ -434,15 +435,16 @@ class Inbox(queue.Queue):
         super().put(a)
 
 
-def run(plan, feed, seconds, send, look=LOOK):
-    """feed(inbox, clock, stop) runs in its own thread; send(kind, note) is called at the right time from another."""
+def run(plan, feed, seconds, send, look=LOOK, played=None):
+    """feed(inbox, clock, stop) runs in its own thread; send(kind, note) is called at the right time from another.
+    `played`: a list of the caller that fills up with (time sounded, note), readable while playing."""
     t0 = time.perf_counter()
 
     def clock():
         return int((time.perf_counter() - t0) * 1000)
     inbox, stop = Inbox(), threading.Event()
     live = inbox.live = Live(plan, clock, inbox, look)
-    played, err = [], []
+    played = [] if played is None else played
 
     def sender():
         off = []
@@ -599,11 +601,27 @@ def notes_of(acts, end):
     return [[n[0], max(n[1], n[0] + 20), *n[2:]] for n in out]
 
 
+SAVING = threading.Lock()
+
+
+def write_session(path, **d):
+    """The whole file or nothing: a crash while writing must not cost the marks already saved."""
+    with SAVING:
+        with open(path + ".part", "w") as f:
+            f.write(json.dumps(d))                       # 15 ms for half an hour of music, json.dump takes 70
+        os.replace(path + ".part", path)
+
+
 def liked(folder, out_json):
-    """Training songs from the stretches the player marked with Enter: both hands of the last LIKED_MS and 4 s before."""
+    """Training songs from the stretches the player marked with Enter: both hands of the last LIKED_MS and 4 s before, no
+    music in two of them. Times are places in the music (the plan), not the moments of sound (first value of a `right` row)."""
     songs, marks_all = [], 0
     for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
-        d = json.load(open(os.path.join(folder, f)))
+        try:
+            d = json.load(open(os.path.join(folder, f)))
+        except ValueError:
+            print("읽지 못해 건너뛴 연주 기록:", f)
+            continue
         marks = sorted(d.get("marks", []))
         marks_all += len(marks)
         end = max([a[1] for a in d["left"]] + [p[2] for p in d["right"]] + marks, default=0)
@@ -615,8 +633,8 @@ def liked(folder, out_json):
                 parts[-1][1] = m
             else:
                 parts.append([a, m])
-        for a, b in parts:
-            ns = h.order([n for n in notes if a - 4000 <= n[0] < b])
+        for (a, b), before in zip(parts, [0] + [x[1] for x in parts]):
+            ns = h.order([n for n in notes if max(before, a - 4000) <= n[0] < b])
             if sum(n[4] for n in ns) >= 10 and any(not n[4] for n in ns):
                 songs.append({"title": f"{f[:-5]} {a}", "artist": "me", "held": False, "notes": ns})
     json.dump(songs, open(out_json, "w"))
@@ -667,7 +685,11 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     out = mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port)
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    heard, marks, echo = [], [], Echo()
+    heard, right, marks, echo = [], [], [], Echo()
+
+    def save(log):
+        write_session(path, weights=weights, temp=temp, left=list(heard), right=[[t, *n] for t, n in list(right)], marks=marks,
+                      react=stats(log["react_ms"]), late=log["late"], echo=echo.dropped)
 
     def ms():
         return time.perf_counter() * 1000
@@ -678,6 +700,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
                 if stop.is_set():
                     return
                 marks.append(clock())
+                save({"react_ms": [], "late": None})     # a crash later on does not lose what was marked
                 print("마음에 든 솔로로 표시했습니다", len(marks), flush=True)
 
         def cb(msg):
@@ -697,9 +720,9 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
         echo.out(kind, n[2], ms())
         out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
-    played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send)
+    played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right)
     out.close()
-    json.dump({"weights": weights, "temp": temp, "left": heard, "right": played, "marks": marks, "react": stats(log["react_ms"]), "late": log["late"], "echo": echo.dropped}, open(path, "w"))
+    save(log)
     print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
 
 
