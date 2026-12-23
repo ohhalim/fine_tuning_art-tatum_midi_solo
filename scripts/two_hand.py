@@ -335,6 +335,24 @@ def off_beat(notes, rng):
     return order(out)
 
 
+def new_key(notes, rng):
+    """The window in a random key; in half of the windows both hands go to another key at one to three left-hand chords. What
+    the right hand has played so far then says nothing about the key, only the left hand does. The chord that brings the new
+    key cannot be foreseen: its notes are marked with a sixth value and leave the loss."""
+    k, left = rng.randint(-5, 6), clusters([n for n in notes[:330] if not n[4]])
+    if rng.random() < 0.5 or len(left) < 6:
+        return shift(notes, k)
+    keys = []                                          # [10 ms step from which it holds, key, notes of the chord that brings it]
+    for c in sorted(rng.sample(left[2:], min(rng.randint(1, 3), len(left) - 2)), key=lambda c: c[0][0]):
+        k = rng.choice([x for x in range(-5, 7) if x != k and abs(x - k) <= 5])
+        keys.append((c[0][0] // 10, k, {id(n) for n in c}))
+    first, out = rng.choice([x for x in range(-5, 7) if x != keys[0][1] and abs(x - keys[0][1]) <= 5]), []
+    for n in notes:
+        now = [x for x in keys if n[0] // 10 >= x[0]]
+        out.append([*n[:2], n[2] + (now[-1][1] if now else first), *n[3:5], *([1] if now and id(n) in now[-1][2] else n[5:])])
+    return out
+
+
 def drifted_tokens(notes, t0):
     """For every token after the prefixes: does it belong to a drifted note (or to the segment steps before it)?"""
     out, seg = [], 0
@@ -345,9 +363,9 @@ def drifted_tokens(notes, t0):
     return out
 
 
-def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0, lag=0, every=4000):
+def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0, lag=0, every=4000, keys=0):
     """live: 0 as performed, 1 half of the windows with unknown left-hand lengths, 2 all of them. lag: see delayed.
-    every: updates between saved adapters, besides SAVE_AT."""
+    every: updates between saved adapters, besides SAVE_AT. keys: 1 for changes of key inside the windows, see new_key."""
     updates, lr, lag = int(updates), float(lr), int(lag)
     os.makedirs(out_dir, exist_ok=True)
     songs = load_songs(data_json)
@@ -362,7 +380,7 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
     opt = torch.optim.Adam([{"params": list(m.lora.parameters()), "lr": lr}, {"params": list(m.vec.parameters()), "lr": LR_VEC}])
     base = [g["lr"] for g in opt.param_groups]
     log = {"updates": updates, "loss": [], "heldout": {"0": heldout_ce(m, songs)}, "lora_params": m.lora.n_params(),
-           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live), "drift": int(drift), "lag": lag}
+           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live), "drift": int(drift), "lag": lag, "keys": int(keys)}
     print("0", json.dumps(log["heldout"]["0"]), flush=True)
     m.net.train()
     weights = [len(s["notes"]) for s in pool]
@@ -378,7 +396,8 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
             ns = off_beat(ns, rng)
         ns, t0 = window(delayed(ns, lag), rng, start=0)
         skip = len(to_tokens([n for n in ns if n[0] < (enter or t0)], t0)) - 3
-        ce = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0))
+        ns = new_key(ns, rng) if int(keys) else shift(ns, rng.randint(-5, 6))
+        ce = m.ce(to_tokens(ns, t0))
         keep = [i for i, off in enumerate(drifted_tokens(ns, t0)) if i >= skip and not off]
         if not keep:
             continue

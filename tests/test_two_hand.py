@@ -160,6 +160,27 @@ class TwoHandTest(unittest.TestCase):
         self.assertGreater(sum(run(0.0)[-10:]) / 10, 50)
         self.assertLess(sum(run(0.5)[-10:]) / 10, 20)
 
+    def test_new_key_moves_both_hands_at_a_left_hand_chord(self):
+        ns = h.order([[t * 500 + d, t * 500 + 400, p, 60, 0] for t in range(40) for d, p in ((0, 48), (10, 52), (20, 55))]
+                     + [[t * 125 + 60, t * 125 + 150, 72 + t % 5, 60, 1] for t in range(160)])
+        changed = 0
+        for seed in range(60):
+            got = h.new_key(ns, random.Random(seed))
+            self.assertEqual([[*n[:2], *n[3:5]] for n in got], [[*n[:2], *n[3:5]] for n in ns])
+            k = [b[2] - a[2] for a, b in zip(ns, got)]
+            self.assertTrue(-5 <= min(k) and max(k) <= 6)
+            at = [i for i in range(1, len(k)) if k[i] != k[i - 1]]
+            self.assertLessEqual(len(at), 3)
+            changed += bool(at)
+            for i in at:                                             # the first note in the new key is a left-hand chord's first
+                self.assertEqual((ns[i][4], ns[i][0] % 500), (0, 0))
+                self.assertLessEqual(abs(k[i] - k[i - 1]), 5)
+            marked = [ns[i][0] // 500 for i, n in enumerate(got) if len(n) > 5]
+            self.assertEqual(sorted(marked), sorted(ns[i][0] // 500 for i in at for _ in range(3)))
+            self.assertTrue(all(not n[4] for n in got if len(n) > 5))
+            self.assertEqual(len(h.drifted_tokens(got, 0)), len(h.to_tokens(got, 0)) - 3)
+        self.assertTrue(20 <= changed <= 40, changed)
+
     def test_off_beat_moves_and_marks_only_right_hand_stretches(self):
         ns = [[i * 100, i * 100 + 50, 60 + i % 7, 60, i % 2] for i in range(300)]
         moved = 0
