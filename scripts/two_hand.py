@@ -431,12 +431,14 @@ def draw(torch, logp, allowed, gen):
     return int(torch.multinomial(torch.softmax(p, -1), 1, generator=gen).item())
 
 
-def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None):
+def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None, seen=None):
     """Next event given that nothing happened before `lo` (ms inside the segment). Token and onset are drawn together;
     an onset before `lo` rejects the token, whose weight is then multiplied by its chance of coming later, so the draw
     follows P(token, onset | onset >= lo). Cutting only the onset distribution (the first version) kept tokens the
     model meant for an earlier time and pushed them far away, which left holes of a second and more.
-    Returns ("<T>", None, None) or (token, onset, log-probabilities after the token); the token is then in the cache."""
+    Returns ("<T>", None, None) or (token, onset, log-probabilities after the token); the token is then in the cache.
+    With `seen` (live) the cache is left alone: m.peek looks at the drawn token and likely next draws in one call, and what
+    was looked at is kept in `seen` for later draws after the same context. The draws themselves follow the same rule."""
     late, early = [onset[v] for v in range(lo, SEG, 10)], [onset[v] for v in range(prev, SEG, 10)]
     q, mark, known, ot = logp / temp, m.n, {}, otemp or temp          # onsets may have their own temperature
     for k in range(tries + 1):
@@ -447,11 +449,21 @@ def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, 
         tok = m.vocab[i]
         if tok == "<T>":
             return tok, None, None
-        lp = m.feed([tok])
+        if seen is None:
+            lp = m.feed([tok])
+        else:
+            if i not in seen:
+                more = [i]
+                for _ in range(1 if not seen else 2):
+                    rest = [v for v in start if v not in seen and v not in more and v != m.id["<T>"]]
+                    more += [draw(torch, q, rest, gen)] if rest else []
+                seen.update(zip(more, m.peek([m.vocab[v] for v in more])))
+            lp = seen[i]
         s = m.vocab[draw(torch, lp / ot, late if i in known or k == tries else early, gen)][1]
         if s >= lo:
             return tok, s, lp
-        m.cut(mark)
+        if seen is None:
+            m.cut(mark)
         known[i] = float(torch.logsumexp(lp[late] / ot, 0) - torch.logsumexp(lp[early] / ot, 0))
         q[i] += max(known[i], -50.0)
     raise RuntimeError("unreachable: the last draw is always accepted")

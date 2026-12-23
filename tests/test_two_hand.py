@@ -40,6 +40,13 @@ class Fake:
                 lp[self.id[("onset", v)]] = -abs(v - prev - 150) / 50
         return lp
 
+    def peek(self, tokens):
+        n, out = self.n, []
+        for t in tokens:
+            out.append(self.feed([t]))
+            self.cut(n)
+        return out
+
     def cut(self, n):
         self.n = n
 
@@ -111,14 +118,39 @@ class TwoHandTest(unittest.TestCase):
         lp[6], lp[7] = math.log(0.9), math.log(0.1)
         onset = {v: m.id[("onset", v)] for v in range(0, h.SEG, 10)}
         gen = torch.Generator().manual_seed(0)
-        for lo, least in ((0, 0), (500, 60)):
+        for lo, least, seen in ((0, 0, None), (500, 60, None), (0, 0, {}), (500, 60, {})):
             got = []
             for _ in range(60):
-                got.append(h.next_event(torch, m, lp, [6, 7], onset, 0, lo, gen)[:2])
+                got.append(h.next_event(torch, m, lp, [6, 7], onset, 0, lo, gen, seen=seen)[:2])
+                self.assertEqual(m.n, 2 if seen is None else 1)
                 m.cut(1)
             self.assertTrue(all(s >= lo for _, s in got))
             b = sum(t[1] == 61 for t, _ in got)
             self.assertGreaterEqual(b, least) if lo else self.assertLess(b, 15)
+
+    def test_looking_ahead_does_not_change_the_draws(self):
+        """Six tokens with onsets around different times: the same shares with single calls and with several at once."""
+        class Six(Fake):
+            def feed(self, tokens):
+                lp = super().feed(tokens)
+                if isinstance(tokens[-1], tuple) and tokens[-1][0] in h.INST:
+                    at = 100 * (tokens[-1][1] - 58)
+                    for v in range(0, h.SEG, 10):
+                        lp[self.id[("onset", v)]] = -abs(v - at) / 60
+                return lp
+        m = Six()
+        m.feed(["<S>"])
+        lp = torch.full((len(m.vocab),), -math.inf)
+        lp[6:12] = torch.log(torch.tensor([0.4, 0.2, 0.15, 0.1, 0.1, 0.05]))
+        onset = {v: m.id[("onset", v)] for v in range(0, h.SEG, 10)}
+        share = []
+        for fresh in (lambda: None, dict):
+            gen, c = torch.Generator().manual_seed(1), [0] * 6
+            for _ in range(500):
+                c[h.next_event(torch, m, lp, list(range(6, 12)), onset, 0, 350, gen, seen=fresh())[0][1] - 60] += 1 / 500
+                m.cut(1)
+            share.append(c)
+        self.assertLess(max(abs(a - b) for a, b in zip(*share)), 0.09)
 
     def test_lock_pulls_a_late_line_onto_the_beat(self):
         """Right hand plays every 150 ms but starts 60 ms late against a left hand every 600 ms."""
