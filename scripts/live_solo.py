@@ -1,0 +1,817 @@
+"""Live right-hand solo over a played left hand, note by note (docs/experiments/TWO_HAND_OVERFIT.md).
+
+  merge <ckpt> <lora or -> <aria repo> <out safetensors>        adapter and right-hand rows written into plain Aria weights
+  gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every] [temp]    offline windows on MLX, same procedure as two_hand.gen
+  sim   <aria repo> <merged> <data json> <out json> [bits] [every] [temp]     held-out left hands fed in real time
+  play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "auto" picks
+                     the keyboard and the IAC bus, "virtual" makes a port; with HOLD (see temps) the left hand sounds
+                     from the port "live solo left"
+
+  liked <sessions folder> <out json>                                          marked stretches as training data for two_hand.py train
+
+The plan always runs LOOK ms ahead. When a left-hand note arrives, right-hand notes that start more than KEEP ms later
+are thrown away and written again with the new note in the context. Nothing in the plan is sent before its time.
+"""
+from __future__ import annotations
+
+import collections
+import json
+import os
+import queue
+import sys
+import threading
+import time
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+import two_hand as h  # noqa: E402
+
+LOOK, KEEP = 500, 80              # ms
+CAP, KEEP_MS = 950, 9000          # tokens before the context is rebuilt, and how much music stays
+TEMP = "0.9/0.6/0/70"             # TWO_HAND_OVERFIT.md, sections 16 and 30
+CHORD_MS = 30                     # left-hand notes this close are one chord and are written at its first onset
+HELD_MS = 500                     # assumed length of a left-hand note that is still down
+
+
+# ---------- weights and model
+
+def merge(ckpt, lora, repo, out):
+    import torch
+    from safetensors.torch import load_file, save_file
+    sys.path.insert(0, repo)
+    from ariautils.tokenizer import AbsTokenizer
+    tok, w = AbsTokenizer(), load_file(ckpt)
+    vocab = [tok.decode([i])[0] for i in range(tok.vocab_size)]
+    ids = {t: i for i, t in enumerate(vocab)}
+    lh = [i for i, t in enumerate(vocab) if isinstance(t, tuple) and t[0] == h.INST[0]]
+    rh = [ids[(h.INST[1], *vocab[i][1:])] for i in lh]
+    sd = torch.load(lora) if lora != "-" else None
+    for name, k in (("model.tok_embeddings.weight", "inp"), ("lm_head.weight", "out")):
+        x = w[name].clone()
+        x[rh] = x[lh] + (sd["vec"][k] if sd else 0)
+        if sd and k == "out" and "pitch" in sd["vec"]:
+            x[rh] += sd["vec"]["pitch"][[vocab[i][1] for i in lh]] + sd["vec"]["vel"][[vocab[i][2] // 10 for i in lh]]
+        w[name] = x
+    if sd:
+        for key in {k.rsplit(".", 1)[0] for k in sd["lora"]}:
+            i, name = key.split("_", 1)
+            t = f"model.encode_layers.{i}.{name}.weight"
+            w[t] = w[t] + sd["lora"][key + ".B"] @ sd["lora"][key + ".A"]
+    names = {"adapter": os.path.abspath(lora), "base": os.path.abspath(ckpt)} if sd else None     # read by personalize.py
+    save_file({k: v.contiguous() for k, v in w.items()}, out, metadata=names)
+    print("merged", out)
+
+
+class MlxModel:
+    """Same surface as two_hand.Model for generation: vocab, id, lh, rh, reset, feed, cut."""
+
+    def __init__(self, repo, weights, bits=8, half=True):
+        sys.path.insert(0, repo)
+        import mlx.core as mx
+        import mlx.nn as nn
+        import numpy as np
+        import torch
+        from ariautils.tokenizer import AbsTokenizer
+        from aria.config import load_model_config
+        from aria.inference.model_mlx import TransformerLM
+        from aria.model import ModelConfig
+        self.mx, self.np, self.torch = mx, np, torch
+        tok = AbsTokenizer()
+        self.vocab = [tok.decode([i])[0] for i in range(tok.vocab_size)]
+        self.id = {t: i for i, t in enumerate(self.vocab)}
+        self.lh = [i for i, t in enumerate(self.vocab) if isinstance(t, tuple) and t[0] == h.INST[0]]
+        self.rh = [self.id[(h.INST[1], *self.vocab[i][1:])] for i in self.lh]
+        w = mx.load(weights)
+        layers = 1 + max(int(k.split(".")[2]) for k in w if k.startswith("model.encode_layers."))      # distill.py makes smaller ones
+        cfg = ModelConfig(**{**load_model_config(name="medium"), "n_layers": layers})
+        cfg.set_vocab_size(tok.vocab_size)
+        self.net = TransformerLM(cfg)
+        self.net.load_weights(list(w.items()), strict=True)
+        if int(bits) == 8:
+            nn.quantize(self.net, group_size=64, bits=8, class_predicate=lambda _p, m: isinstance(m, nn.Linear))
+        if half:
+            self.net.set_dtype(mx.float16)
+        mx.eval(self.net.parameters())
+        self.net.eval()
+        self.net.setup_cache(batch_size=1, max_seq_len=2048, dtype=mx.float16 if half else mx.float32)
+        self.n = 0
+
+    def reset(self):
+        self.n = 0
+
+    def cut(self, n):
+        self.n = n
+
+    def feed(self, tokens):
+        mx, a = self.mx, self.n
+        ids = [self.id[t] for t in tokens]
+        pos = mx.arange(a, a + len(ids), dtype=mx.int32)
+        x = self.net.model(idxs=mx.array([ids], dtype=mx.int32), input_pos=pos, offset=pos[0], max_kv_pos=a + len(ids) - 1)
+        o = self.net.lm_head(x[:, -1:])[0, 0].astype(mx.float32)
+        o = o - mx.logsumexp(o)
+        mx.eval(o)
+        self.n = a + len(ids)
+        return self.torch.from_numpy(self.np.array(o))
+
+
+# ---------- the plan
+
+def temps(x):
+    """"0.9", "0.9/0.6" or "0.9/0.6/0/70/20": randomness of the notes, of their onsets, gain of the beat lock (offline
+    only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
+    long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
+    seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due."""
+    t = [float(v) for v in str(x).split("/")]
+    return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
+
+
+class Hurry(Exception):
+    """A left-hand key went down while the plan was being extended; what was being computed is of no use any more."""
+
+
+class Gate:
+    """The model as `next_event` uses it, but no call is started once `stop()` is true."""
+
+    def __init__(self, m, stop):
+        self.m, self.stop = m, stop
+
+    def __getattr__(self, name):
+        return getattr(self.m, name)
+
+    def feed(self, tokens):
+        if self.stop():
+            raise Hurry
+        return self.m.feed(tokens)
+
+
+class Plan:
+    """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
+
+    def __init__(self, model, seed=0, temp="1.0"):
+        self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
+        self.gen = model.torch.Generator().manual_seed(seed)
+        self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
+        self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
+        self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
+        self.stop = lambda: False                      # true while a left-hand note waits to be written
+        self.chord = None                              # see step
+        self.ev = []                                   # [note, tokens fed before it, segment before it]
+        self.next = None                               # (time, token) already drawn but beyond the horizon; token None: silence until then
+        self.rebuild([], 0)
+
+    def rebuild(self, notes, t0):
+        self.t0, self.seg, self.low, self.ev, self.next = t0, 0, t0, [], None
+        self.m.reset()
+        self.logp = self.m.feed([("prefix", "instrument", "piano"), ("prefix", "genre", "jazz"), "<S>"])
+        self.put(notes)
+
+    def put(self, notes):
+        """Write notes in one call of the model: a chord of four costs little more than two calls of one token."""
+        toks, at = [], self.m.n
+        for n in h.order(notes):
+            s = (n[0] - self.t0) // 10 * 10 // h.SEG
+            self.ev.append([n, at + len(toks), self.seg])
+            toks += ["<T>"] * max(0, s - self.seg) + h.note_tokens(n, self.t0)
+            self.seg, self.low = max(s, self.seg), max(self.low, n[0])
+        if toks:
+            self.logp = self.m.feed(toks)
+
+    def left(self, notes, sure=0, moved=()):
+        """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
+        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or already `moved` onto them)."""
+        t, self.next = min(n[0] for n in notes), None
+        first = next((i for i, e in enumerate(self.ev) if e[0][0] > t or (self.snap and e[0][0] == t and e[0][4])
+                      or any(e[0] is n for n in moved)), len(self.ev))
+        back, self.ev = self.ev[first:], self.ev[:first]
+        n, at, seg = self.ev[-1] if self.ev else ([self.t0], 0, 0)
+        self.seg = max(seg, (n[0] - self.t0) // 10 * 10 // h.SEG)      # a <T> written ahead of its time goes too, or the
+        self.m.cut(at + 3 + self.seg - seg)                            # model would read these notes 5 s too late
+        stay = max(t + self.keep, sure)
+        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
+        self.low = self.ev[-1][0][0] if self.ev else self.t0
+        self.put([n for n in keep + list(notes) if n[0] >= self.t0])
+        self.low = max(self.low, t)
+        return [e[0] for e in back if e[0][4] and not any(e[0] is k for k in keep)]
+
+    def draw(self, logp, allowed):
+        return h.draw(self.m.torch, logp / self.temp, allowed, self.gen)
+
+    def step(self, until, floor=0, emit=None, chord=None):
+        """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
+        `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later.
+        `chord`: more notes of the left-hand chord just begun may come until then (two_hand.next_event)."""
+        m, S = Gate(self.m, self.stop), h.SEG
+        self.low, self.chord = max(self.low, floor), chord
+        for _ in range(60):
+            here = m.n, self.logp
+            try:
+                n = self.event(m, S, until, emit)
+            except Hurry:
+                self.m.cut(here[0])
+                self.logp, self.next = here[1], None
+                return None
+            if n is not True:
+                return n
+        return None
+
+    def event(self, m, S, until, emit):
+        """One draw of `step`: a note, None at the horizon, True when another draw is needed."""
+        if self.low >= until or (self.next and self.next[0] > until):
+            return None                             # what comes next is known and lies beyond the horizon
+        mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
+        (s, tok), self.next = self.next or (None, "<T>"), None
+        if s is not None and s < self.low:          # drawn for a time that has become too close
+            s, tok = None, "<T>"
+        if s is not None and tok:
+            m.feed([tok])
+        elif s is None:
+            lo = max(0, -(-(self.low - seg0) // 10) * 10)
+            if lo < S:
+                prev = self.ev[-1][0][0] if self.ev else seg0
+                tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
+                                         self.gen, self.temp, 4, self.otemp, None if self.chord is None else self.chord - seg0)
+                s = None if s is None else s + seg0
+        if s is None or tok is None:                # nothing in the rest of this segment
+            if seg0 + S > until:
+                self.next = (seg0 + S, None)
+                return None
+            self.logp = m.feed(["<T>"])
+            self.seg += 1
+            self.low = max(self.low, seg0 + S)
+            return True
+        again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
+        if tok[0] == h.INST[0] or again or s > until:
+            m.cut(mark)
+            self.logp = keep
+            if s > until and not again:
+                self.next = (s, tok)                # kept until its time comes or the left hand plays
+                return None
+            if tok[0] == h.INST[0]:
+                self.low = s + 10
+            return True
+        n = [s, s + 200, tok[1], tok[2], 1]
+        self.ev.append([n, mark, self.seg])
+        self.low = s
+        if emit:
+            emit(n)
+        d = m.vocab[self.draw(self.m.feed([("onset", (s - self.t0) % S)]), self.durs)][1]    # may sound already: not to be stopped
+        n[1] = n[0] + d
+        self.logp = self.m.feed([("dur", d)])
+        return n
+
+    def trim(self, now):
+        """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did."""
+        if self.m.n < CAP:
+            return False
+        notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
+        low = self.low
+        self.rebuild(notes, min([n[0] for n in notes] + [now]) // 10 * 10)
+        self.low = max(self.low, low)
+        return True
+
+
+# ---------- running against a clock
+
+class Live:
+    """Model loop. `clock` gives ms, `inbox` holds (kind, time ms, pitch, velocity), `emit(note)` may be replaced later."""
+
+    def __init__(self, plan, clock, inbox, look=LOOK):
+        self.plan, self.clock, self.inbox, self.look = plan, clock, inbox, look
+        self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
+        self.down, self.lens = {}, []
+        self.waiting = False                               # a left-hand note is in the inbox
+        self.chord = -1000                                 # onset of the chord being played
+        self.quiet = False                                 # the first answer to a chord is not stopped by the rest of it
+        self.answered = -1000                              # onset of the last chord the right hand had a chance to answer
+        plan.stop = lambda: self.waiting and not self.quiet
+        self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
+        self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
+        self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0}
+
+    def lead(self, reacting):
+        """How far ahead a new note must lie: what such a turn usually takes. Asking for the slow end instead left a hole
+        after every left-hand attack, and the model took the hole for a rest."""
+        c = sorted(self.cost[reacting][-40:])
+        return min(200, max(10, int(c[len(c) // 2]))) if c else 40
+
+    def key_down(self, t):
+        """Called the moment a left-hand key goes down: a right-hand note about to sound sounds now. The model, which may be
+        busy for another 100 ms, learns of it at its next turn."""
+        t = t // 10 * 10
+        self.waiting = bool(self.plan.snap)
+        with self.lock:
+            first = min((n[0] for n in self.future if n[0] >= t), default=None)
+            last = max([n[0] for n in self.future if n[0] < t] + [self.last] * (self.last is not None), default=None)
+            if first is None or not h.joins(True, first, t, last, self.plan.join):
+                return
+            for n in self.future:
+                if 0 <= n[0] - first <= 10:
+                    n[0], n[1] = t, n[1] - (n[0] - t)
+                    self.moved.append(n)
+
+    def take(self):
+        """Everything the player did since the last look, as left-hand notes; lengths of finished notes are learned."""
+        got, self.waiting = [], False
+        while True:
+            try:
+                kind, t, p, v = self.inbox.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "on":
+                est = sorted(self.lens[-24:])[len(self.lens[-24:]) // 2] if self.lens else HELD_MS
+                on = t // 10 * 10
+                if self.plan.snap:
+                    # a chord comes in over some ms; written so, its later notes tell the model that no right-hand note
+                    # came with the first one, though it had no time to choose one
+                    self.chord = on = self.chord if t - self.chord <= CHORD_MS else on
+                n = [on, on + est, p, v, 0]
+                if p in self.down:                         # struck again without a release: the first one ends here
+                    old = self.down[p]
+                    old[1] = max(old[0] + 20, min(old[1], t))
+                self.down[p] = n
+                got.append(n)
+            elif p in self.down:
+                n = self.down.pop(p)
+                n[1] = max(n[0] + 20, t + self.plan.lag)   # seen by the model at the next rebuild
+                self.lens.append(n[1] - n[0])
+        return got
+
+    def turn(self):
+        """One unit of work; False when there is nothing to do yet. With SNAP, a note may be up to SNAP ms late:
+        it is played when it is known and keeps its place in the plan. Moving it to a free time instead pushed the second
+        note of a right-hand chord, and all that followed a left-hand attack, off the beat."""
+        if self.plan.lag:
+            return self.turn_delayed()
+        got, start, heard = self.take(), self.clock(), None
+        while got:                                         # the rest of a chord comes in while its first notes are answered
+            heard = min(n[0] for n in got) if heard is None else heard
+            if self.plan.snap and heard != self.answered:
+                self.answered, first = heard, [n for n in got if n[0] == heard]
+                if not self.write(first, start):       # nothing was about to sound with this chord
+                    # the right hand answers what has arrived of the chord; its later notes wait until that is done
+                    self.quiet = True
+                    self.plan.step(heard + self.plan.snap, heard, self.add, heard + CHORD_MS + 10)
+                    self.quiet = False
+                    self.log["react_ms"].append(self.clock() - heard)
+                got = [n for n in got if n[0] != heard]
+            if got:
+                self.write(got, start)
+            got = self.take()
+        now, reacting = self.clock(), heard is not None
+        if not reacting:
+            t = time.perf_counter()
+            if self.plan.trim(now):
+                self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
+        # the part of a reaction already spent on hearing the left hand is not waited for again
+        floor = max(now + 10, start + self.lead(reacting))
+        if self.plan.snap:
+            # only the answer above may use all of SNAP: a second note right after it that is placed that far back sounds late
+            floor = max(now - (self.plan.hold or self.plan.snap), heard or 0)
+        n = self.plan.step(now + self.look, floor, self.add)
+        if n is not None:
+            self.cost[reacting].append(self.clock() - start)
+            self.cost[reacting] = self.cost[reacting][-40:]
+        if reacting and not self.plan.snap:
+            self.log["react_ms"].append(self.clock() - heard)
+        return reacting or n is not None
+
+    def write(self, notes, start):
+        """Left-hand notes into the plan. Returns the right-hand notes that key_down had moved onto them."""
+        with self.lock:
+            moved, self.moved = self.moved, []
+            sure = self.clock() if self.plan.snap else start + self.lead(True)
+            self.future = [n for n in self.future if n[0] <= max(sure, min(x[0] for x in notes) + self.plan.keep)]
+        self.plan.left(notes, sure, moved)
+        return moved
+
+    def turn_delayed(self):
+        """For a model that hears the left hand `lag` ms late. What it plans up to `lag` ms ahead cannot depend on a
+        left-hand note it has not been given, so nothing is ever taken back; only a note moved by key_down is rewritten."""
+        lag, start = self.plan.lag, self.clock()
+        got = self.take()
+        if got:
+            for n in got:
+                n[0], n[1] = n[0] + lag, n[1] + lag
+            t = min(n[0] for n in got)
+            while (n := self.plan.step(t - 10, self.clock() + 10)) is not None:       # what comes before it is heard
+                self.add(n)
+            with self.lock:
+                moved, self.moved = self.moved, []
+            gone = self.plan.left(got, t, moved)
+            with self.lock:
+                self.future = [n for n in self.future if not any(n is g for g in gone)]
+            self.log["react_ms"].append(self.clock() - t + lag)
+            return True
+        t = time.perf_counter()
+        if self.plan.trim(start):
+            self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
+        n = self.plan.step(start + lag, start + 10)
+        self.add(n)
+        return n is not None
+
+    def add(self, n):
+        if n is None:
+            return
+        self.log["notes"] += 1
+        late = self.clock() - n[0] - self.plan.hold
+        if late > 0:
+            self.log["late"] += 1
+            self.log["late_ms"].append(late)
+        with self.lock:
+            self.future.append(n)
+
+    def due(self, now):
+        """Notes to sound now. Both hands sound HOLD ms after their place in the music (the left hand after its key), so that
+        an answer that took up to HOLD ms to compute still sounds together with the left hand."""
+        with self.lock:
+            out = [n for n in self.future if n[0] + self.plan.hold <= now]
+            self.future = [n for n in self.future if n[0] + self.plan.hold > now]
+            if out:
+                self.last = max(n[0] for n in out)
+        return out
+
+
+class Inbox(queue.Queue):
+    """What the player does. A key going down reaches the planned notes before it reaches the model."""
+    live = None
+
+    def put(self, a):
+        if a[0] == "on":
+            self.live.key_down(a[1])
+        super().put(a)
+
+
+def run(plan, feed, seconds, send, look=LOOK, played=None):
+    """feed(inbox, clock, stop) runs in its own thread; send(kind, note) is called at the right time from another.
+    `played`: a list of the caller that fills up with (time sounded, note), readable while playing."""
+    t0 = time.perf_counter()
+
+    def clock():
+        return int((time.perf_counter() - t0) * 1000)
+    inbox, stop = Inbox(), threading.Event()
+    live = inbox.live = Live(plan, clock, inbox, look)
+    played = [] if played is None else played
+
+    def sender():
+        off = []
+        while not stop.is_set() or off:
+            now = clock()
+            for n in [n for n in off if n[1] + plan.hold <= now]:
+                send("off", n)
+                off = [x for x in off if x is not n]
+            if not stop.is_set():
+                for n in live.due(now):
+                    send("on", n)
+                    played.append((now, n))
+                    off.append(n)
+            elif off and min(n[1] for n in off) + plan.hold > now + 3000:
+                break
+            time.sleep(0.001)
+        for n in off:
+            send("off", n)
+    ts = [threading.Thread(target=sender, daemon=True), threading.Thread(target=feed, args=(inbox, clock, stop), daemon=True)]
+    for x in ts:
+        x.start()
+    try:
+        while clock() < seconds * 1000:
+            if not live.turn():
+                time.sleep(0.003)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        ts[0].join(5)
+    return [[t, *n] for t, n in played], live.log
+
+
+def run_virtual(plan, acts, seconds, cost, look=LOOK):
+    """The same player on a clock that moves only by what the model's calls are said to cost: cost(tokens) ms per call.
+    Faster than real time, not disturbed by other work, and it shows what a faster or slower machine would do."""
+    now, played, k = [0.0], [], [0]
+    live = None
+
+    def advance(ms):
+        end = now[0] + ms
+        while now[0] < end:
+            now[0] = min(end, now[0] + 1)
+            while k[0] < len(acts) and acts[k[0]][1] <= now[0]:
+                live.inbox.put(acts[k[0]])
+                k[0] += 1
+            for n in live.due(int(now[0])):
+                played.append((int(now[0]), n))
+    feed = plan.m.feed
+
+    def timed(tokens):
+        out = feed(tokens)
+        advance(cost(len(tokens)))
+        return out
+    box = Inbox()
+    live = box.live = Live(plan, lambda: int(now[0]), box, look)
+    plan.m.feed = timed
+    try:
+        while now[0] < seconds * 1000:
+            if not live.turn():
+                advance(3)
+    finally:
+        plan.m.feed = feed
+    return [[t, *n] for t, n in played], live.log
+
+
+def stats(x):
+    s = sorted(x)
+    return {"n": len(s), "median": round(s[len(s) // 2], 1), "p95": round(s[int(len(s) * 0.95)], 1), "max": round(s[-1], 1)} if s else None
+
+
+def heard_lengths(left, before=()):
+    """Left-hand notes as they look when they start: the length is not known yet, so each gets the median length of the last
+    24 notes already released (HELD_MS at first), as Live.take does."""
+    out, notes = [], h.order(list(before) + list(left))
+    for n in notes:
+        done = sorted((x for x in notes if x[1] <= n[0]), key=lambda x: x[1])[-24:]
+        ln = sorted(x[1] - x[0] for x in done)
+        out.append([n[0], n[0] + (ln[len(ln) // 2] if ln else HELD_MS), *n[2:]])
+    return out[-len(left):] if left else []
+
+
+def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, seed=0):
+    songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
+    T = temps(temp)
+    for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
+        end, t0 = mid + h.GEN_MS, mid - h.PROMPT_MS
+        part = [n for n in s["notes"] if t0 <= n[0] < end]
+        prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
+        left = [n for n in part if n[0] >= mid and not n[4]]
+        real_left, left = left, heard_lengths(left, [n for n in prompt if not n[4]])
+        new = h.generate(m, prompt, left, t0, end, seed=k + 1000 * int(seed), temp=T[0], otemp=T[1], gain=T[2], join=T[3], rehear=T[4])
+        rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": real_left, "gen": new,
+                     "real": [n for n in part if n[0] >= mid and n[4]]})
+        json.dump(rows, open(out, "w"))
+    print(len(rows), "windows", round(time.time() - t_all), "s", out)
+
+
+def call_cost(ms):
+    """ms of a call with n tokens; see sim. Beyond 24 tokens (only when the context is rebuilt) 0.3 ms per token more."""
+    v = [float(x) for x in ms.replace(",", "/").split("/")]
+    if "," in ms:
+        return lambda n: v[min(n, len(v)) - 1] + 0.3 * max(0, n - 24) * (max(v) > 0)
+    return lambda n: v[0] + v[1] * n
+
+
+def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=0):
+    """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given.
+    With ms = "a/b" time is virtual and a call of the model with n tokens takes a + b * n ms; with "a,b,c" a call with one
+    token takes a ms, with two b ms, with three or more c ms. A note counts from the moment it sounds, measured against the left
+    hand as it sounds (HOLD ms after its keys)."""
+    songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits), []
+    for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
+        t0 = mid - h.PROMPT_MS
+        left = [[n[0] - t0, n[1] - t0, *n[2:]] for n in h.order(s["notes"]) if t0 <= n[0] < mid + h.GEN_MS and not n[4]]
+        acts = sorted([("on", n[0], n[2], n[3]) for n in left] + [("off", n[1], n[2], 0) for n in left], key=lambda a: a[1])
+
+        def feed(inbox, clock, stop):
+            for a in acts:
+                while clock() < a[1]:
+                    if stop.is_set():
+                        return
+                    time.sleep(0.001)
+                inbox.put(a)
+        plan, seconds = Plan(m, seed=k + 1000 * int(seed), temp=temp), (h.PROMPT_MS + h.GEN_MS) / 1000
+        if ms == "-":
+            played, log = run(plan, feed, seconds, lambda *_: None)
+        else:
+            played, log = run_virtual(plan, acts, seconds, call_cost(ms))
+        played = [[p[0] - plan.hold, *p[1:]] for p in played]
+        new = [[p[0] + t0, max(p[2], p[0] + 20) + t0, *p[3:]] for p in played if p[0] >= h.PROMPT_MS]
+        rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
+                     "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
+                     "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "late_ms": log["late_ms"], "planned": log["notes"],
+                     "send_delay": stats([p[0] - p[1] for p in played]),
+                     "plan_at": [p[1] + t0 for p in played if p[0] >= h.PROMPT_MS]})
+        json.dump(rows, open(out, "w"))
+        print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)
+
+
+SESSIONS = "/Users/ohhalim/git_box/live_solo_sessions"
+LIKED_MS = 12000                  # a mark covers this much music before it
+
+
+def notes_of(acts, end):
+    """Left-hand notes from (on/off, time, pitch, velocity) events; a note still down at the end stops there."""
+    out, down = [], {}
+    for kind, t, p, v in acts:
+        if p in down:
+            down.pop(p)[1] = t
+        if kind == "on":
+            down[p] = [t, end, p, v, 0]
+            out.append(down[p])
+    return [[n[0], max(n[1], n[0] + 20), *n[2:]] for n in out]
+
+
+SAVING = threading.Lock()
+
+
+def write_session(path, **d):
+    """The whole file or nothing: a crash while writing must not cost the marks already saved."""
+    with SAVING:
+        with open(path + ".part", "w") as f:
+            f.write(json.dumps(d))                       # 15 ms for half an hour of music, json.dump takes 70
+        os.replace(path + ".part", path)
+
+
+def liked(folder, out_json):
+    """Training songs from the stretches the player marked with Enter: both hands of the last LIKED_MS and 4 s before, no
+    music in two of them. Times are places in the music (the plan), not the moments of sound (first value of a `right` row)."""
+    songs, marks_all = [], 0
+    for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
+        try:
+            d = json.load(open(os.path.join(folder, f)))
+        except ValueError:
+            print("읽지 못해 건너뛴 연주 기록:", f)
+            continue
+        marks = sorted(d.get("marks", []))
+        marks_all += len(marks)
+        end = max([a[1] for a in d["left"]] + [p[2] for p in d["right"]] + marks, default=0)
+        notes = notes_of(d["left"], end) + [list(p[1:]) for p in d["right"]]
+        parts = []
+        for m in marks:
+            a = max(0, m - LIKED_MS)
+            if parts and a <= parts[-1][1]:
+                parts[-1][1] = m
+            else:
+                parts.append([a, m])
+        for (a, b), before in zip(parts, [0] + [x[1] for x in parts]):
+            ns = h.order([n for n in notes if max(before, a - 4000) <= n[0] < b])
+            if sum(n[4] for n in ns) >= 10 and any(not n[4] for n in ns):
+                songs.append({"title": f"{f[:-5]} {a}", "artist": "me", "held": False, "notes": ns})
+    json.dump(songs, open(out_json, "w"))
+    print("sessions marked", marks_all, "times;", len(songs), "stretches,", sum(len(s["notes"]) for s in songs), "notes")
+
+
+class Echo:
+    """FL Studio sends the solo back through the selected MIDI Out channel; each sent message cancels one equal one soon after."""
+
+    def __init__(self, ms=30):
+        self.ms, self.sent, self.lock, self.dropped = ms, [], threading.Lock(), 0
+
+    def out(self, kind, pitch, now):
+        with self.lock:
+            self.sent = [x for x in self.sent if now - x[2] <= self.ms] + [(kind, pitch, now)]
+
+    def back(self, kind, pitch, now):
+        with self.lock:
+            for x in self.sent:
+                if x[:2] == (kind, pitch) and 0 <= now - x[2] <= self.ms:
+                    self.sent.remove(x)
+                    self.dropped += 1
+                    return True
+        return False
+
+
+def event(msg):
+    """(on/off, pitch) or ("pedal", value) of a MIDI message; None for anything else."""
+    if msg.type in ("note_on", "note_off"):
+        return "on" if msg.type == "note_on" and msg.velocity > 0 else "off", msg.note
+    return ("pedal", msg.value) if msg.type == "control_change" and msg.control == 64 else None
+
+
+class Sounding:
+    """A MIDI output. `echo` is told of what it sends; notes and pedals still down when it is closed are released."""
+
+    def __init__(self, port, echo):
+        self.port, self.echo, self.down, self.lock = port, echo, set(), threading.Lock()
+
+    def send(self, msg):
+        kind, x = event(msg)
+        key = msg.channel, kind if kind == "pedal" else x
+        with self.lock:
+            if self.port.closed:
+                return
+            self.echo.out(kind, x, time.perf_counter() * 1000)
+            self.port.send(msg)
+            (self.down.add if kind == "on" or (kind == "pedal" and x) else self.down.discard)(key)
+
+    def close(self):
+        import mido
+        with self.lock:
+            if self.port.closed:
+                return
+            for ch, x in self.down:
+                self.port.send(mido.Message("control_change", channel=ch, control=64) if x == "pedal" else
+                               mido.Message("note_off", channel=ch, note=x, velocity=0))
+            self.port.close()
+
+
+class Later(Sounding):
+    """The left hand as it sounds with HOLD (see Live.due): each message goes out `ms` after it came in, in order."""
+
+    def __init__(self, port, echo, ms):
+        super().__init__(port, echo)
+        self.wait, self.todo, self.news, self.over = ms / 1000, collections.deque(), threading.Condition(), False
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def put(self, msg, came):
+        with self.news:
+            self.todo.append((came + self.wait, msg))
+            self.news.notify()
+
+    def loop(self):
+        while True:
+            with self.news:
+                while not self.over and (d := self.todo[0][0] - time.perf_counter() if self.todo else 1) > 0:
+                    self.news.wait(max(d * 0.8, 0.0002))     # macOS wakes a thread up to 25% (at most 5 ms) late
+                if self.over:
+                    return
+                msg = self.todo.popleft()[1]
+            self.send(msg)
+
+    def close(self):
+        with self.news:
+            self.over = True
+            self.news.notify()
+        self.thread.join(1)
+        super().close()
+
+
+def choose_ports(ins, outs, in_port="auto", out_port="auto"):
+    """auto: the only keyboard that is not an IAC bus, and the IAC bus "AI In" that FL Studio already listens to."""
+    from rt_play import display_name, pick_port
+    if in_port == "auto":
+        keys = [n for n in ins if not display_name(n).upper().startswith("IAC") and "live solo" not in n]
+        if len(keys) != 1:
+            raise SystemExit("건반을 하나로 정할 수 없습니다. 연결된 입력: " + (", ".join(map(display_name, ins)) or "없음"))
+        in_port = keys[0]
+    elif in_port != "virtual":
+        in_port = pick_port(ins, in_port)
+    if out_port != "virtual":
+        out_port = pick_port(outs, "AI In" if out_port == "auto" else out_port)
+    return in_port, out_port
+
+
+def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
+    import mido
+    from rt_play import display_name
+    in_port, out_port = choose_ports(mido.get_input_names(), mido.get_output_names(), in_port, out_port)
+    print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
+    m = MlxModel(repo, weights, bits)
+    heard, marks, echo, hold = [], [], Echo(), temps(temp)[8]
+    out = Sounding(mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port), echo)
+    # through the IAC bus the left hand already sounds inside FL Studio, which would send a second copy back here without end
+    iac = in_port != "virtual" and display_name(in_port).upper().startswith("IAC")
+    left = Later(mido.open_output("live solo left", virtual=True), echo, hold) if hold > 0 and not iac else None
+    path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    right = []
+
+    def save(log):
+        write_session(path, weights=weights, temp=temp, left=list(heard), right=[[t, *n] for t, n in list(right)], marks=marks,
+                      react=stats(log["react_ms"]), late=log["late"], echo=echo.dropped)
+
+    def feed(inbox, clock, stop):
+        def listen():
+            for _ in sys.stdin:                          # Enter = "I like what just came out"
+                if stop.is_set():
+                    return
+                marks.append(clock())
+                save({"react_ms": [], "late": None})     # a crash later on does not lose what was marked
+                print("마음에 든 솔로로 표시했습니다", len(marks), flush=True)
+
+        def cb(msg):
+            came, e = time.perf_counter(), event(msg)
+            # with `left` and a real keyboard nothing comes back, and the filter could take a real release and leave a note hanging
+            if e is None or (e[0] == "pedal" and not left) or ((in_port == "virtual" or not left) and echo.back(*e, came * 1000)):
+                return
+            if left:
+                left.put(msg, came)
+            if e[0] != "pedal":
+                a = (e[0], clock(), msg.note, msg.velocity)
+                heard.append(a)
+                inbox.put(a)
+        port = mido.open_input("live solo in", virtual=True, callback=cb) if in_port == "virtual" else mido.open_input(in_port, callback=cb)
+        threading.Thread(target=listen, daemon=True).start()
+        stop.wait()
+        port.close()
+        if left:
+            left.close()
+
+    def send(kind, n):
+        out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
+    if left:
+        sys.setswitchinterval(0.001)                         # the model's thread gives way to the left hand within 1 ms, not 5
+        print(f'왼손 소리 지연 {hold} ms. FL Studio에서 왼손 악기의 입력은 건반이 아니라 "live solo left" 포트로 바꾸세요. '
+              "건반에서 바로 받으면 왼손이 먼저 울립니다.", flush=True)
+    elif hold > 0:
+        print(f"왼손 소리는 FL Studio 안에서 {hold} ms 늦춰야 두 손이 맞습니다(docs/LIVE_SOLO.md).", flush=True)
+    print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
+    try:
+        played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right)
+    finally:                                                 # also after a second Ctrl+C
+        out.close()
+        if left:
+            left.close()
+    save(log)
+    print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
+
+
+if __name__ == "__main__":
+    {"merge": merge, "gen": gen, "sim": sim, "play": play, "liked": liked}[sys.argv[1]](*sys.argv[2:])

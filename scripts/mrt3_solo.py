@@ -135,26 +135,30 @@ def mix(base, clip, arm, path):
     return round(peak, 2)
 
 
-def page(cards, count):
+INTRO = """<p>처음 3초는 실제 피아니스트의 연주만 나오고, 그다음 AI가 함께 연주합니다. 하나에 20초입니다.</p>
+<p>질문: <b>AI 쪽을 내 연주 파트너로 다시 쓰고 싶은가요?</b></p>"""
+
+
+def page(cards, count, name="Magenta 3 청취", issue=1848, intro=INTRO):
     html = """<!doctype html><html lang='ko'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>
-<title>Magenta 3 청취</title><style>:root{--bg:#fff;--fg:#1d1d1f;--mu:#6e6e73;--card:#f5f5f7}
+<title>NAME</title><style>:root{--bg:#fff;--fg:#1d1d1f;--mu:#6e6e73;--card:#f5f5f7}
 @media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mu:#9a9aa0;--card:#1c1c1e}}
 body{background:var(--bg);color:var(--fg);font:17px/1.6 -apple-system,sans-serif;margin:0 auto;max-width:680px;padding:16px}
 .c{background:var(--card);border-radius:12px;padding:12px 16px;margin:12px 0}audio{width:100%;margin-top:8px}
 input[type=text],textarea{width:100%;box-sizing:border-box;font-size:16px;padding:8px}textarea{height:130px;margin-top:8px}
 label{display:inline-block;margin-right:14px;padding:4px 0}.mu{color:var(--mu);font-size:15px}button{font-size:17px;padding:10px 18px}</style></head><body>
-<h1>Magenta 3 청취 (#1848)</h1>
-<p>처음 3초는 실제 피아니스트의 연주만 나오고, 그다음 AI가 함께 연주합니다. 하나에 20초입니다.</p>
-<p>질문: <b>AI 쪽을 내 연주 파트너로 다시 쓰고 싶은가요?</b></p>
+<h1>NAME (#ISSUE)</h1>
+INTRO
 CARDS
 <div class='c'><button id='go'>답 만들고 복사</button><textarea id='out' placeholder='버튼을 누르면 답이 만들어지고 복사됩니다. 채팅에 붙여 주세요.'></textarea></div>
 <script>document.addEventListener('change',function(e){if(e.target.type==='radio')document.getElementById('s'+e.target.name.slice(1)).textContent=e.target.value;});
-document.getElementById('go').onclick=function(){var L=['[Magenta 3 청취 #1848]'];
+document.getElementById('go').onclick=function(){var L=['[NAME #ISSUE]'];
 for(var i=1;i<=COUNT;i++){var r=document.querySelector('input[name="q'+i+'"]:checked'),m=document.getElementById('m'+i).value.trim();
 L.push(i+'. '+(r?r.value:'미응답')+(m?' - '+m:''));}
 var o=document.getElementById('out');o.value=L.join('\\n');o.select();
 try{navigator.clipboard.writeText(o.value);}catch(e){document.execCommand('copy');}};</script></body></html>"""
-    return html.replace("CARDS", "\n".join(cards)).replace("COUNT", str(count))
+    return (html.replace("INTRO", intro).replace("NAME", name).replace("ISSUE", str(issue))
+            .replace("CARDS", "\n".join(cards)).replace("COUNT", str(count)))
 
 
 def listen(base, report):
