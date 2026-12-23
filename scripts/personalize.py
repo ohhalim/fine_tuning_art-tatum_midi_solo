@@ -37,13 +37,14 @@ BOX = "/Users/ohhalim/git_box"
 ROOT, ARIA, LOCK = f"{BOX}/two_hand", f"{BOX}/t3_aria", f"{BOX}/.gpu_lock"
 BASE = f"{ARIA}/ckpt/model-gen.safetensors"
 UPDATES, LR, SHARE = 300, 1e-4, 0.3          # share: part of the training windows drawn from marked stretches
+SAVE = 50                                    # new material overfits (plain1: 2.874, 2.856, 2.942), so the best adapter on the way is used
 # A marked stretch (16 s, about 200 notes, 600 tokens) fits in one training window of 1,023 tokens, so a draw always shows
 # all of it, in one of 12 keys. With fewer windows than this the same notes in the same key come back.
 NEED = math.ceil(UPDATES * SHARE / 12)
 EVERY = 5                                    # every fifth stretch is kept out of training to measure the move toward them
 SPAN = s.LIKED_MS + 4000                     # ms of music one mark covers
 SHORT = 10000                                # late_entry may silence 10 s; a shorter stretch can leave train() without a loss
-CE_TOL = 0.05                                # adopted and best saved adapter of barry1 differ by 0.037; a foreign key costs 0.49
+CE_TOL = 0.05                                # between barry1 (+0.037 over its best, passed the judge) and plain1 overfitted (+0.068)
 
 
 def read(path):
@@ -178,7 +179,7 @@ def collect(c, trial=False):
                          f"{math.ceil((NEED - n) * EVERY / (EVERY - 1))}곳쯤 더 표시한 뒤 다시 실행({SPAN // 1000}초 안의 표시는 하나로 셈)")
     # held-out error of the first model of the line: small losses must not add up over several rounds
     anchor = (prev.get("anchor") or log["heldout"]["0"]["true_lh"]["rh"]) if prev else None
-    plan = {"old": old, "adapter": lora, "data": data, "trial": trial, "updates": UPDATES, "lr": LR, "share": SHARE, "anchor": anchor,
+    plan = {"old": old, "adapter": lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE, "lr": LR, "share": SHARE, "anchor": anchor,
             "temp": s.TEMP, "live": log.get("live_lengths", 1), "drift": log.get("drift", 0), "lag": log.get("lag", 0),
             "train": [x["title"] for x in train], "test": [x["title"] for x in test]}
     run = f"{c.root}/personal/{hashlib.sha1(json.dumps([plan, train, test]).encode()).hexdigest()[:10]}"
@@ -197,7 +198,7 @@ def collect(c, trial=False):
 @contextlib.contextmanager
 def gpu(lock):
     """The lock of the other scripts: a folder with an owner file, removed on the way out by the one who made it."""
-    owner, told = os.path.join(lock, "owner"), None
+    owner, told, mine = os.path.join(lock, "owner"), None, f"personalize {os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
     while True:
         try:
             os.mkdir(lock)
@@ -216,12 +217,13 @@ def gpu(lock):
             time.sleep(5)
     try:
         with open(owner, "w") as f:
-            f.write(f"personalize {os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(mine)
         yield
     finally:
-        if os.path.exists(owner):
-            os.remove(owner)
-        os.rmdir(lock)
+        with contextlib.suppress(OSError), open(owner) as f:             # taken away meanwhile and given to somebody else: not ours
+            if f.read() == mine:
+                os.remove(owner)
+                os.rmdir(lock)
 
 
 def step(log, *args):
@@ -233,11 +235,11 @@ def step(log, *args):
 
 
 class Real:
-    seeds, windows = (1, 2, 3), 60
+    seeds, windows = (1, 2, 3), 100
 
     def train(self, run, p):
         step(f"{run}/train.log", "scripts/two_hand.py", "train", f"{ARIA}/aria", BASE, f"{run}/data.json", run, p["updates"], p["adapter"], p["lr"], "-",
-             p["live"], 0, p["drift"], p["lag"])
+             p["live"], 0, p["drift"], p["lag"], p["save"])
 
     def ce(self, run):
         step(f"{run}/ce.log", "scripts/personalize.py", "ce", run)
@@ -251,11 +253,12 @@ class Real:
 
 class Dry:
     """Stand-ins: files of the same shape without a model. The generated right hand is the real one."""
-    seeds, windows = (1,), 150
+    seeds, windows, held = (1,), 150, {0: 2.87, 150: 2.86, 300: 2.88}
 
     def train(self, run, p):
-        put(f"{run}/lora_{p['updates']}.pt", "stand-in")
-        save(f"{run}/train.json", {"heldout": {str(u): {"true_lh": {"rh": v}} for u, v in ((0, 2.87), (p["updates"], 2.88))}})
+        for u in list(self.held)[1:]:
+            put(f"{run}/lora_{u}.pt", "stand-in")
+        save(f"{run}/train.json", {"heldout": {str(u): {"true_lh": {"rh": v}} for u, v in self.held.items()}})
 
     def ce(self, run):
         n = {k: len(v) for k, v in read(f"{run}/test.json").items()}
@@ -273,6 +276,13 @@ class Dry:
         save(out, rows)
 
 
+def chosen(run):
+    """The number of updates with the lowest right-hand error on the held-out songs, that error, and the error at the start."""
+    held = {int(k): v["true_lh"]["rh"] for k, v in read(f"{run}/train.json")["heldout"].items()}
+    n = min((k for k in held if k), key=held.get)
+    return n, held[n], held[0]
+
+
 def stretch_ce(m, songs):
     """Right-hand cross-entropy of every stretch, read once from its start."""
     return [h.heldout_ce(m, [{**x, "held": True}], 1)["true_lh"]["rh"] for x in songs]
@@ -285,7 +295,7 @@ def ce(run):
     m = h.Model(f"{ARIA}/aria", BASE, p["adapter"])
     for who in ("old", "new"):
         if who == "new":
-            sd = m.torch.load(f"{run}/lora_{p['updates']}.pt")
+            sd = m.torch.load(f"{run}/lora_{chosen(run)[0]}.pt")
             m.lora.load_state_dict(sd["lora"])
             m.vec.load_state_dict(sd["vec"])
         for k, songs in sets.items():
@@ -344,17 +354,16 @@ def personalize(c, r, trial=False):
         print("이미 끝난 시도. 표시가 늘거나 사용 모델이 바뀌면 새로 학습")
         return show(run)
     p = read(f"{run}/plan.json")
-    n, merged = str(p["updates"]), f"{run}/merged_{p['updates']}.safetensors"
     with gpu(c.lock):
-        if n not in (read(f"{run}/train.json") or {}).get("heldout", {}):        # written after the adapter
-            print(f"학습 {n}회", flush=True)
+        if str(p["updates"]) not in (read(f"{run}/train.json") or {}).get("heldout", {}):        # written after the last adapter
+            print(f"학습 {p['updates']}회", flush=True)
             r.train(run, p)
+        n, now, start = chosen(run)
+        merged, limit = f"{run}/merged_{n}.safetensors", (p["anchor"] or start) + CE_TOL
         if not read(f"{run}/ce.json"):
             print("표시한 구간의 오차 측정", flush=True)
             r.ce(run)
-        held = {k: v["true_lh"]["rh"] for k, v in read(f"{run}/train.json")["heldout"].items()}
-        limit = (p["anchor"] or held["0"]) + CE_TOL
-        rep = {"old": p["old"], "new": merged, "ce_old": held["0"], "ce_new": held[n], "ce_limit": limit, "ce_ok": held[n] <= limit,
+        rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start, "ce_new": now, "ce_limit": limit, "ce_ok": now <= limit,
                "move": move(read(f"{run}/ce.json")), "judge": {}}
         if rep["ce_ok"]:                                                         # a model that fails here is not worth 30 min
             if not os.path.exists(merged):
@@ -379,7 +388,7 @@ def personalize(c, r, trial=False):
 
 def show(run):
     r = read(f"{run}/report.json")
-    print(f"\n기존 {r['old']}\n새   {r['new']}")
+    print(f"\n기존 {r['old']}\n새   {r['new']} (제외 곡 오차가 가장 낮은 {r['updates']}회 저장본)")
     print(f"제외 곡 오른손 오차: {r['ce_old']:.3f} -> {r['ce_new']:.3f} (허용 {r['ce_limit']:.3f} 이하) {'통과' if r['ce_ok'] else '미달'}")
     if r["judge"]:
         print("채점             화성  선율  박    반복  | 취향  학습 자료의 8음 반복")

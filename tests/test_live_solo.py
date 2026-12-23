@@ -195,12 +195,12 @@ class LiveSoloTest(unittest.TestCase):
         m, port = Fake(), {}
 
         class Out:
-            send = close = lambda *_: None
+            closed, send, close = False, lambda *_: None, lambda *_: None
 
         class Mido:
             get_input_names = get_output_names = staticmethod(lambda: [])
             open_output = staticmethod(lambda *_, **__: Out())
-            Message = staticmethod(lambda kind, note, velocity: types.SimpleNamespace(type=kind, note=note, velocity=velocity))
+            Message = staticmethod(lambda kind, channel=0, **k: types.SimpleNamespace(type=kind, channel=channel, **k))
 
             @staticmethod
             def open_input(*_, callback, **__):
@@ -208,7 +208,7 @@ class LiveSoloTest(unittest.TestCase):
                 return Out()
 
         def keys():
-            port["in"](Mido.Message("note_on", 48, 60))
+            port["in"](Mido.Message("note_on", note=48, velocity=60))
             time.sleep(1.5)
             yield "\n"
             m.feed = None                                      # the next call of the model raises

@@ -1,4 +1,5 @@
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -34,8 +35,8 @@ def session(path, marks, seconds=400, hold=30):
 class Tiny(p.Dry):
     """Stand-ins whose weights are real, two small layers, so that the next round can check the link again."""
 
-    def __init__(self, c, stop=None, ce=2.88):
-        self.c, self.stop, self.rh, self.calls = c, stop, ce, []
+    def __init__(self, c, stop=None, ce=2.86):
+        self.c, self.stop, self.held, self.calls = c, stop, {0: 2.87, 150: ce, 300: ce + 0.02}, []
 
     def did(self, name):
         self.calls.append(name)
@@ -46,10 +47,8 @@ class Tiny(p.Dry):
     def train(self, run, plan):
         self.did("train")
         super().train(run, plan)
-        adapter(run, plan["updates"], seed=len(os.listdir(os.path.dirname(run))))
-        log = p.read(f"{run}/train.json")
-        log["heldout"][str(plan["updates"])]["true_lh"]["rh"] = self.rh
-        p.save(f"{run}/train.json", log)
+        for u in (150, 300):
+            adapter(run, u, seed=u + len(os.listdir(os.path.dirname(run))))
 
     def ce(self, run):
         self.did("ce")
@@ -189,7 +188,7 @@ class PersonalizeTest(unittest.TestCase):
         self.assertIn("새 모델로 교체", self.go(r))
         self.assertEqual(r.calls, ["train", "ce", "merge", "gen", "gen"])
         new = self.c.current()
-        self.assertNotEqual(new, self.old)
+        self.assertEqual(os.path.basename(new), "merged_150.safetensors")              # the best one on the way, not the last
         self.assertFalse(os.path.exists(self.c.lock))
         with self.assertRaisesRegex(SystemExit, "지난 개인화 뒤"):
             self.go(r)
@@ -275,6 +274,11 @@ class PersonalizeTest(unittest.TestCase):
         self.assertIn("main verdict", out.getvalue())
         self.assertFalse(os.path.exists(self.c.lock))
 
+    def test_lock_given_to_somebody_else_is_not_deleted(self):
+        with p.gpu(self.c.lock):
+            p.put(self.c.lock + "/owner", "main other")
+        self.assertEqual(open(self.c.lock + "/owner").read(), "main other")
+
     def test_lock_left_by_a_killed_run_is_reported(self):
         gone = subprocess.Popen(["true"])
         gone.wait()
@@ -312,6 +316,39 @@ class PersonalizeTest(unittest.TestCase):
                 return torch.tensor([2.0 if t[0] == h.INST[1] else 5.0 for t in tokens[3:]])
         x = {"title": "x", "notes": [[0, 100, 40, 60, 0], [100, 200, 70, 60, 1], [300, 400, 72, 60, 1]]}
         self.assertEqual(p.stretch_ce(M(), [x]), [4.0])                              # pitch 2, onset 5, duration 5; left hand not counted
+
+    def test_error_of_old_and_chosen_adapter(self):
+        """`ce` with a model whose error is the value of its extra vector."""
+        class M:
+            torch, net = torch, mock.Mock()
+
+            def __init__(self, repo, ckpt, lora):
+                self.lora, self.vec = mock.Mock(), torch.nn.ParameterDict({"out": torch.nn.Parameter(torch.tensor(3.0))})
+
+            def ce(self, tokens):
+                return self.vec["out"].detach().repeat(len(tokens) - 3)
+        run = f"{self.d}/r"
+        x = {"title": "x", "notes": [[0, 100, 40, 60, 0], [100, 200, 70, 60, 1]]}
+        p.save(f"{run}/plan.json", {"adapter": "old.pt"})
+        p.save(f"{run}/test.json", {"liked": [x, x], "rest": [x]})
+        p.save(f"{run}/train.json", {"heldout": {k: {"true_lh": {"rh": v}} for k, v in (("0", 1.0), ("50", 2.0), ("100", 1.5), ("150", 1.6))}})
+        torch.save({"lora": {}, "vec": {"out": torch.tensor(2.5)}}, f"{run}/lora_100.pt")
+        with mock.patch.object(p.h, "Model", M):
+            p.ce(run)
+        self.assertEqual(p.read(f"{run}/ce.json"), {"liked": {"old": [3.0, 3.0], "new": [2.5, 2.5]}, "rest": {"old": [3.0], "new": [2.5]}})
+
+    def test_real_steps_fit_the_scripts_they_call(self):
+        calls, r = [], p.Real()
+        with mock.patch.object(p, "step", lambda log, *a: calls.append(a)):
+            r.train("run", {"updates": 300, "adapter": "a.pt", "lr": 1e-4, "live": 1, "drift": 0, "lag": 0, "save": 50})
+            r.merge("run", "a.pt", "out")
+            r.gen("run", "w", "songs", "out", 2)
+            r.ce("run")
+        got = [inspect.signature(f).bind(*a[2:]).arguments for f, a in zip((h.train, s.merge, s.gen, p.ce), calls)]
+        self.assertEqual([a[:2] for a in calls], [("scripts/two_hand.py", "train"), ("scripts/live_solo.py", "merge"), ("scripts/live_solo.py", "gen"), ("scripts/personalize.py", "ce")])
+        self.assertEqual({k: got[0][k] for k in ("updates", "init", "lr", "artists", "live", "lag", "every")},
+                         {"updates": 300, "init": "a.pt", "lr": 1e-4, "artists": "-", "live": 1, "lag": 0, "every": 50})
+        self.assertEqual((got[1]["ckpt"], got[1]["lora"], got[2]["weights"], got[2]["temp"], got[2]["seed"]), (p.BASE, "a.pt", "w", s.TEMP, 2))
 
     def test_move_needs_more_than_a_general_gain(self):
         def e(liked, rest):

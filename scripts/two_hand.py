@@ -345,8 +345,9 @@ def drifted_tokens(notes, t0):
     return out
 
 
-def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0, lag=0):
-    """live: 0 as performed, 1 half of the windows with unknown left-hand lengths, 2 all of them. lag: see delayed."""
+def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0, lag=0, every=4000):
+    """live: 0 as performed, 1 half of the windows with unknown left-hand lengths, 2 all of them. lag: see delayed.
+    every: updates between saved adapters, besides SAVE_AT."""
     updates, lr, lag = int(updates), float(lr), int(lag)
     os.makedirs(out_dir, exist_ok=True)
     songs = load_songs(data_json)
@@ -393,7 +394,7 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
             torch.mps.empty_cache()
         if u % 50 == 0:
             print(u, round(sum(log["loss"][-50:]) / 50, 3), f"{(time.time() - t) / u:.2f} s/update", flush=True)
-        if u in SAVE_AT or u % 4000 == 0 or u == updates:
+        if u in SAVE_AT or u % int(every) == 0 or u == updates:
             log["heldout"][str(u)] = heldout_ce(m, songs)
             m.save(os.path.join(out_dir, f"lora_{u}.pt"))
             print(u, json.dumps(log["heldout"][str(u)]), flush=True)
