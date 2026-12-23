@@ -181,10 +181,10 @@ class Plan:
         t, self.next = min(n[0] for n in notes), None
         first = next((i for i, e in enumerate(self.ev) if e[0][0] > t or (self.snap and e[0][0] == t and e[0][4])
                       or any(e[0] is n for n in moved)), len(self.ev))
-        back = self.ev[first:]
-        if back:
-            _, self.m.n, self.seg = back[0]
-            self.ev = self.ev[:len(self.ev) - len(back)]
+        back, self.ev = self.ev[first:], self.ev[:first]
+        n, at, seg = self.ev[-1] if self.ev else ([self.t0], 0, 0)
+        self.seg = max(seg, (n[0] - self.t0) // 10 * 10 // h.SEG)      # a <T> written ahead of its time goes too, or the
+        self.m.cut(at + 3 + self.seg - seg)                            # model would read these notes 5 s too late
         stay = max(t + self.keep, sure)
         keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
         self.low = self.ev[-1][0][0] if self.ev else self.t0
@@ -361,7 +361,8 @@ class Live:
         # the part of a reaction already spent on hearing the left hand is not waited for again
         floor = max(now + 10, start + self.lead(reacting))
         if self.plan.snap:
-            floor = max(now - self.plan.snap, heard or 0)
+            # only the answer above may use all of SNAP: a second note right after it that is placed that far back sounds late
+            floor = max(now - (self.plan.hold or self.plan.snap), heard or 0)
         n = self.plan.step(now + self.look, floor, self.add)
         if n is not None:
             self.cost[reacting].append(self.clock() - start)

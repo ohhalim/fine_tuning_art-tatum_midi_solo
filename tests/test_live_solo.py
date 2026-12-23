@@ -106,6 +106,17 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(got[:len(want)], want)
         self.assertTrue(all(t == "<T>" for t in got[len(want):]))
 
+    def test_left_note_before_a_segment_already_begun(self):
+        """The plan has gone on to the next 5 s (<T> is written) when a key goes down just before them."""
+        for before in ([], [[4300, 4500, 72, 60, 1]], [[4300, 4500, 72, 60, 1], [5100, 5300, 74, 60, 1]], [[9900, 9990, 72, 60, 1]]):
+            p = s.Plan(Fake(), seed=1)
+            p.put([[100, 400, 48, 60, 0], *before])
+            p.logp = p.m.feed(["<T>"])                                         # as Plan.event does at the end of a segment
+            p.seg += 1
+            p.left([[4800, 5200, 50, 60, 0]])
+            self.assertEqual(self.tokens(p), h.to_tokens([e[0] for e in p.ev], p.t0), before)
+            self.assertEqual(p.seg, max(e[0][0] for e in p.ev) // h.SEG)
+
     def test_plan_reaches_the_horizon_in_order(self):
         p = s.Plan(Fake(), seed=1)
         out = []
