@@ -160,6 +160,18 @@ class TwoHandTest(unittest.TestCase):
         self.assertGreater(sum(run(0.0)[-10:]) / 10, 50)
         self.assertLess(sum(run(0.5)[-10:]) / 10, 20)
 
+    def test_heat_follows_how_busy_the_left_hand_is(self):
+        def at(gap, now=20000, chord=(0,)):
+            return h.heat((0.7, 0.9), sorted((t + d for t in range(0, 30000, gap) for d in chord), reverse=True), now)
+        self.assertEqual(h.heat(0.8, [1, 2], 5), 0.8)
+        self.assertAlmostEqual(at(400), 0.7)
+        self.assertAlmostEqual(at(2000), 0.9)
+        self.assertAlmostEqual(at(2000, chord=(0, 10, 20, 30)), 0.9)                       # four notes, one chord
+        self.assertTrue(0.75 < at(667) < 0.85)
+        self.assertAlmostEqual(h.heat((0.7, 0.9), [], 1000), 0.9)
+        busy_later = sorted([*range(0, 10000, 2000), *range(10000, 20000, 300)], reverse=True)
+        self.assertAlmostEqual(h.heat((0.7, 0.9), busy_later, 9000), 0.9)                  # what comes later is not known yet
+
     def test_new_key_moves_both_hands_at_a_left_hand_chord(self):
         ns = h.order([[t * 500 + d, t * 500 + 400, p, 60, 0] for t in range(40) for d, p in ((0, 48), (10, 52), (20, 55))]
                      + [[t * 125 + 60, t * 125 + 150, 72 + t % 5, 60, 1] for t in range(160)])

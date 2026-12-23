@@ -149,9 +149,12 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`."""
-    t = [float(v) for v in str(x).split("/")]
-    return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`.
+    The first may be a pair "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
+    a, *b = str(x).split("/")
+    pair = tuple(float(v) for v in a.split("-"))
+    t = [pair if len(pair) == 2 else pair[0], *(float(v) for v in b)]
+    return t[0], t[1] if b else max(pair), t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
 
 
 class Hurry(Exception):
@@ -222,8 +225,11 @@ class Plan:
         self.low = max(self.low, t)
         return [e[0] for e in back if e[0][4] and not any(e[0] is k for k in keep)]
 
+    def warm(self):
+        return h.heat(self.temp, (e[0][0] for e in reversed(self.ev) if not e[0][4]), self.low)
+
     def draw(self, logp, allowed):
-        return h.draw(self.m.torch, logp / self.temp, allowed, self.gen)
+        return h.draw(self.m.torch, logp / self.warm(), allowed, self.gen)
 
     def step(self, until, floor=0, emit=None, chord=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
@@ -258,7 +264,7 @@ class Plan:
             if lo < S:
                 prev = self.ev[-1][0][0] if self.ev else seg0
                 tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
-                                         self.gen, self.temp, 4, self.otemp, None if self.chord is None else self.chord - seg0)
+                                         self.gen, self.warm(), 4, self.otemp, None if self.chord is None else self.chord - seg0)
                 s = None if s is None else s + seg0
         if s is None or tok is None:                # nothing in the rest of this segment
             if seg0 + S > until:

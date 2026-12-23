@@ -322,6 +322,16 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(s.heard_lengths(longer), got)
         self.assertEqual([n[1] - n[0] for n in s.heard_lengths(left[2:], left[:2])], [400, 400])
 
+    def test_temperature_may_be_a_pair(self):
+        self.assertEqual(s.temps("0.7-0.9/0.6/0/70")[:4], ((0.7, 0.9), 0.6, 0.0, 70))
+        self.assertEqual(s.temps("0.9/0.6")[:2], (0.9, 0.6))
+        self.assertEqual(s.temps(0.9)[:2], (0.9, 0.9))
+        self.assertEqual(s.temps("0.7-0.9")[:2], ((0.7, 0.9), 0.9))
+        plan = s.Plan(Fake(), seed=1, temp="0.7-0.9/0.6")
+        self.assertAlmostEqual(plan.warm(), 0.9)
+        plan.put([[t, t + 200, 48, 60, 0] for t in range(0, 6000, 400)])
+        self.assertAlmostEqual(plan.warm(), 0.7)
+
     def test_guidance_changes_which_note_not_whether(self):
         import torch
         own = torch.log_softmax(torch.tensor([1.0, 0.5, 0.0, -0.5, 2.0]), 0)

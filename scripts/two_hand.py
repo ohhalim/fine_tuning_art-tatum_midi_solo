@@ -11,6 +11,7 @@ Notes are [onset ms, end ms, pitch, velocity, hand], hand 0 = left, 1 = right.
 from __future__ import annotations
 
 import glob
+import itertools
 import json
 import math
 import os
@@ -451,6 +452,23 @@ def draw(torch, logp, allowed, gen):
     return int(torch.multinomial(torch.softmax(p, -1), 1, generator=gen).item())
 
 
+def heat(temp, left, now, span=6000, sparse=1.0, busy=2.0):
+    """Randomness of the notes for this moment. A pair (b, s) follows how often the left hand struck in the last `span` ms: b
+    from `busy` attacks a second on, s up to `sparse`, in between a straight line. A busy left hand leads the solo astray more
+    easily and needs less randomness; over a few held chords little randomness makes it repeat itself. `left`: onsets, latest
+    first."""
+    if not isinstance(temp, tuple):
+        return temp
+    n, last = 0, None
+    for t in left:
+        if t <= now - span:
+            break
+        if t <= now and (last is None or last - t > 50):              # the notes of one chord count once
+            n, last = n + 1, t
+    x = min(1.0, max(0.0, (n * 1000 / span - sparse) / (busy - sparse)))
+    return temp[1] + (temp[0] - temp[1]) * x
+
+
 def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None, chord=None):
     """Next event given that nothing happened before `lo` (ms inside the segment). Token and onset are drawn together;
     an onset before `lo` rejects the token, whose weight is then multiplied by its chance of coming later, so the draw
@@ -535,6 +553,10 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
     low, seg = (last - t0) // 10 * 10, (last - t0) // SEG
     prev = low                                    # onset of the last event in the context
     out, i, tries, lock = [], 0, 0, Lock(gain)
+    before = [n[0] for n in reversed(order(prompt)) if not n[4]]
+
+    def warm():
+        return heat(temp, itertools.chain((left[k][0] for k in range(i - 1, -1, -1)), before), t0 + low)
 
     def put_left():
         nonlocal logp, seg, low, i, prev
@@ -552,7 +574,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
         mark, keep = m.n, logp
         tok = "<T>"
         if low < (seg + 1) * SEG:
-            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, temp, otemp=otemp)
+            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, warm(), otemp=otemp)
         if tok == "<T>":
             if nxt < (seg + 1) * SEG:
                 if i >= len(left):
@@ -583,7 +605,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
                 s = max(low, min(nxt + rehear, more - 10))
                 logp = m.feed(["<T>"] * (s // SEG - seg)) if s // SEG > seg else logp
                 seg = s // SEG
-                tok = m.vocab[draw(torch, logp / temp, sorted(m.rh), gen)]
+                tok = m.vocab[draw(torch, logp / warm(), sorted(m.rh), gen)]
             m.feed([tok])
         elif tok[0] == INST[0] or repeated(s):
             m.cut(mark)
