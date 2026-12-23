@@ -316,8 +316,9 @@ class Live:
         return got
 
     def turn(self):
-        """One unit of work; False when there is nothing to do yet. With SNAP, a right-hand note the model wants together
-        with a left-hand attack, or just after it, is still played when it is known up to SNAP ms after the attack."""
+        """One unit of work; False when there is nothing to do yet. With SNAP, a note may be up to SNAP ms late:
+        it is played when it is known and keeps its place in the plan. Moving it to a free time instead pushed the second
+        note of a right-hand chord, and all that followed a left-hand attack, off the beat."""
         if self.plan.lag:
             return self.turn_delayed()
         got, start, heard = self.take(), self.clock(), None
@@ -336,8 +337,8 @@ class Live:
                 self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
         # the part of a reaction already spent on hearing the left hand is not waited for again
         floor = max(now + 10, start + self.lead(reacting))
-        if reacting and now - heard <= self.plan.snap:
-            floor = heard
+        if self.plan.snap:
+            floor = max(now - self.plan.snap, heard or 0)
         n = self.plan.step(now + self.look, floor, self.add)
         if n is not None:
             self.cost[reacting].append(self.clock() - start)
@@ -541,7 +542,8 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
                      "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "late_ms": log["late_ms"], "planned": log["notes"],
-                     "send_delay": stats([p[0] - p[1] for p in played])})
+                     "send_delay": stats([p[0] - p[1] for p in played]),
+                     "plan_at": [p[1] + t0 for p in played if p[0] >= h.PROMPT_MS]})
         json.dump(rows, open(out, "w"))
         print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)
 
