@@ -4,7 +4,11 @@ distill.py train <aria repo> <teacher.safetensors> <song files, comma separated>
 
 The student starts from evenly spaced layers of the teacher and all its other weights. Every weight is trained to give the
 teacher's distribution of the next token on real two-hand music, prepared as in two_hand.train. Song files are drawn from
-equally often. Training continues from <out dir>/last.pt if that exists."""
+equally often. Training continues from <out dir>/last.pt if that exists.
+
+distill.py tune <aria repo> <model.safetensors> <song files, comma separated> <out dir> [updates=1000] [lr=2e-5]
+
+Trains every weight of a model of any size on the music itself (cross-entropy), for a new kind of left hand or a new player."""
 
 from __future__ import annotations
 
@@ -41,7 +45,9 @@ def window(songs, rng):
 
 
 class Pair:
-    def __init__(self, repo, weights, layers):
+    """The student, and the teacher when `layers` is given; without it the student is the whole model in `weights`."""
+
+    def __init__(self, repo, weights, layers=None):
         sys.path.insert(0, repo)
         import torch
         from ariautils.tokenizer import AbsTokenizer
@@ -53,8 +59,9 @@ class Pair:
         self.id = {t: i for i, t in enumerate(self.vocab)}
         w, nets = load_file(weights), []
         cfg = load_model_config(name="medium")
-        keep = chosen(cfg["n_layers"], layers)
-        for pick in (list(range(cfg["n_layers"])), keep):
+        whole = list(range(1 + max(int(k.split(".")[2]) for k in w if ".encode_layers." in k)))
+        self.layers = chosen(len(whole), layers) if layers else whole
+        for pick in ((whole, self.layers) if layers else (whole,)):
             c = ModelConfig(**{**cfg, "n_layers": len(pick), "grad_checkpoint": False})
             c.set_vocab_size(tok.vocab_size)
             net = TransformerLM(c)
@@ -64,13 +71,17 @@ class Pair:
                 sd.update({f"model.encode_layers.{j}." + k[len(a):]: v for k, v in w.items() if k.startswith(a)})
             net.load_state_dict({k: v.float() for k, v in sd.items()}, strict=True)
             nets.append(net)
-        self.teacher = nets[0].half().to(self.dev).eval().requires_grad_(False)
-        self.student, self.layers = nets[1].to(self.dev), keep
+        self.teacher = nets[0].half().to(self.dev).eval().requires_grad_(False) if layers else None
+        self.student = nets[-1].to(self.dev)
 
     def losses(self, tokens):
-        """Per target after <S>: KL(teacher || student), and the cross-entropy of both with the music."""
+        """Per target after <S>: KL(teacher || student), and the cross-entropy of both with the music. No teacher: the last
+        one three times."""
         torch = self.torch
         x = torch.tensor([[self.id[t] for t in tokens]], device=self.dev)
+        if self.teacher is None:
+            s = self.student(x[:, :-1])[0, 2:].float()
+            return (torch.nn.functional.cross_entropy(s, x[0, 3:], reduction="none"),) * 3
         with torch.no_grad():
             t = torch.log_softmax(self.teacher(x[:, :-1])[0, 2:].float(), -1)
         s = torch.log_softmax(self.student(x[:, :-1])[0, 2:].float(), -1)
@@ -99,9 +110,13 @@ def heldout(p, songs):
     return dict(zip(("kl", "ce_teacher", "ce_student"), (round(v / n, 4) for v in tot)))
 
 
+def tune(repo, weights, files, out, updates=1000, lr=2e-5):
+    train(repo, weights, files, out, 0, updates, lr)
+
+
 def train(repo, weights, files, out, layers=6, updates=8000, lr=1e-4):
     from safetensors.torch import save_file
-    layers, updates, lr = int(layers), int(updates), float(lr)
+    layers, updates, lr = int(layers) or None, int(updates), float(lr)
     os.makedirs(out, exist_ok=True)
     sets = [h.load_songs(f) for f in files.split(",")]
     pools = [[s for s in x if not s["held"]] for x in sets]
@@ -146,10 +161,10 @@ def train(repo, weights, files, out, layers=6, updates=8000, lr=1e-4):
             net = {k: v.detach().cpu().contiguous() for k, v in p.student.state_dict().items()}
             torch.save({"net": net, "opt": opt.state_dict(), "u": u, "log": log, "rng": rng.getstate()}, last + ".new")
             os.replace(last + ".new", last)
-            if u % 2000 == 0 or u == updates:
+            if u % 2000 == 0 or u == updates or not layers:
                 save_file(net, os.path.join(out, f"merged_{u}.safetensors"))
             json.dump(log, open(os.path.join(out, "train.json"), "w"))
 
 
 if __name__ == "__main__":
-    {"train": train}[sys.argv[1]](*sys.argv[2:])
+    {"train": train, "tune": tune}[sys.argv[1]](*sys.argv[2:])
