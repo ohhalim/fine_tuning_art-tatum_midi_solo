@@ -26,6 +26,7 @@ import two_hand as h  # noqa: E402
 LOOK, KEEP = 500, 80              # ms
 CAP, KEEP_MS = 950, 9000          # tokens before the context is rebuilt, and how much music stays
 TEMP = "0.9/0.6/0/70"             # TWO_HAND_OVERFIT.md, sections 16 and 30
+CHORD_MS = 30                     # left-hand notes this close are one chord and are written at its first onset
 HELD_MS = 500                     # assumed length of a left-hand note that is still down
 
 
@@ -173,7 +174,8 @@ class Plan:
         """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
         (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or already `moved` onto them)."""
         t, self.next = min(n[0] for n in notes), None
-        first = next((i for i, e in enumerate(self.ev) if e[0][0] > t or any(e[0] is n for n in moved)), len(self.ev))
+        first = next((i for i, e in enumerate(self.ev) if e[0][0] > t or (self.snap and e[0][0] == t and e[0][4])
+                      or any(e[0] is n for n in moved)), len(self.ev))
         back = self.ev[first:]
         if back:
             _, self.m.n, self.seg = back[0]
@@ -271,6 +273,7 @@ class Live:
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens = {}, []
         self.waiting = False                               # a left-hand note is in the inbox
+        self.chord = -1000                                 # onset of the chord being played
         plan.stop = lambda: self.waiting
         self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
         self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
@@ -306,7 +309,12 @@ class Live:
                 break
             if kind == "on":
                 est = sorted(self.lens[-24:])[len(self.lens[-24:]) // 2] if self.lens else HELD_MS
-                n = [t // 10 * 10, t // 10 * 10 + est, p, v, 0]
+                on = t // 10 * 10
+                if self.plan.snap:
+                    # a chord comes in over some ms; written so, its later notes tell the model that no right-hand note
+                    # came with the first one, though it had no time to choose one
+                    self.chord = on = self.chord if t - self.chord <= CHORD_MS else on
+                n = [on, on + est, p, v, 0]
                 self.down[p] = n
                 got.append(n)
             elif p in self.down:
