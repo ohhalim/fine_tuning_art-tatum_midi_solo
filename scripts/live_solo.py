@@ -379,7 +379,7 @@ def stats(x):
     return {"n": len(s), "median": round(s[len(s) // 2], 1), "p95": round(s[int(len(s) * 0.95)], 1), "max": round(s[-1], 1)} if s else None
 
 
-def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
+def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, seed=0):
     songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
     T = temps(temp)
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
@@ -387,7 +387,7 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
-        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[1], gain=T[2], join=T[3], rehear=T[4])
+        new = h.generate(m, prompt, left, t0, end, seed=k + 1000 * int(seed), temp=T[0], otemp=T[1], gain=T[2], join=T[3], rehear=T[4])
         rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))
