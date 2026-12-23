@@ -579,11 +579,12 @@ def fits(notes, weights, least=0.17):
     return bool(res) and all(res)
 
 
-def plain(data_json, solos_json, out, times=3, model_json=None):
+def plain(data_json, solos_json, out, times=3, model_json=None, beat=0):
     """Training songs for a player who holds plain chords: the pianist as performed (repeated `times`, so that both kinds
     weigh about the same), plus solo stretches whose left hand is reduced to one held chord every 0.7, 1.2, 2, 3 or 4 s.
     One chord for several seconds of changing harmony teaches the model not to listen to it. With `model_json` a stretch (cut
-    to 21 s) is kept only with a spacing at which the solo fits the chords, and half of the chords are folded into one hand."""
+    to 21 s) is kept only with a spacing at which the solo fits the chords, and half of the chords are folded into one hand.
+    With `beat` its two hands must also share the beat at least that much."""
     songs = json.load(open(data_json))
     rng, res, n = random.Random(0), songs + [s for s in songs if not held(s)] * (int(times) - 1), [0, 0]
     n[0] = sum(len(s["notes"]) for s in res if not held(s))
@@ -601,7 +602,7 @@ def plain(data_json, solos_json, out, times=3, model_json=None):
             part = [x for x in s["notes"] if a + (e - a) * i / k <= x[0] < a + (e - a) * (i + 1) / k + (i == k - 1)]
             for every in rng.sample(SPACINGS, len(SPACINGS)):
                 notes = block_left(part, every, rng)
-                if sum(x[4] for x in notes) >= 40 and fits(notes, w):
+                if sum(x[4] for x in notes) >= 40 and fits(notes, w) and (not float(beat) or (shared_beat(*hands(notes)) or 0) >= float(beat)):
                     res.append({**s, "notes": fold(notes) if rng.random() < 0.5 else notes})
                     n[1] += len(res[-1]["notes"])
                     kept[every] += 1

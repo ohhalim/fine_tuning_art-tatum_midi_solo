@@ -55,6 +55,21 @@ class SoloJudgeTest(unittest.TestCase):
         self.assertTrue(on and all(any(0 <= t - a <= 30 for a in at) for t in on))          # chords fall where the pianist played
         self.assertGreater(len({n[3] for n in got[1]["notes"] if not n[4]}), 1)             # and are not all equally loud
 
+    def test_plain_with_beat_keeps_only_hands_that_play_together(self):
+        def song(late):
+            return {"title": f"x{late}", "artist": "B", "notes": sorted(
+                [[k * 125 + late * (k % 4 == 0), k * 125 + 100, 60 + k % 12, 70, 1] for k in range(160) if k % 4 in (0, 1)]
+                + [[k * 700, k * 700 + 600, 40, 60, 0] for k in range(28)])}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(j, "fits", lambda *_: True), \
+                mock.patch.object(j, "shared_beat", lambda rh, lh: 0.3 if rh[0][0] == 0 else 0.1):
+            json.dump([], open(d + "/a.json", "w"))
+            json.dump([song(0), song(60)], open(d + "/b.json", "w"))
+            json.dump({"harmony": [0.0] * 24}, open(d + "/m.json", "w"))
+            j.plain(d + "/a.json", d + "/b.json", d + "/all.json", 1, d + "/m.json")
+            j.plain(d + "/a.json", d + "/b.json", d + "/beat.json", 1, d + "/m.json", 0.22)
+            self.assertEqual({s["title"] for s in json.load(open(d + "/all.json"))}, {"x0", "x60"})
+            self.assertEqual({s["title"] for s in json.load(open(d + "/beat.json"))}, {"x0"})
+
     def test_block_left(self):
         lh = [[0, 200, 36, 60, 0], [10, 200, 52, 60, 0], [500, 700, 58, 60, 0], [1200, 1400, 41, 60, 0]]
         got = j.block_left(lh + line([72, 74, 76]))
