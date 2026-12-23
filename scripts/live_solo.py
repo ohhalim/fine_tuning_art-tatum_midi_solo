@@ -4,7 +4,8 @@
   gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every] [temp]    offline windows on MLX, same procedure as two_hand.gen
   sim   <aria repo> <merged> <data json> <out json> [bits] [every] [temp]     held-out left hands fed in real time
   play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "auto" picks
-                     the keyboard and the IAC bus, "virtual" makes a port
+                     the keyboard and the IAC bus, "virtual" makes a port; with HOLD (see temps) the left hand sounds
+                     from the port "live solo left"
 
   liked <sessions folder> <out json>                                          marked stretches as training data for two_hand.py train
 
@@ -13,6 +14,7 @@ are thrown away and written again with the new note in the context. Nothing in t
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import queue
@@ -450,7 +452,7 @@ def run(plan, feed, seconds, send, look=LOOK, played=None):
         off = []
         while not stop.is_set() or off:
             now = clock()
-            for n in [n for n in off if n[1] <= now]:
+            for n in [n for n in off if n[1] + plan.hold <= now]:
                 send("off", n)
                 off = [x for x in off if x is not n]
             if not stop.is_set():
@@ -458,7 +460,7 @@ def run(plan, feed, seconds, send, look=LOOK, played=None):
                     send("on", n)
                     played.append((now, n))
                     off.append(n)
-            elif off and min(n[1] for n in off) > now + 3000:
+            elif off and min(n[1] for n in off) + plan.hold > now + 3000:
                 break
             time.sleep(0.001)
         for n in off:
@@ -661,6 +663,72 @@ class Echo:
         return False
 
 
+def event(msg):
+    """(on/off, pitch) or ("pedal", value) of a MIDI message; None for anything else."""
+    if msg.type in ("note_on", "note_off"):
+        return "on" if msg.type == "note_on" and msg.velocity > 0 else "off", msg.note
+    return ("pedal", msg.value) if msg.type == "control_change" and msg.control == 64 else None
+
+
+class Sounding:
+    """A MIDI output. `echo` is told of what it sends; notes and pedals still down when it is closed are released."""
+
+    def __init__(self, port, echo):
+        self.port, self.echo, self.down, self.lock = port, echo, set(), threading.Lock()
+
+    def send(self, msg):
+        kind, x = event(msg)
+        key = msg.channel, kind if kind == "pedal" else x
+        with self.lock:
+            if self.port.closed:
+                return
+            self.echo.out(kind, x, time.perf_counter() * 1000)
+            self.port.send(msg)
+            (self.down.add if kind == "on" or (kind == "pedal" and x) else self.down.discard)(key)
+
+    def close(self):
+        import mido
+        with self.lock:
+            if self.port.closed:
+                return
+            for ch, x in self.down:
+                self.port.send(mido.Message("control_change", channel=ch, control=64) if x == "pedal" else
+                               mido.Message("note_off", channel=ch, note=x, velocity=0))
+            self.port.close()
+
+
+class Later(Sounding):
+    """The left hand as it sounds with HOLD (see Live.due): each message goes out `ms` after it came in, in order."""
+
+    def __init__(self, port, echo, ms):
+        super().__init__(port, echo)
+        self.wait, self.todo, self.news, self.over = ms / 1000, collections.deque(), threading.Condition(), False
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def put(self, msg, came):
+        with self.news:
+            self.todo.append((came + self.wait, msg))
+            self.news.notify()
+
+    def loop(self):
+        while True:
+            with self.news:
+                while not self.over and (d := self.todo[0][0] - time.perf_counter() if self.todo else 1) > 0:
+                    self.news.wait(max(d * 0.8, 0.0002))     # macOS wakes a thread up to 25% (at most 5 ms) late
+                if self.over:
+                    return
+                msg = self.todo.popleft()[1]
+            self.send(msg)
+
+    def close(self):
+        with self.news:
+            self.over = True
+            self.news.notify()
+        self.thread.join(1)
+        super().close()
+
+
 def choose_ports(ins, outs, in_port="auto", out_port="auto"):
     """auto: the only keyboard that is not an IAC bus, and the IAC bus "AI In" that FL Studio already listens to."""
     from rt_play import display_name, pick_port
@@ -682,17 +750,18 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     in_port, out_port = choose_ports(mido.get_input_names(), mido.get_output_names(), in_port, out_port)
     print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
     m = MlxModel(repo, weights, bits)
-    out = mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port)
+    heard, marks, echo, hold = [], [], Echo(), temps(temp)[8]
+    out = Sounding(mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port), echo)
+    left = Later(mido.open_output("live solo left", virtual=True), echo, hold) if hold > 0 else None
+    # what is sent can come back only through a bus; on a keyboard the filter could take a real release and leave a note hanging
+    bus = in_port == "virtual" or display_name(in_port).upper().startswith("IAC")
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    heard, right, marks, echo = [], [], [], Echo()
+    right = []
 
     def save(log):
         write_session(path, weights=weights, temp=temp, left=list(heard), right=[[t, *n] for t, n in list(right)], marks=marks,
                       react=stats(log["react_ms"]), late=log["late"], echo=echo.dropped)
-
-    def ms():
-        return time.perf_counter() * 1000
 
     def feed(inbox, clock, stop):
         def listen():
@@ -704,24 +773,36 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
                 print("마음에 든 솔로로 표시했습니다", len(marks), flush=True)
 
         def cb(msg):
-            if msg.type in ("note_on", "note_off"):
-                on = msg.type == "note_on" and msg.velocity > 0
-                if echo.back("on" if on else "off", msg.note, ms()):
-                    return
-                a = ("on" if on else "off", clock(), msg.note, msg.velocity)
+            came, e = time.perf_counter(), event(msg)
+            if e is None or (e[0] == "pedal" and not left) or ((bus or not left) and echo.back(*e, came * 1000)):
+                return
+            if left:
+                left.put(msg, came)
+            if e[0] != "pedal":
+                a = (e[0], clock(), msg.note, msg.velocity)
                 heard.append(a)
                 inbox.put(a)
         port = mido.open_input("live solo in", virtual=True, callback=cb) if in_port == "virtual" else mido.open_input(in_port, callback=cb)
         threading.Thread(target=listen, daemon=True).start()
         stop.wait()
         port.close()
+        if left:
+            left.close()
 
     def send(kind, n):
-        echo.out(kind, n[2], ms())
         out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
+    if left:
+        sys.setswitchinterval(0.001)                         # the model's thread gives way to the left hand within 1 ms, not 5
+        print(f'왼손 소리 지연 {hold} ms. FL Studio에서 왼손 악기의 입력은 건반이 아니라 "live solo left" 포트로 바꾸세요. '
+              "건반에서 바로 받으면 왼손이 먼저 울립니다." +
+              (" FL Studio 자판이면 이 포트 대신 FL Studio 안에서 왼손을 늦춰도 됩니다(docs/LIVE_SOLO.md)." if bus else ""), flush=True)
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
-    played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right)
-    out.close()
+    try:
+        played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right)
+    finally:                                                 # also after a second Ctrl+C
+        out.close()
+        if left:
+            left.close()
     save(log)
     print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
 

@@ -1,8 +1,11 @@
+import contextlib
+import io
 import json
 import os
 import queue
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -16,7 +19,80 @@ try:
     import torch
 except ImportError:
     torch = None
+try:
+    import mido
+except ImportError:
+    mido = None
 from test_two_hand import Fake
+
+
+class Port:
+    """A MIDI output that keeps what it is sent, and hands it to `back` as FL Studio's selected MIDI Out channel does."""
+
+    def __init__(self, back=lambda msg: None):
+        self.got, self.back, self.closed = [], back, False
+
+    def send(self, msg):
+        assert not self.closed
+        self.got.append((time.perf_counter(), msg))
+        self.back(msg)
+
+    def close(self):
+        self.closed = True
+
+    def hanging(self):
+        down = set()
+        for _, m in self.got:
+            kind, x = s.event(m)
+            (down.add if kind == "on" or (kind == "pedal" and x) else down.discard)("pedal" if kind == "pedal" else x)
+        return down
+
+
+def on(p, v=60):
+    return mido.Message("note_on", note=p, velocity=v)
+
+
+def off(p):
+    return mido.Message("note_off", note=p, velocity=0)
+
+
+def pedal(v):
+    return mido.Message("control_change", control=64, value=v)
+
+
+@unittest.skipUnless(mido, "mido missing")
+class LaterTest(unittest.TestCase):
+    def test_order_and_delay(self):
+        port = Port()
+        left, sent = s.Later(port, s.Echo(), 40), []
+        for i in range(60):
+            m = [on(40 + i % 7, 50 + i), on(47), pedal(127), off(40 + i % 7), mido.Message("note_on", note=47, velocity=0), pedal(0)][i % 6]
+            sent.append((time.perf_counter(), m))
+            left.put(m, sent[-1][0])
+            time.sleep(0.004 * (i % 3))
+        time.sleep(0.06)
+        left.close()
+        self.assertEqual([m for _, m in port.got[:60]], [m for _, m in sent])
+        late = sorted((b[0] - a[0]) * 1000 - 40 for a, b in zip(sent, port.got))
+        self.assertGreaterEqual(late[0], 0)
+        self.assertLess(late[30], 3)
+
+    def test_close_releases_what_sounds_and_drops_what_waits(self):
+        port = Port()
+        left = s.Later(port, s.Echo(), 30)
+        for m in (on(40), on(43), off(40), pedal(100)):
+            left.put(m, time.perf_counter())
+        time.sleep(0.06)
+        left.put(on(50), time.perf_counter())
+        self.assertEqual(port.hanging(), {43, "pedal"})
+        left.close()
+        left.close()
+        left.put(on(51), time.perf_counter())
+        left.send(on(52))
+        self.assertEqual(port.hanging(), set())
+        self.assertTrue(port.closed)
+        self.assertFalse(left.thread.is_alive())
+        self.assertFalse({50, 51, 52} & {m.note for _, m in port.got if m.type == "note_on"})
 
 
 @unittest.skipUnless(torch, "torch missing")
@@ -192,10 +268,10 @@ class LiveSoloTest(unittest.TestCase):
 
     def test_marks_survive_a_crash_of_the_player(self):
         """`play` with stand-ins for the ports and the model, which breaks down after the first Enter."""
-        m, port = Fake(), {}
+        m, port, sent = Fake(), {}, []
 
         class Out:
-            closed, send, close = False, lambda *_: None, lambda *_: None
+            closed, send, close = False, lambda _, msg: sent.append(msg), lambda *_: None
 
         class Mido:
             get_input_names = get_output_names = staticmethod(lambda: [])
@@ -209,14 +285,16 @@ class LiveSoloTest(unittest.TestCase):
 
         def keys():
             port["in"](Mido.Message("note_on", note=48, velocity=60))
-            time.sleep(1.5)
+            while sum(x.type == "note_on" for x in sent) < 6 and time.time() < end:
+                time.sleep(0.02)
             yield "\n"
             m.feed = None                                      # the next call of the model raises
             time.sleep(5)
+        end = time.time() + 40
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, MlxModel=lambda *_: m, SESSIONS=d), \
                 mock.patch.dict(sys.modules, {"mido": Mido}), mock.patch.object(sys, "stdin", keys()):
             with self.assertRaises(TypeError):
-                s.play("", "w", "virtual", "virtual", 8, 0.2, "1.0")
+                s.play("", "w", "virtual", "virtual", 8, 1, "1.0")
             files = os.listdir(d)
             got = json.load(open(os.path.join(d, files[0])))
         self.assertEqual((len(files), len(got["marks"]), got["left"][0][0]), (1, 1, "on"))
@@ -247,6 +325,81 @@ class LiveSoloTest(unittest.TestCase):
         e.out("off", 72, 1100)
         self.assertFalse(e.back("off", 72, 1140))             # too late to be an echo
         self.assertEqual(e.dropped, 1)
+
+    @unittest.skipUnless(mido, "mido missing")
+    def play(self, temp, in_port, acts, back=False):
+        """`play` for a second with a stand-in model and ports; acts: (s, message). Returns ports, session, print, key times."""
+        ports, hear, keys = {}, [], []
+
+        def open_output(name, virtual=False):
+            ports[name] = Port(lambda msg: back and hear[0](msg))
+            return ports[name]
+
+        def open_input(name, callback, virtual=False):
+            hear.append(callback)
+            return Port()
+
+        def hands():
+            while not hear:
+                time.sleep(0.001)
+            t0 = time.perf_counter()
+            for t, m in acts:
+                time.sleep(max(0, t0 + t - time.perf_counter()))
+                keys.append((time.perf_counter(), m))
+                hear[0](m)
+        text = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(mido, open_output=open_output, open_input=open_input,
+                get_input_names=lambda: ["Keys", "IAC 1"], get_output_names=lambda: ["IAC 2"]), mock.patch.multiple(
+                s, MlxModel=lambda *_: Fake(), SESSIONS=d), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
+                time, "time", lambda: 2), contextlib.redirect_stdout(text):
+            t = threading.Thread(target=hands)
+            t.start()
+            every = sys.getswitchinterval()
+            try:
+                s.play("", "", in_port, "IAC 2", 8, 1 / 60, temp)
+            finally:
+                sys.setswitchinterval(every)
+            t.join()
+            session = json.load(open(os.path.join(d, os.listdir(d)[0])))
+        for p in ports.values():
+            self.assertEqual(p.hanging(), set())
+            self.assertTrue(p.closed)
+        self.assertGreater(len(session["right"]), 2)
+        return ports, session, text.getvalue(), keys
+
+    def test_play_without_hold_has_one_output(self):
+        ports, session, text, _ = self.play("1/1/0/70", "Keys", [(0.1, on(48)), (0.2, pedal(127)), (0.3, off(48)), (0.4, on(50))])
+        self.assertEqual(list(ports), ["IAC 2"])
+        self.assertNotIn("live solo left", text)
+        self.assertEqual([(a[0], a[2], a[3]) for a in session["left"]], [("on", 48, 60), ("off", 48, 0), ("on", 50, 60)])
+        self.assertTrue(all(m.type != "control_change" for _, m in ports["IAC 2"].got))
+
+    def test_play_with_hold_sounds_the_left_hand_later(self):
+        acts = [(0.1, on(48)), (0.105, on(52, 71)), (0.2, pedal(127)), (0.3, off(48)), (0.4, on(48)), (0.45, off(48)), (0.5, on(48)), (0.8, on(55))]
+        ports, session, text, keys = self.play("1/1/0/70/0/0/0/60/60", "Keys", acts)
+        self.assertIn('"live solo left"', text)
+        got = ports["live solo left"].got
+        self.assertEqual([m for _, m in got[:8]], [m for _, m in acts])
+        self.assertEqual({(m.type, getattr(m, "note", 64)) for _, m in got[8:]}, {("note_off", n) for n in (48, 52, 55)} | {("control_change", 64)})
+        late = sorted(b[0] - a[0] - 0.06 for a, b in zip(keys, got))
+        self.assertGreaterEqual(late[0], 0)
+        self.assertLess(late[4], 0.01)
+        self.assertEqual(len(session["left"]), 7)
+        solo, right = ports["IAC 2"].got, session["right"]                      # right-hand notes keep their length
+        start = next(t for t, m in solo if m.type == "note_on") - right[0][0] / 1000
+        ends = sorted((t - start) * 1000 - 60 for t, m in solo if m.type == "note_off")
+        late = sorted(a - b for a, b in zip(ends, sorted(n[2] for n in right)))
+        self.assertEqual(len(ends), len(right))
+        self.assertGreater(late[0], -5)
+        self.assertLess(late[len(late) // 2], 10)
+
+    def test_hold_does_not_loop_through_a_bus(self):
+        """FL Studio sends every note it gets to its selected MIDI Out channel, which is the input of `play`."""
+        acts = [(0.1, on(48)), (0.15, pedal(90)), (0.3, off(48)), (0.35, pedal(0)), (0.5, on(62)), (0.7, off(62))]
+        ports, session, _, _ = self.play("1/1/0/70/0/0/0/60/60", "IAC 1", acts, back=True)
+        self.assertEqual([m for _, m in ports["live solo left"].got], [m for _, m in acts])
+        self.assertEqual(len(session["left"]), 4)
+        self.assertGreaterEqual(session["echo"], 6 + len(session["right"]))
 
     def test_ports(self):
         iac = "IAC 드라이버 AI In"
