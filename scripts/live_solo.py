@@ -276,7 +276,9 @@ class Live:
         self.down, self.lens = {}, []
         self.waiting = False                               # a left-hand note is in the inbox
         self.chord = -1000                                 # onset of the chord being played
-        plan.stop = lambda: self.waiting
+        self.quiet = False                                 # the first answer to a chord is not stopped by the rest of it
+        self.answered = -1000                              # onset of the last chord the right hand had a chance to answer
+        plan.stop = lambda: self.waiting and not self.quiet
         self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
         self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
         self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0}
@@ -334,11 +336,17 @@ class Live:
         got, start, heard = self.take(), self.clock(), None
         while got:                                         # the rest of a chord comes in while its first notes are written
             heard = min(n[0] for n in got) if heard is None else heard
-            with self.lock:
-                moved, self.moved = self.moved, []
-                sure = self.clock() if self.plan.snap else start + self.lead(True)
-                self.future = [n for n in self.future if n[0] <= max(sure, min(x[0] for x in got) + self.plan.keep)]
-            self.plan.left(got, sure, moved)
+            if self.plan.snap and heard != self.answered:
+                self.answered, first = heard, [n for n in got if n[0] == heard]
+                if not self.write(first[:1], start):       # nothing was about to sound with this chord
+                    # reading a whole chord takes longer than a hand may be late, so the right hand answers its first note
+                    self.quiet = True
+                    self.plan.step(heard + self.plan.snap, heard, self.add)
+                    self.quiet = False
+                    self.log["react_ms"].append(self.clock() - heard)
+                got = [n for n in got if n is not first[0]]
+            if got:
+                self.write(got, start)
             got = self.take()
         now, reacting = self.clock(), heard is not None
         if not reacting:
@@ -353,9 +361,18 @@ class Live:
         if n is not None:
             self.cost[reacting].append(self.clock() - start)
             self.cost[reacting] = self.cost[reacting][-40:]
-        if reacting:
+        if reacting and not self.plan.snap:
             self.log["react_ms"].append(self.clock() - heard)
         return reacting or n is not None
+
+    def write(self, notes, start):
+        """Left-hand notes into the plan. Returns the right-hand notes that key_down had moved onto them."""
+        with self.lock:
+            moved, self.moved = self.moved, []
+            sure = self.clock() if self.plan.snap else start + self.lead(True)
+            self.future = [n for n in self.future if n[0] <= max(sure, min(x[0] for x in notes) + self.plan.keep)]
+        self.plan.left(notes, sure, moved)
+        return moved
 
     def turn_delayed(self):
         """For a model that hears the left hand `lag` ms late. What it plans up to `lag` ms ahead cannot depend on a
