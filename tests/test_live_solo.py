@@ -54,54 +54,42 @@ class LiveSoloTest(unittest.TestCase):
         self.assertGreaterEqual(n[0], t + 40)
         self.expect(p)
 
-    def test_planned_note_joins_the_left_hand(self):
-        joined = 0
-        for seed in range(12):
-            p = s.Plan(Fake(), seed=seed, temp="1.0/1.0/0/70")
-            waiting = []
-            while (n := p.step(3000)) is not None:
-                waiting.append(n)
-            for a, b in zip(waiting, waiting[1:]):
-                if b[0] - a[0] >= 140:
-                    break
-            else:
-                continue
-            t, was = b[0] - 60, list(b)
-            moved = p.together(t, waiting)
-            self.assertIn(b, moved)
-            self.assertEqual((b[0], b[1] - b[0], b[2:]), (t, was[1] - was[0], was[2:]))
-            gone = p.left([[t, t + 500, 40, 60, 0]], 0, moved)
-            self.assertNotIn(b, gone)
-            self.assertIn(b, [e[0] for e in p.ev])
-            self.expect(p)
-            joined += 1
-            self.assertEqual(p.together(t + 1000, []), [])          # nothing left to move once the sender has it
-        self.assertGreater(joined, 2)
+    def test_key_down_moves_the_next_note_at_once(self):
+        p = s.Plan(Fake(), seed=1, temp="1.0/1.0/0/70")
+        box = s.Inbox()
+        live = box.live = s.Live(p, lambda: 0, box)
+        while (n := p.step(6000)) is not None:
+            live.add(n)
+        a, b = next((a, b) for a, b in zip(live.future, live.future[1:]) if b[0] - a[0] >= 140)
+        live.due(a[0])
+        t, was = b[0] - 60, list(b)
+        box.put(("on", t + 3, 40, 60))
+        self.assertEqual((b[0], b[1] - b[0], b[2:]), (t, was[1] - was[0], was[2:]))
+        self.assertIn(b, live.due(t + 4))                       # sounds now, long before the model has seen the key
+        box.put(("on", t + 20, 44, 60))                         # the rest of the chord moves nothing more
+        self.assertEqual([n for n in live.moved if n is not b and n[0] != t], [])
+        live.clock = lambda: t + 90
+        self.assertTrue(live.turn())
+        self.assertIn(b, [e[0] for e in p.ev])
+        self.expect(p)
+        self.assertEqual(live.moved, [])
 
-    def test_joined_note_is_chosen_again_after_the_left_hand(self):
-        done = 0
-        for seed in range(12):
-            p = s.Plan(Fake(), seed=seed, temp="1.0/1.0/0/70/20")
-            waiting = []
-            while (n := p.step(3000)) is not None:
-                waiting.append(n)
-            b = next((b for a, b in zip(waiting, waiting[1:]) if b[0] - a[0] >= 140), None)
-            if b is None:
-                continue
-            t, was = b[0] - 60, [list(n) for n in waiting]
-            moved = p.together(t, waiting)
-            self.assertEqual(moved, [n for n in waiting if n[0] > t])
-            self.assertEqual(waiting, was)                          # nothing is moved, only planned again
-            gone = p.left([[t, t + 500, 40, 60, 0]], t + 300, moved)
-            self.assertEqual(gone, moved)
-            n = p.hit(t + 25)
-            self.assertEqual((n[0], n[4], p.low), ((t + 25) // 10 * 10, 1, (t + 25) // 10 * 10))
-            self.expect(p)
-            later = p.step(t + 6000)
-            self.assertTrue(later is None or later[0] >= n[0])
-            self.expect(p)
-            done += 1
-        self.assertGreater(done, 2)
+    def test_virtual_run_is_repeatable_and_slower_machines_play_less(self):
+        acts = [a for t in range(500, 11000, 400) for a in (("on", t, 48, 60), ("off", t + 200, 48, 0))]
+
+        def play(cost):
+            p = s.Plan(Fake(), seed=3, temp="1.0/1.0/0/70")
+            out, log = s.run_virtual(p, acts, 12, lambda n: cost)
+            heard = [x for x in self.tokens(p) if x[0] != "dur"]       # a left-hand length is known only on release
+            want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
+            self.assertEqual(sorted(map(str, heard[:len(want)])), sorted(map(str, want)))     # chords in any order
+            return out, log
+        a, log = play(2)
+        self.assertEqual(a, play(2)[0])
+        self.assertEqual([n[1] for n in a], sorted(n[1] for n in a))
+        self.assertTrue(all(0 <= n[0] - n[1] <= 11 for n in a[1:]))
+        slow = play(60)[1]
+        self.assertGreater(s.stats(slow["react_ms"])["median"], s.stats(log["react_ms"])["median"])
 
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)

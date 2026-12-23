@@ -110,8 +110,8 @@ class MlxModel:
 
 def temps(x):
     """"0.9", "0.9/0.6" or "0.9/0.6/0/70/20": randomness of the notes, of their onsets, gain of the beat lock (offline
-    only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and how long after the
-    attack it sounds when its pitch is chosen again (0: the planned pitch, at once)."""
+    only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
+    long after the attack it sounds when its pitch is chosen again."""
     t = [float(v) for v in str(x).split("/")]
     return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, int(t[3]) if len(t) > 3 else 0, int(t[4]) if len(t) > 4 else 0
 
@@ -120,7 +120,7 @@ class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
     def __init__(self, model, seed=0, temp="1.0"):
-        self.m, (self.temp, self.otemp, _, self.join, self.rehear) = model, temps(temp)
+        self.m, (self.temp, self.otemp, _, self.join, _) = model, temps(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -148,49 +148,16 @@ class Plan:
         self.logp = self.m.feed(["<T>"] * max(0, s - self.seg) + h.note_tokens(n, self.t0))
         self.seg, self.low = max(s, self.seg), max(self.low, n[0])
 
-    def together(self, t, waiting):
-        """Planned notes (still in `waiting`) that should sound with a left-hand attack at t: moved there and returned."""
-        right = [e[0] for e in self.ev if e[0][4]]
-        ahead = [n for n in right if n[0] > t]
-        last = max((n[0] for n in right if n[0] <= t), default=None)
-        if not ahead or not h.joins(True, ahead[0][0], t, last, self.join):
-            return []
-        first = ahead[0][0]
-        moved = [n for n in ahead if n[0] - first <= 10 and any(n is w for w in waiting)]
-        if self.rehear and moved:
-            return [n for n in ahead if any(n is w for w in waiting)]          # all of these are planned again
-        for n in moved:
-            n[0], n[1] = t, n[1] - (n[0] - t)
-        return moved
-
-    def hit(self, at):
-        """One right-hand note at a fixed time, its pitch and length chosen from what has been heard so far."""
-        at = max(at // 10 * 10, self.low)
-        mark, seg0 = self.m.n, self.seg
-        s = (at - self.t0) // h.SEG
-        if s > self.seg:
-            self.logp, self.seg = self.m.feed(["<T>"] * (s - self.seg)), s
-        tok = self.m.vocab[self.draw(self.logp, sorted(self.m.rh))]
-        self.m.feed([tok])
-        d = self.m.vocab[self.draw(self.m.feed([("onset", (at - self.t0) % h.SEG)]), self.durs)][1]
-        self.logp = self.m.feed([("dur", d)])
-        n = [at, at + d, tok[1], tok[2], 1]
-        self.ev.append([n, mark, seg0])
-        self.low = at
-        return n
-
     def left(self, notes, sure=0, moved=()):
         """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
-        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or just `moved` onto them;
-        with `rehear` the moved ones are dropped instead)."""
+        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or already `moved` onto them)."""
         t = min(n[0] for n in notes)
         back = [e for e in self.ev if e[0][0] > t or any(e[0] is n for n in moved)]
         if back:
             _, self.m.n, self.seg = back[0]
             self.ev = self.ev[:len(self.ev) - len(back)]
         stay = max(t + KEEP, sure)
-        drop = moved if self.rehear else ()
-        keep = [e[0] for e in back if not e[0][4] or (e[0][0] <= stay and not any(e[0] is n for n in drop))]
+        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
         self.low = self.ev[-1][0][0] if self.ev else self.t0
         for n in h.order(keep + list(notes)):
             if n[0] >= self.t0:
@@ -263,6 +230,7 @@ class Live:
         self.plan, self.clock, self.inbox, self.look = plan, clock, inbox, look
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens = {}, []
+        self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
         self.cost = []                                     # ms from the start of a turn to its note, recent
         self.log = {"react_ms": [], "trim_ms": [], "late": 0, "notes": 0}
 
@@ -270,6 +238,19 @@ class Live:
         """How far ahead a note must lie to be ready in time: the slow end of recent turns, 15 to 200 ms."""
         c = sorted(self.cost[-40:])
         return min(200, max(15, int(c[int(len(c) * 0.9)]) + 5)) if c else 40
+
+    def key_down(self, t):
+        """Called the moment a left-hand key goes down: a right-hand note about to sound sounds now. The model, which may be
+        busy for another 100 ms, learns of it at its next turn."""
+        t = t // 10 * 10
+        with self.lock:
+            first = min((n[0] for n in self.future), default=None)
+            if first is None or not h.joins(True, first, t, self.last, self.plan.join):
+                return
+            for n in self.future:
+                if n[0] - first <= 10:
+                    n[0], n[1] = t, n[1] - (n[0] - t)
+                    self.moved.append(n)
 
     def take(self):
         """Everything the player did since the last look, as left-hand notes; lengths of finished notes are learned."""
@@ -295,15 +276,12 @@ class Live:
         got = self.take()
         now = self.clock()
         if got:
-            with self.lock:                                # a note the sender already took stays where it was
-                moved = self.plan.together(min(n[0] for n in got), self.future)
+            with self.lock:
+                moved, self.moved = self.moved, []
             gone = self.plan.left(got, now + self.lead(), moved)
             with self.lock:
                 self.future = [n for n in self.future if n not in gone]
-            if moved and self.plan.rehear:
-                first = self.plan.hit(max(min(n[0] for n in got) + self.plan.rehear, now + self.lead()))
-            else:
-                first = self.plan.step(now + self.look, now + self.lead())
+            first = self.plan.step(now + self.look, now + self.lead())
             self.cost.append(self.clock() - now)
             self.add(first)
             self.log["react_ms"].append(self.clock() - max(n[0] for n in got))
@@ -330,7 +308,19 @@ class Live:
         with self.lock:
             out = [n for n in self.future if n[0] <= now]
             self.future = [n for n in self.future if n[0] > now]
+            if out:
+                self.last = max(n[0] for n in out)
         return out
+
+
+class Inbox(queue.Queue):
+    """What the player does. A key going down reaches the planned notes before it reaches the model."""
+    live = None
+
+    def put(self, a):
+        if a[0] == "on":
+            self.live.key_down(a[1])
+        super().put(a)
 
 
 def run(plan, feed, seconds, send, look=LOOK):
@@ -339,8 +329,8 @@ def run(plan, feed, seconds, send, look=LOOK):
 
     def clock():
         return int((time.perf_counter() - t0) * 1000)
-    inbox, stop = queue.Queue(), threading.Event()
-    live = Live(plan, clock, inbox, look)
+    inbox, stop = Inbox(), threading.Event()
+    live = inbox.live = Live(plan, clock, inbox, look)
     played, err = [], []
 
     def sender():
@@ -374,6 +364,39 @@ def run(plan, feed, seconds, send, look=LOOK):
     return played, live.log
 
 
+def run_virtual(plan, acts, seconds, cost, look=LOOK):
+    """The same player on a clock that moves only by what the model's calls are said to cost: cost(tokens) ms per call.
+    Faster than real time, not disturbed by other work, and it shows what a faster or slower machine would do."""
+    now, played, k = [0.0], [], [0]
+    live = None
+
+    def advance(ms):
+        end = now[0] + ms
+        while now[0] < end:
+            now[0] = min(end, now[0] + 1)
+            while k[0] < len(acts) and acts[k[0]][1] <= now[0]:
+                live.inbox.put(acts[k[0]])
+                k[0] += 1
+            for n in live.due(int(now[0])):
+                played.append([int(now[0]), *n])
+    feed = plan.m.feed
+
+    def timed(tokens):
+        out = feed(tokens)
+        advance(cost(len(tokens)))
+        return out
+    box = Inbox()
+    live = box.live = Live(plan, lambda: int(now[0]), box, look)
+    plan.m.feed = timed
+    try:
+        while now[0] < seconds * 1000:
+            if not live.turn():
+                advance(3)
+    finally:
+        plan.m.feed = feed
+    return played, live.log
+
+
 def stats(x):
     s = sorted(x)
     return {"n": len(s), "median": round(s[len(s) // 2], 1), "p95": round(s[int(len(s) * 0.95)], 1), "max": round(s[-1], 1)} if s else None
@@ -394,8 +417,9 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, se
     print(len(rows), "windows", round(time.time() - t_all), "s", out)
 
 
-def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP):
-    """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given."""
+def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=0):
+    """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given.
+    With ms = "a/b" time is virtual and a call of the model with n tokens takes a + b * n ms."""
     songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits), []
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
         t0 = mid - h.PROMPT_MS
@@ -409,7 +433,12 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP):
                         return
                     time.sleep(0.001)
                 inbox.put(a)
-        played, log = run(Plan(m, seed=k, temp=temp), feed, (h.PROMPT_MS + h.GEN_MS) / 1000, lambda *_: None)
+        plan, seconds = Plan(m, seed=k + 1000 * int(seed), temp=temp), (h.PROMPT_MS + h.GEN_MS) / 1000
+        if ms == "-":
+            played, log = run(plan, feed, seconds, lambda *_: None)
+        else:
+            a, b = (float(v) for v in ms.split("/"))
+            played, log = run_virtual(plan, acts, seconds, lambda n: a + b * n)
         new = [[p[1] + t0, p[2] + t0, *p[3:]] for p in played if p[1] >= h.PROMPT_MS]
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
