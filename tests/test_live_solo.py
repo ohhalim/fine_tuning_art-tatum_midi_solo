@@ -105,6 +105,21 @@ class LiveSoloTest(unittest.TestCase):
             want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
             self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
 
+    def test_snap_plays_together_with_the_left_hand(self):
+        acts = [a for t in range(500, 11000, 400) for a in (("on", t, 48, 60), ("on", t + 7, 52, 60), ("off", t + 200, 48, 0), ("off", t + 200, 52, 0))]
+        for join in (0, 70):
+            p = s.Plan(Fake(), seed=5, temp=f"1.0/1.0/0/{join}/0/0/0/60")
+            out, log = s.run_virtual(p, acts, 12, lambda n: 5)
+            self.assertGreater(len(out), 5)
+            self.assertLessEqual(max(x[0] - x[1] for x in out), 90)               # never long after its place in the plan
+            on = [e[0][0] for e in p.ev]
+            self.assertEqual(on, sorted(on))
+            heard = {(x[1], x[3]) for x in out}
+            now = 12000
+            for e in p.ev:                                                        # what the model believes was played was played
+                if e[0][4] and e[0][0] < now - 700:
+                    self.assertIn((e[0][0], e[0][2]), heard)
+
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)
         n = p.step(23500, 23000)
