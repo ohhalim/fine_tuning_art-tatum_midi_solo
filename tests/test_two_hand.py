@@ -152,6 +152,14 @@ class TwoHandTest(unittest.TestCase):
             self.assertGreaterEqual(sum(flags), 3 * sum(len(n) > 5 for n in ws))
         self.assertTrue(10 < moved < 30)
 
+    def test_delayed_moves_only_the_left_hand(self):
+        ns = h.order([[i * 100, i * 100 + 50, 60 + i % 7, 60, i % 2] for i in range(40)])
+        got = h.delayed(ns, 150)
+        self.assertEqual([n for n in got if n[4]], [n for n in ns if n[4]])
+        self.assertEqual([[n[0] - 150, n[1] - 150, *n[2:]] for n in got if not n[4]], [n for n in ns if not n[4]])
+        self.assertEqual(got, h.order(got))
+        self.assertIs(h.delayed(ns, 0), ns)
+
     def test_late_entry_drops_only_early_right_hand(self):
         ns = [[i * 100, i * 100 + 50, 60 + i % 7, 60, i % 2] for i in range(300)]
         got = [h.late_entry(ns, random.Random(k)) for k in range(30)]

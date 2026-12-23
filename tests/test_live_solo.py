@@ -91,6 +91,20 @@ class LiveSoloTest(unittest.TestCase):
         slow = play(60)[1]
         self.assertGreater(s.stats(slow["react_ms"])["median"], s.stats(log["react_ms"])["median"])
 
+    def test_delayed_hearing_takes_nothing_back(self):
+        acts = [a for t in range(500, 11000, 400) for a in (("on", t, 48, 60), ("on", t + 7, 52, 60), ("off", t + 200, 48, 0), ("off", t + 200, 52, 0))]
+        for join in (0, 70):
+            p = s.Plan(Fake(), seed=5, temp=f"1.0/1.0/0/{join}/0/0/150")
+            out, log = s.run_virtual(p, acts, 12, lambda n: 2)
+            self.assertGreater(len(out), 5)
+            self.assertLessEqual(log["notes"] - len(out), 1)                     # every planned note is played
+            left = [e[0] for e in p.ev if not e[0][4]]
+            self.assertTrue(all((n[0] - 150) in {a[1] // 10 * 10 for a in acts} for n in left))
+            self.assertEqual([e[0][0] for e in p.ev], sorted(e[0][0] for e in p.ev))
+            seq = [x for x in self.tokens(p) if x[0] != "dur"]
+            want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
+            self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
+
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)
         n = p.step(23500, 23000)
@@ -127,6 +141,16 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(sum(not n[4] for n in a), 21)
         self.assertEqual({n[1] - n[0] for n in a if not n[4]}, {400})
         self.assertEqual(a, h.order(a))
+
+    def test_heard_lengths_use_only_released_notes(self):
+        left = [[0, 100, 40, 60, 0], [500, 900, 41, 60, 0], [1000, 4000, 42, 60, 0], [1500, 1600, 43, 60, 0]]
+        got = s.heard_lengths(left)
+        self.assertEqual([n[1] - n[0] for n in got], [s.HELD_MS, 100, 400, 400])
+        self.assertEqual([n[0] for n in got], [n[0] for n in left])
+        longer = [list(n) for n in left]
+        longer[2][1] = 9000                                                     # a length still in the future changes nothing
+        self.assertEqual(s.heard_lengths(longer), got)
+        self.assertEqual([n[1] - n[0] for n in s.heard_lengths(left[2:], left[:2])], [400, 400])
 
     def test_notes_of_repeated_and_held_keys(self):
         got = s.notes_of([("on", 0, 60, 50), ("on", 100, 60, 50), ("off", 300, 60, 0), ("on", 400, 62, 50)], 1000)

@@ -111,25 +111,27 @@ class MlxModel:
 def temps(x):
     """"0.9", "0.9/0.6" or "0.9/0.6/0/70/20": randomness of the notes, of their onsets, gain of the beat lock (offline
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
-    long after the attack it sounds when its pitch is chosen again."""
+    long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
+    seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed)."""
     t = [float(v) for v in str(x).split("/")]
-    return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, int(t[3]) if len(t) > 3 else 0, int(t[4]) if len(t) > 4 else 0
+    return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0)))
 
 
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
     def __init__(self, model, seed=0, temp="1.0"):
-        self.m, (self.temp, self.otemp, _, self.join, _) = model, temps(temp)
+        self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag) = model, temps(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
         self.ev = []                                   # [note, tokens fed before it, segment before it]
+        self.next = None                               # (time, token) already drawn but beyond the horizon; token None: silence until then
         self.rebuild([], 0)
 
     def rebuild(self, notes, t0):
-        self.t0, self.seg, self.low, self.ev = t0, 0, t0, []
+        self.t0, self.seg, self.low, self.ev, self.next = t0, 0, t0, [], None
         self.m.reset()
         self.logp = self.m.feed([("prefix", "instrument", "piano"), ("prefix", "genre", "jazz"), "<S>"])
         if notes:
@@ -151,12 +153,13 @@ class Plan:
     def left(self, notes, sure=0, moved=()):
         """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
         (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or already `moved` onto them)."""
-        t = min(n[0] for n in notes)
-        back = [e for e in self.ev if e[0][0] > t or any(e[0] is n for n in moved)]
+        t, self.next = min(n[0] for n in notes), None
+        first = next((i for i, e in enumerate(self.ev) if e[0][0] > t or any(e[0] is n for n in moved)), len(self.ev))
+        back = self.ev[first:]
         if back:
             _, self.m.n, self.seg = back[0]
             self.ev = self.ev[:len(self.ev) - len(back)]
-        stay = max(t + KEEP, sure)
+        stay = max(t + self.keep, sure)
         keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
         self.low = self.ev[-1][0][0] if self.ev else self.t0
         for n in h.order(keep + list(notes)):
@@ -173,30 +176,35 @@ class Plan:
         m, S = self.m, h.SEG
         self.low = max(self.low, floor)
         for _ in range(60):
-            if self.low >= until:
-                return None
+            if self.low >= until or (self.next and self.next[0] > until):
+                return None                             # what comes next is known and lies beyond the horizon
             mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
-            lo = max(0, -(-(self.low - seg0) // 10) * 10)
-            tok = "<T>"
-            if lo < S:
-                prev = self.ev[-1][0][0] if self.ev else seg0
-                tok, s, lp = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
-                                          self.gen, self.temp, 6, self.otemp)
-            if tok == "<T>":
+            (s, tok), self.next = self.next or (None, "<T>"), None
+            if s is not None and s < self.low:          # drawn for a time that has become too close
+                s, tok = None, "<T>"
+            if s is not None and tok:
+                m.feed([tok])
+            elif s is None:
+                lo = max(0, -(-(self.low - seg0) // 10) * 10)
+                if lo < S:
+                    prev = self.ev[-1][0][0] if self.ev else seg0
+                    tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
+                                             self.gen, self.temp, 4, self.otemp)
+                    s = None if s is None else s + seg0
+            if s is None or tok is None:                # nothing in the rest of this segment
                 if seg0 + S > until:
-                    self.low = until                    # silence up to here; asked again from there
+                    self.next = (seg0 + S, None)
                     return None
                 self.logp = m.feed(["<T>"])
                 self.seg += 1
                 self.low = max(self.low, seg0 + S)
                 continue
-            s += seg0
             again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
             if tok[0] == h.INST[0] or again or s > until:
                 m.cut(mark)
                 self.logp = keep
-                if s > until:
-                    self.low = until                    # nothing starts before `until`
+                if s > until and not again:
+                    self.next = (s, tok)                # kept until its time comes or the left hand plays
                     return None
                 if tok[0] == h.INST[0]:
                     self.low = s + 10
@@ -231,13 +239,14 @@ class Live:
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens = {}, []
         self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
-        self.cost = []                                     # ms from the start of a turn to its note, recent
-        self.log = {"react_ms": [], "trim_ms": [], "late": 0, "notes": 0}
+        self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
+        self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0}
 
-    def lead(self):
-        """How far ahead a note must lie to be ready in time: the slow end of recent turns, 15 to 200 ms."""
-        c = sorted(self.cost[-40:])
-        return min(200, max(15, int(c[int(len(c) * 0.9)]) + 5)) if c else 40
+    def lead(self, reacting):
+        """How far ahead a new note must lie: what such a turn usually takes. Asking for the slow end instead left a hole
+        after every left-hand attack, and the model took the hole for a rest."""
+        c = sorted(self.cost[reacting][-40:])
+        return min(200, max(10, int(c[len(c) // 2]))) if c else 40
 
     def key_down(self, t):
         """Called the moment a left-hand key goes down: a right-hand note about to sound sounds now. The model, which may be
@@ -267,31 +276,60 @@ class Live:
                 got.append(n)
             elif p in self.down:
                 n = self.down.pop(p)
-                n[1] = max(n[0] + 20, t)                   # seen by the model at the next rebuild
+                n[1] = max(n[0] + 20, t + self.plan.lag)   # seen by the model at the next rebuild
                 self.lens.append(n[1] - n[0])
         return got
 
     def turn(self):
         """One unit of work; False when there is nothing to do yet."""
-        got = self.take()
-        now = self.clock()
-        if got:
+        if self.plan.lag:
+            return self.turn_delayed()
+        got, start, heard = self.take(), self.clock(), None
+        while got:                                         # the rest of a chord comes in while its first notes are written
+            heard = min(n[0] for n in got) if heard is None else heard
             with self.lock:
                 moved, self.moved = self.moved, []
-            gone = self.plan.left(got, now + self.lead(), moved)
+            gone = self.plan.left(got, start + self.lead(True), moved)
             with self.lock:
-                self.future = [n for n in self.future if n not in gone]
-            first = self.plan.step(now + self.look, now + self.lead())
-            self.cost.append(self.clock() - now)
-            self.add(first)
-            self.log["react_ms"].append(self.clock() - max(n[0] for n in got))
+                self.future = [n for n in self.future if not any(n is g for g in gone)]
+            got = self.take()
+        now, reacting = self.clock(), heard is not None
+        if not reacting:
+            t = time.perf_counter()
+            if self.plan.trim(now):
+                self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
+        # the part of a reaction already spent on hearing the left hand is not waited for again
+        n = self.plan.step(now + self.look, max(now + 10, start + self.lead(reacting)))
+        if n is not None:
+            self.cost[reacting].append(self.clock() - start)
+            self.cost[reacting] = self.cost[reacting][-40:]
+        if reacting:
+            self.log["react_ms"].append(self.clock() - heard)
+        self.add(n)
+        return reacting or n is not None
+
+    def turn_delayed(self):
+        """For a model that hears the left hand `lag` ms late. What it plans up to `lag` ms ahead cannot depend on a
+        left-hand note it has not been given, so nothing is ever taken back; only a note moved by key_down is rewritten."""
+        lag, start = self.plan.lag, self.clock()
+        got = self.take()
+        if got:
+            for n in got:
+                n[0], n[1] = n[0] + lag, n[1] + lag
+            t = min(n[0] for n in got)
+            while (n := self.plan.step(t - 10, self.clock() + 10)) is not None:       # what comes before it is heard
+                self.add(n)
+            with self.lock:
+                moved, self.moved = self.moved, []
+            gone = self.plan.left(got, t, moved)
+            with self.lock:
+                self.future = [n for n in self.future if not any(n is g for g in gone)]
+            self.log["react_ms"].append(self.clock() - t + lag)
             return True
         t = time.perf_counter()
-        if self.plan.trim(now):
+        if self.plan.trim(start):
             self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
-        n = self.plan.step(now + self.look, now + self.lead())
-        if n is not None:
-            self.cost.append(self.clock() - now)
+        n = self.plan.step(start + lag, start + 10)
         self.add(n)
         return n is not None
 
@@ -301,6 +339,7 @@ class Live:
         self.log["notes"] += 1
         if n[0] < self.clock():
             self.log["late"] += 1
+            self.log["late_ms"].append(self.clock() - n[0])
         with self.lock:
             self.future.append(n)
 
@@ -402,6 +441,17 @@ def stats(x):
     return {"n": len(s), "median": round(s[len(s) // 2], 1), "p95": round(s[int(len(s) * 0.95)], 1), "max": round(s[-1], 1)} if s else None
 
 
+def heard_lengths(left, before=()):
+    """Left-hand notes as they look when they start: the length is not known yet, so each gets the median length of the last
+    24 notes already released (HELD_MS at first), as Live.take does."""
+    out, notes = [], h.order(list(before) + list(left))
+    for n in notes:
+        done = sorted((x for x in notes if x[1] <= n[0]), key=lambda x: x[1])[-24:]
+        ln = sorted(x[1] - x[0] for x in done)
+        out.append([n[0], n[0] + (ln[len(ln) // 2] if ln else HELD_MS), *n[2:]])
+    return out[-len(left):] if left else []
+
+
 def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, seed=0):
     songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
     T = temps(temp)
@@ -410,8 +460,9 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, se
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
+        real_left, left = left, heard_lengths(left, [n for n in prompt if not n[4]])
         new = h.generate(m, prompt, left, t0, end, seed=k + 1000 * int(seed), temp=T[0], otemp=T[1], gain=T[2], join=T[3], rehear=T[4])
-        rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
+        rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": real_left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))
     print(len(rows), "windows", round(time.time() - t_all), "s", out)
@@ -442,7 +493,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
         new = [[p[1] + t0, p[2] + t0, *p[3:]] for p in played if p[1] >= h.PROMPT_MS]
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
-                     "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "planned": log["notes"],
+                     "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "late_ms": log["late_ms"], "planned": log["notes"],
                      "send_delay": stats([p[0] - p[1] for p in played])})
         json.dump(rows, open(out, "w"))
         print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)

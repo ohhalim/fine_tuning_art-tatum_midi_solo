@@ -288,13 +288,19 @@ def crop(notes, rng, span=420):
     return notes[i:i + span].tolist()
 
 
-def live_lengths(notes, rng):
-    """Live, the length of a left-hand note is unknown when it starts; half of the windows get one common length."""
-    if rng.random() < 0.5:
+def live_lengths(notes, rng, share=0.5):
+    """Live, the length of a left-hand note is unknown when it starts; this share of the windows gets one common length."""
+    if rng.random() < 1 - share:
         return notes
     ln = sorted(n[1] - n[0] for n in notes if not n[4])
     ln = ln[len(ln) // 2] if ln else 500
     return [n if n[4] else [n[0], n[0] + ln, *n[2:]] for n in notes]
+
+
+def delayed(notes, lag):
+    """The left hand as a player with a reaction time knows it: every left-hand note enters `lag` ms after it is struck, so
+    a right-hand note is chosen without what the left hand did in the `lag` ms before it. Live, that is the time to compute."""
+    return order([n if n[4] else [n[0] + lag, n[1] + lag, *n[2:]] for n in notes]) if lag else notes
 
 
 def late_entry(notes, rng):
@@ -339,13 +345,14 @@ def drifted_tokens(notes, t0):
     return out
 
 
-def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0):
-    updates, lr = int(updates), float(lr)
+def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0, lag=0):
+    """live: 0 as performed, 1 half of the windows with unknown left-hand lengths, 2 all of them. lag: see delayed."""
+    updates, lr, lag = int(updates), float(lr), int(lag)
     os.makedirs(out_dir, exist_ok=True)
     songs = load_songs(data_json)
     pool = [s for s in songs if not s["held"] and (artists == "-" or s["artist"] in artists.split(","))]
     ref = [s for s in songs if s["held"] and s.get("artist", "Barry Harris") == "Barry Harris"]
-    songs = [{**s, "notes": s["notes"].tolist()} for s in ref]
+    songs = [{**s, "notes": delayed(s["notes"].tolist(), lag)} for s in ref]
     m = Model(repo, ckpt, None if init == "-" else init)
     m.net.model.model_config.grad_checkpoint = bool(int(checkpoint))
     torch = m.torch
@@ -354,7 +361,7 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
     opt = torch.optim.Adam([{"params": list(m.lora.parameters()), "lr": lr}, {"params": list(m.vec.parameters()), "lr": LR_VEC}])
     base = [g["lr"] for g in opt.param_groups]
     log = {"updates": updates, "loss": [], "heldout": {"0": heldout_ce(m, songs)}, "lora_params": m.lora.n_params(),
-           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live), "drift": int(drift)}
+           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live), "drift": int(drift), "lag": lag}
     print("0", json.dumps(log["heldout"]["0"]), flush=True)
     m.net.train()
     weights = [len(s["notes"]) for s in pool]
@@ -365,10 +372,10 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
             g["lr"] = b * f
         ns, enter = crop(rng.choices(pool, weights)[0]["notes"], rng), None
         if int(live):
-            ns, enter = late_entry(live_lengths(ns, rng), rng)
+            ns, enter = late_entry(live_lengths(ns, rng, int(live) / 2), rng)
         if int(drift):
             ns = off_beat(ns, rng)
-        ns, t0 = window(ns, rng, start=0)
+        ns, t0 = window(delayed(ns, lag), rng, start=0)
         skip = len(to_tokens([n for n in ns if n[0] < (enter or t0)], t0)) - 3
         ce = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0))
         keep = [i for i, off in enumerate(drifted_tokens(ns, t0)) if i >= skip and not off]
@@ -433,18 +440,21 @@ def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, 
     late, early = [onset[v] for v in range(lo, SEG, 10)], [onset[v] for v in range(prev, SEG, 10)]
     q, mark, known, ot = logp / temp, m.n, {}, otemp or temp          # onsets may have their own temperature
     for k in range(tries + 1):
-        i = draw(torch, q, start if k < tries else [*known, m.id["<T>"]], gen)
+        if k == tries:                             # the tokens not tried are taken to come late as often as those tried
+            rest = [i for i in start if i not in known and i != m.id["<T>"]]
+            q[rest] += max(-50.0, math.log(max(1e-22, sum(math.exp(v) for v in known.values()) / len(known))))
+        i = draw(torch, q, start, gen)
         tok = m.vocab[i]
         if tok == "<T>":
             return tok, None, None
         lp = m.feed([tok])
-        s = m.vocab[draw(torch, lp / ot, late if i in known else early, gen)][1]
+        s = m.vocab[draw(torch, lp / ot, late if i in known or k == tries else early, gen)][1]
         if s >= lo:
             return tok, s, lp
         m.cut(mark)
         known[i] = float(torch.logsumexp(lp[late] / ot, 0) - torch.logsumexp(lp[early] / ot, 0))
         q[i] += max(known[i], -50.0)
-    raise RuntimeError("unreachable: a known token is always accepted")
+    raise RuntimeError("unreachable: the last draw is always accepted")
 
 
 class Lock:
