@@ -25,7 +25,7 @@ EXCERPTS = {HELD[0]: 2, HELD[1]: 1, HELD[2]: 1}
 PROMPT_MS, GEN_MS = 8000, 17000
 RANK, LR, LR_MIN, LR_VEC, UPDATES, MAX_TOK, SEED = 32, 2e-4, 2e-5, 1e-3, 2000, 1023, 0
 TARGETS = ("mixed_qkv", "att_proj_linear", "ff_gate_proj", "ff_up_proj", "ff_down_proj")
-SAVE_AT = (500, 1000, 2000)
+SAVE_AT = (250, 500, 1000, 2000)
 SEG = 5000
 INST = ("piano", "guitar")
 
