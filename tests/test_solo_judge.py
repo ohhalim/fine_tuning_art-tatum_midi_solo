@@ -68,6 +68,23 @@ class SoloJudgeTest(unittest.TestCase):
         got = [n for n in j.block_left(lh, 3000, random.Random(0)) if not n[4]]
         self.assertTrue(all(n[1] - n[0] > 2900 and 0 <= n[0] % 3000 <= 30 for n in got if n[0] < 17000))
 
+    def test_fold_keeps_pitch_classes_and_the_right_hand(self):
+        lh = [[0, 900, 36, 60, 0], [5, 900, 52, 60, 0], [9, 900, 58, 60, 0], [1000, 1900, 41, 60, 0], [1000, 1900, 57, 60, 0]]
+        got = j.fold(lh + line([72, 74, 76]))
+        self.assertEqual([n for n in got if n[4]], line([72, 74, 76]))
+        left = [n for n in got if not n[4]]
+        self.assertEqual(sorted((n[0], n[2] % 12) for n in left), sorted((n[0], n[2] % 12) for n in lh))
+        self.assertTrue(all(41 <= n[2] <= 64 for n in left))
+
+    def test_fits_rejects_the_wrong_key(self):
+        rng, w = random.Random(0), [0.0] * 24
+        for i in (0, 4, 7, 10):
+            w[(12 - i) % 12] = 3.0                                    # likes notes i semitones above a sounding one
+        lh = [[t, t + 1900, 48, 60, 0] for t in range(0, 20000, 2000)]
+        rh = line([72 + rng.choice((0, 4, 7, 10)) for _ in range(150)], 130)
+        self.assertTrue(j.fits(j.order(lh + rh), w))
+        self.assertFalse(j.fits(j.order(lh + [[*n[:2], n[2] + 1, *n[3:]] for n in rh]), w))
+
     def test_loop(self):
         self.assertGreater(j.loop(line([60, 62, 64] * 6)), 0.7)
         self.assertLess(j.loop(line([60, 62, 65, 69, 67, 72, 71, 66])), 0.2)
