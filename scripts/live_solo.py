@@ -13,7 +13,6 @@ are thrown away and written again with the new note in the context. Nothing in t
 """
 from __future__ import annotations
 
-import heapq
 import json
 import os
 import queue
@@ -191,7 +190,7 @@ class Plan:
 
     def step(self, until, floor=0, emit=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
-        `emit` gets the note as soon as it is known, before the model has read its length."""
+        `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later."""
         m, S = Gate(self.m, self.stop), h.SEG
         self.low = max(self.low, floor)
         for _ in range(60):
@@ -241,13 +240,13 @@ class Plan:
             if tok[0] == h.INST[0]:
                 self.low = s + 10
             return True
-        lp = m.feed([("onset", (s - self.t0) % S)])
-        d = m.vocab[self.draw(lp, self.durs)][1]
-        n = [s, s + d, tok[1], tok[2], 1]
+        n = [s, s + 200, tok[1], tok[2], 1]
         self.ev.append([n, mark, self.seg])
         self.low = s
         if emit:
             emit(n)
+        d = m.vocab[self.draw(self.m.feed([("onset", (s - self.t0) % S)]), self.durs)][1]    # may sound already: not to be stopped
+        n[1] = n[0] + d
         self.logp = self.m.feed([("dur", d)])
         return n
 
@@ -415,18 +414,19 @@ def run(plan, feed, seconds, send, look=LOOK):
         off = []
         while not stop.is_set() or off:
             now = clock()
-            while off and off[0][0] <= now:
-                send("off", heapq.heappop(off)[2])
+            for n in [n for n in off if n[1] <= now]:
+                send("off", n)
+                off = [x for x in off if x is not n]
             if not stop.is_set():
                 for n in live.due(now):
                     send("on", n)
-                    played.append([now, *n])
-                    heapq.heappush(off, (n[1], len(played), n))
-            elif off and off[0][0] > now + 3000:
+                    played.append((now, n))
+                    off.append(n)
+            elif off and min(n[1] for n in off) > now + 3000:
                 break
             time.sleep(0.001)
-        while off:
-            send("off", heapq.heappop(off)[2])
+        for n in off:
+            send("off", n)
     ts = [threading.Thread(target=sender, daemon=True), threading.Thread(target=feed, args=(inbox, clock, stop), daemon=True)]
     for x in ts:
         x.start()
@@ -439,7 +439,7 @@ def run(plan, feed, seconds, send, look=LOOK):
     finally:
         stop.set()
         ts[0].join(5)
-    return played, live.log
+    return [[t, *n] for t, n in played], live.log
 
 
 def run_virtual(plan, acts, seconds, cost, look=LOOK):
@@ -456,7 +456,7 @@ def run_virtual(plan, acts, seconds, cost, look=LOOK):
                 live.inbox.put(acts[k[0]])
                 k[0] += 1
             for n in live.due(int(now[0])):
-                played.append([int(now[0]), *n])
+                played.append((int(now[0]), n))
     feed = plan.m.feed
 
     def timed(tokens):
@@ -472,7 +472,7 @@ def run_virtual(plan, acts, seconds, cost, look=LOOK):
                 advance(3)
     finally:
         plan.m.feed = feed
-    return played, live.log
+    return [[t, *n] for t, n in played], live.log
 
 
 def stats(x):
