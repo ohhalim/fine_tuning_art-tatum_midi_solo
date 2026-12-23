@@ -1,6 +1,8 @@
+import json
 import os
 import random
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -35,6 +37,21 @@ class SoloJudgeTest(unittest.TestCase):
         self.assertEqual(len(parts), 1)
         self.assertEqual(parts[0][0], 0)
         self.assertLess(parts[0][1], 45000)
+
+    def test_plain_keeps_the_right_hand_and_the_performances(self):
+        rh = line([60 + i % 13 for i in range(100)], 150)
+        lh = [[t, t + 200, 40 + t // 400 % 5, 60, 0] for t in range(0, 15000, 400)]
+        song = {"title": "a", "artist": "x", "notes": j.order(rh + lh)}
+        with tempfile.TemporaryDirectory() as d:
+            json.dump([song], open(d + "/a.json", "w"))
+            j.plain(d + "/a.json", d + "/a.json", d + "/b.json", 1)
+            got = json.load(open(d + "/b.json"))
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[0]["notes"], song["notes"])
+        self.assertEqual([n for n in got[1]["notes"] if n[4]], [n for n in song["notes"] if n[4]])
+        on = sorted({n[0] for n in got[1]["notes"] if not n[4]})
+        self.assertTrue(on and set(on) <= {n[0] for n in lh})          # chords fall where the pianist played
+        self.assertGreaterEqual(min(b - a for a, b in zip(on, on[1:])), 700)
 
     def test_block_left(self):
         lh = [[0, 200, 36, 60, 0], [10, 200, 52, 60, 0], [500, 700, 58, 60, 0], [1200, 1400, 41, 60, 0]]

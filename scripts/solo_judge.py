@@ -6,6 +6,7 @@ It replaces listening only in the narrow sense "are the notes inside the range o
   score <gen json> <model json> <data json> <out>   generated windows against the real ones and broken ones
   taste <all json> <out json> [model json]        stretches of all pianists inside the ranges the user liked, for training
   mix <data json> <taste json> <out json>         one pianist's solo stretches with liked stretches of others that keep time
+  plain <data json> <solo stretches json> <out>   the performances plus the solo stretches over plain held chords
   blocks <data json> <out json>                   held-out songs with the left hand reduced to block chords
   labels <model json> <out>             the user's old answers: 14 licks, 18 clips, 11 Aria excerpts
   check <all json> <model json> <out>   validation: real solos against broken ones, and the user's old answers
@@ -504,6 +505,20 @@ def blocks(data_json, out):
     print("songs", len(res), "windows", sum(len(s["at"]) for s in res))
 
 
+def plain(data_json, solos_json, out, times=3):
+    """Training songs for a player who holds plain chords: the pianist as performed (repeated `times`, so that both kinds
+    weigh about the same), plus solo stretches whose left hand is reduced to one held chord every 0.7, 1.2, 2 or 3 s."""
+    songs = json.load(open(data_json))
+    rng, res, n = random.Random(0), songs + [s for s in songs if not held(s)] * (int(times) - 1), [0, 0]
+    n[0] = sum(len(s["notes"]) for s in res if not held(s))
+    for s in json.load(open(solos_json)):
+        if not held(s):
+            res.append({**s, "notes": block_left(s["notes"], rng.choice((700, 1200, 2000, 3000)))})
+            n[1] += len(res[-1]["notes"])
+    json.dump(res, open(out, "w"))
+    print("songs", len(res), "| notes as performed", n[0], "| over plain chords", n[1])
+
+
 def labels(model_json, out):
     import pretty_midi
     import re
@@ -536,4 +551,4 @@ def labels(model_json, out):
 
 
 if __name__ == "__main__":
-    {"labels": labels, "mix": mix, "blocks": blocks, "taste": taste, "score": score, "split": split, "fit": fit, "check": check}[sys.argv[1]](*sys.argv[2:])
+    {"labels": labels, "mix": mix, "plain": plain, "blocks": blocks, "taste": taste, "score": score, "split": split, "fit": fit, "check": check}[sys.argv[1]](*sys.argv[2:])
