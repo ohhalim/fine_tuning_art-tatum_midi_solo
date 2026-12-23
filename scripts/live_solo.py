@@ -77,10 +77,12 @@ class MlxModel:
         self.id = {t: i for i, t in enumerate(self.vocab)}
         self.lh = [i for i, t in enumerate(self.vocab) if isinstance(t, tuple) and t[0] == h.INST[0]]
         self.rh = [self.id[(h.INST[1], *self.vocab[i][1:])] for i in self.lh]
-        cfg = ModelConfig(**load_model_config(name="medium"))
+        w = mx.load(weights)
+        layers = 1 + max(int(k.split(".")[2]) for k in w if k.startswith("model.encode_layers."))      # distill.py makes smaller ones
+        cfg = ModelConfig(**{**load_model_config(name="medium"), "n_layers": layers})
         cfg.set_vocab_size(tok.vocab_size)
         self.net = TransformerLM(cfg)
-        self.net.load_weights(weights, strict=True)
+        self.net.load_weights(list(w.items()), strict=True)
         if int(bits) == 8:
             nn.quantize(self.net, group_size=64, bits=8, class_predicate=lambda _p, m: isinstance(m, nn.Linear))
         if half:
