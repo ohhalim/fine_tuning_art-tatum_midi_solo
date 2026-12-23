@@ -396,10 +396,11 @@ class LiveSoloTest(unittest.TestCase):
     def test_hold_does_not_loop_through_a_bus(self):
         """FL Studio sends every note it gets to its selected MIDI Out channel, which is the input of `play`."""
         acts = [(0.1, on(48)), (0.15, pedal(90)), (0.3, off(48)), (0.35, pedal(0)), (0.5, on(62)), (0.7, off(62))]
-        ports, session, _, _ = self.play("1/1/0/70/0/0/0/60/60", "IAC 1", acts, back=True)
-        self.assertEqual([m for _, m in ports["live solo left"].got], [m for _, m in acts])
+        ports, session, text, _ = self.play("1/1/0/70/0/0/0/60/60", "IAC 1", acts, back=True)
+        self.assertEqual(list(ports), ["IAC 2"])
+        self.assertIn("FL Studio 안에서 60 ms", text)
         self.assertEqual(len(session["left"]), 4)
-        self.assertGreaterEqual(session["echo"], 6 + len(session["right"]))
+        self.assertGreaterEqual(session["echo"], len(session["right"]))
 
     def test_ports(self):
         iac = "IAC 드라이버 AI In"

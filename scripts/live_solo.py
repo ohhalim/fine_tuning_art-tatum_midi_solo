@@ -752,9 +752,9 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     m = MlxModel(repo, weights, bits)
     heard, marks, echo, hold = [], [], Echo(), temps(temp)[8]
     out = Sounding(mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port), echo)
-    left = Later(mido.open_output("live solo left", virtual=True), echo, hold) if hold > 0 else None
-    # what is sent can come back only through a bus; on a keyboard the filter could take a real release and leave a note hanging
-    bus = in_port == "virtual" or display_name(in_port).upper().startswith("IAC")
+    # through the IAC bus the left hand already sounds inside FL Studio, which would send a second copy back here without end
+    iac = in_port != "virtual" and display_name(in_port).upper().startswith("IAC")
+    left = Later(mido.open_output("live solo left", virtual=True), echo, hold) if hold > 0 and not iac else None
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     right = []
@@ -774,7 +774,8 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
 
         def cb(msg):
             came, e = time.perf_counter(), event(msg)
-            if e is None or (e[0] == "pedal" and not left) or ((bus or not left) and echo.back(*e, came * 1000)):
+            # with `left` and a real keyboard nothing comes back, and the filter could take a real release and leave a note hanging
+            if e is None or (e[0] == "pedal" and not left) or ((in_port == "virtual" or not left) and echo.back(*e, came * 1000)):
                 return
             if left:
                 left.put(msg, came)
@@ -794,8 +795,9 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     if left:
         sys.setswitchinterval(0.001)                         # the model's thread gives way to the left hand within 1 ms, not 5
         print(f'왼손 소리 지연 {hold} ms. FL Studio에서 왼손 악기의 입력은 건반이 아니라 "live solo left" 포트로 바꾸세요. '
-              "건반에서 바로 받으면 왼손이 먼저 울립니다." +
-              (" FL Studio 자판이면 이 포트 대신 FL Studio 안에서 왼손을 늦춰도 됩니다(docs/LIVE_SOLO.md)." if bus else ""), flush=True)
+              "건반에서 바로 받으면 왼손이 먼저 울립니다.", flush=True)
+    elif hold > 0:
+        print(f"왼손 소리는 FL Studio 안에서 {hold} ms 늦춰야 두 손이 맞습니다(docs/LIVE_SOLO.md).", flush=True)
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
     try:
         played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right)

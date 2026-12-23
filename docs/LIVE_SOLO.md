@@ -46,11 +46,9 @@ HOLD가 0보다 크면 가상 포트 `live solo left` 생성. 받은 왼손 음�
 
 ### FL Studio 자판 (`fl`)
 
-왼손이 이미 FL Studio 안에서 울리므로 FL Studio 안에서 HOLD ms만큼 지연. 이때 `live solo left`는 Input에서 켜지 않음.
+왼손이 이미 FL Studio 안에서 울리므로 FL Studio 안에서 HOLD ms만큼 지연. `live solo left` 포트는 만들지 않음(되돌아온 음이 HOLD 간격으로 끝없이 반복될 위험).
 
 - 방법 후보: 왼손 악기의 믹서 트랙에 원음 없이 지연음만 내는 지연 효과(반복 0회, HOLD ms) 삽입. 사용할 효과 이름, 조절 항목, ms 단위 지정 가능 여부 미확인
-- 다른 후보: FL Studio 안의 왼손 소리를 끄고 왼손 악기가 `live solo left`를 받도록 설정. MIDI Out 채널로 되돌아온 음은 30 ms 안이면 제거. FL Studio의 실제 되돌림 시간 미확인, 30 ms를 넘으면 같은 음이 HOLD 간격으로 계속 반복될 위험
-- 두 방법 동시 사용 금지(지연 두 배)
 
 ## 취향 반영
 
