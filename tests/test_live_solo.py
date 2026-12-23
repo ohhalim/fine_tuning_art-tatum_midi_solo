@@ -322,6 +322,13 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(s.heard_lengths(longer), got)
         self.assertEqual([n[1] - n[0] for n in s.heard_lengths(left[2:], left[:2])], [400, 400])
 
+    def test_key_struck_again_before_its_release(self):
+        box = queue.Queue()
+        live = s.Live(s.Plan(Fake(), seed=1), lambda: 0, box)
+        for a in (("on", 1000, 48, 60), ("on", 1200, 48, 70), ("off", 1500, 48, 0)):
+            box.put(a)
+        self.assertEqual([n[:2] for n in live.take()], [[1000, 1200], [1200, 1500]])
+
     def test_notes_of_repeated_and_held_keys(self):
         got = s.notes_of([("on", 0, 60, 50), ("on", 100, 60, 50), ("off", 300, 60, 0), ("on", 400, 62, 50)], 1000)
         self.assertEqual([n[:3] for n in got], [[0, 100, 60], [100, 300, 60], [400, 1000, 62]])

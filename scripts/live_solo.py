@@ -325,6 +325,9 @@ class Live:
                     # came with the first one, though it had no time to choose one
                     self.chord = on = self.chord if t - self.chord <= CHORD_MS else on
                 n = [on, on + est, p, v, 0]
+                if p in self.down:                         # struck again without a release: the first one ends here
+                    old = self.down[p]
+                    old[1] = max(old[0] + 20, min(old[1], t))
                 self.down[p] = n
                 got.append(n)
             elif p in self.down:
