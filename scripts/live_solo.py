@@ -339,17 +339,17 @@ class Live:
         if self.plan.lag:
             return self.turn_delayed()
         got, start, heard = self.take(), self.clock(), None
-        while got:                                         # the rest of a chord comes in while its first notes are written
+        while got:                                         # the rest of a chord comes in while its first notes are answered
             heard = min(n[0] for n in got) if heard is None else heard
             if self.plan.snap and heard != self.answered:
                 self.answered, first = heard, [n for n in got if n[0] == heard]
-                if not self.write(first[:1], start):       # nothing was about to sound with this chord
-                    # reading a whole chord takes longer than a hand may be late, so the right hand answers its first note
+                if not self.write(first, start):       # nothing was about to sound with this chord
+                    # the right hand answers what has arrived of the chord; its later notes wait until that is done
                     self.quiet = True
                     self.plan.step(heard + self.plan.snap, heard, self.add, heard + CHORD_MS + 10)
                     self.quiet = False
                     self.log["react_ms"].append(self.clock() - heard)
-                got = [n for n in got if n is not first[0]]
+                got = [n for n in got if n[0] != heard]
             if got:
                 self.write(got, start)
             got = self.take()

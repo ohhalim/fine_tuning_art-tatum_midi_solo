@@ -478,9 +478,13 @@ def mix(data_json, taste_json, out, times=6, beat=0.22):
     print(TARGET, round(me), "minutes x", times, "| others", round(rest), "minutes | notes", sum(len(s["notes"]) for s in res if not held(s)))
 
 
-def block_left(notes, every=1000):
+SPACINGS = (700, 1200, 2000, 3000, 4000)          # ms between the chords of a player who holds them
+
+
+def block_left(notes, every=1000, rng=None):
     """The performed left hand reduced to what a beginner would play: at a performed onset at most once per `every` ms, the
-    lowest note plus up to three other pitch classes of that second as one held chord between C3 and D4."""
+    lowest note plus up to three other pitch classes of that second as one chord between C3 and D4, held until the next one unless
+    that is far away. With `rng` the chords differ in loudness and their notes in onset, as those of a real hand do."""
     rh, lh = hands(order(notes))
     out, i = [], 0
     while i < len(lh):
@@ -488,11 +492,12 @@ def block_left(notes, every=1000):
         while k < len(lh) and lh[k][0] < lh[i][0] + every:
             k += 1
         group, t = lh[i:k], lh[i][0]
-        end = lh[k][0] if k < len(lh) and lh[k][0] - t < 3000 else t + 1000
+        end = lh[k][0] if k < len(lh) and lh[k][0] - t < max(3000, 2 * every) else t + 1000
         low = min(n[2] for n in group)
         pcs = [p for p, _ in collections.Counter(n[2] % 12 for n in group if n[2] % 12 != low % 12).most_common(3)]
+        loud = rng.randint(40, 95) if rng else 60
         for p in [low] + [48 + p if 48 + p > low else 60 + p for p in pcs]:
-            out.append([t, end - 30, p, 60, 0])
+            out.append([t + min(30, int(rng.expovariate(1 / 8))), end - 30, p, loud + rng.randint(-5, 5), 0] if rng else [t, end - 30, p, 60, 0])
         i = k
     return order(out + rh)
 
@@ -505,18 +510,60 @@ def blocks(data_json, out):
     print("songs", len(res), "windows", sum(len(s["at"]) for s in res))
 
 
-def plain(data_json, solos_json, out, times=3):
+def fold(notes):
+    """Left-hand chords in one hand's reach: the lowest note between F2 and E3, the others within the octave above it."""
+    out, c = [n for n in notes if n[4]], []
+    for n in sorted(n for n in notes if not n[4]) + [[math.inf] * 5]:
+        if c and n[0] - c[0][0] > 60:
+            low = min(x[2] for x in c)
+            out += [[*x[:2], 41 + (low - 41) % 12 + (x[2] - low) % 12, *x[3:]] for x in c]
+            c = []
+        c.append(n)
+    return order(out)
+
+
+def fits(notes, weights, least=0.17):
+    """Does the right hand belong to this left hand in every window: better in its own key than in any other, and clearly so?"""
+    rh, lh = hands(order(notes))
+    res = []
+    for t in range(rh[0][0], max(rh[0][0], rh[-1][0] - 6000) + 1, WIN):
+        m, rank = harmony([n for n in rh if t <= n[0] < t + WIN], [n for n in lh if t - 4500 <= n[0] < t + WIN], weights)
+        if m is not None:
+            res.append(m >= least and rank == 0)
+    return bool(res) and all(res)
+
+
+def plain(data_json, solos_json, out, times=3, model_json=None):
     """Training songs for a player who holds plain chords: the pianist as performed (repeated `times`, so that both kinds
-    weigh about the same), plus solo stretches whose left hand is reduced to one held chord every 0.7, 1.2, 2 or 3 s."""
+    weigh about the same), plus solo stretches whose left hand is reduced to one held chord every 0.7, 1.2, 2, 3 or 4 s.
+    One chord for several seconds of changing harmony teaches the model not to listen to it. With `model_json` a stretch (cut
+    to 21 s) is kept only with a spacing at which the solo fits the chords, and half of the chords are folded into one hand."""
     songs = json.load(open(data_json))
     rng, res, n = random.Random(0), songs + [s for s in songs if not held(s)] * (int(times) - 1), [0, 0]
     n[0] = sum(len(s["notes"]) for s in res if not held(s))
+    w, kept = json.load(open(model_json))["harmony"] if model_json else None, collections.Counter()
     for s in json.load(open(solos_json)):
-        if not held(s):
-            res.append({**s, "notes": block_left(s["notes"], rng.choice((700, 1200, 2000, 3000)))})
+        if held(s):
+            continue
+        if w is None:
+            res.append({**s, "notes": block_left(s["notes"], rng.choice(SPACINGS), rng)})
             n[1] += len(res[-1]["notes"])
+            continue
+        a, e = s["notes"][0][0], s["notes"][-1][0]
+        k = max(1, round((e - a) / 21000))
+        for i in range(k):
+            part = [x for x in s["notes"] if a + (e - a) * i / k <= x[0] < a + (e - a) * (i + 1) / k + (i == k - 1)]
+            for every in rng.sample(SPACINGS, len(SPACINGS)):
+                notes = block_left(part, every, rng)
+                if sum(x[4] for x in notes) >= 40 and fits(notes, w):
+                    res.append({**s, "notes": fold(notes) if rng.random() < 0.5 else notes})
+                    n[1] += len(res[-1]["notes"])
+                    kept[every] += 1
+                    break
+            else:
+                kept["dropped"] += 1
     json.dump(res, open(out, "w"))
-    print("songs", len(res), "| notes as performed", n[0], "| over plain chords", n[1])
+    print("songs", len(res), "| notes as performed", n[0], "| over plain chords", n[1], "|", dict(kept))
 
 
 def labels(model_json, out):
