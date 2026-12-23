@@ -1,0 +1,375 @@
+import contextlib
+import inspect
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"), os.path.dirname(os.path.abspath(__file__))]
+import live_solo as s
+import personalize as p
+import two_hand as h
+
+try:
+    import torch
+    from safetensors.torch import load_file, save_file
+except ImportError:
+    torch = None
+LAYERS = ("0_att_proj_linear", "1_mixed_qkv")
+NAMES = {k: "model.encode_layers." + k.replace("_", ".", 1) + ".weight" for k in LAYERS}
+
+
+def session(path, marks, seconds=400, hold=30):
+    left = [a for t in range(0, seconds * 1000, 1000) for a in (("on", t, 48, 60), ("off", t + 400, 48, 0))]
+    right = [[t + hold, t, t + 100, 72 + t // 200 % 5, 70, 1] for t in range(100, seconds * 1000, 200)]
+    p.save(path, {"left": left, "right": right, "marks": marks})
+
+
+class Tiny(p.Dry):
+    """Stand-ins whose weights are real, two small layers, so that the next round can check the link again."""
+
+    def __init__(self, c, stop=None, ce=2.86):
+        self.c, self.stop, self.held, self.calls = c, stop, {0: 2.87, 150: ce, 300: ce + 0.02}, []
+
+    def did(self, name):
+        self.calls.append(name)
+        if name == self.stop:
+            self.stop = None
+            raise KeyboardInterrupt
+
+    def train(self, run, plan):
+        self.did("train")
+        super().train(run, plan)
+        for u in (150, 300):
+            adapter(run, u, seed=u + len(os.listdir(os.path.dirname(run))))
+
+    def ce(self, run):
+        self.did("ce")
+        super().ce(run)
+
+    def merge(self, run, lora, out):
+        self.did("merge")
+        merged(self.c.base, lora, out)
+
+    def gen(self, run, weights, songs, out, seed):
+        self.did("gen")
+        p.save(out, [])
+
+
+def adapter(folder, n, seed=1):
+    os.makedirs(folder, exist_ok=True)
+    g = torch.Generator().manual_seed(seed)
+    torch.save({"lora": {f"{k}.{x}": torch.randn(*((2, 6) if x == "A" else (6, 2)), generator=g) / 10 for k in LAYERS for x in "AB"}, "vec": {}}, f"{folder}/lora_{n}.pt")
+    return f"{folder}/lora_{n}.pt"
+
+
+def merged(base, lora, out):
+    w, sd = load_file(base), torch.load(lora)["lora"]
+    save_file({NAMES[k]: w[NAMES[k]] + sd[k + ".B"] @ sd[k + ".A"] for k in LAYERS}, out)
+    return out
+
+
+@unittest.skipUnless(torch, "torch missing")
+class PersonalizeTest(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        d = self.d = t.name
+        self.c = p.Place(d, f"{d}/sessions", f"{d}/lock", f"{d}/base.safetensors", d)
+        save_file({k: torch.randn(6, 6, generator=torch.Generator().manual_seed(0)) for k in NAMES.values()}, self.c.base)
+        self.old = merged(self.c.base, adapter(f"{d}/m0", 10), f"{d}/m0/merged_10.safetensors")
+        p.put(self.c.best, self.old + "\n")
+        notes = [[i * 120, i * 120 + 100, 48 if i % 3 == 0 else 72 + i % 7, 60, int(i % 3 > 0)] for i in range(9000)]
+        p.save(self.c.songs, [{"title": "Tune", "held": False, "notes": notes}, {"title": h.HELD[0], "held": True, "notes": notes[:900]}])
+        p.save(f"{d}/m0/train.json", {"songs": 1, "live_lengths": 1, "heldout": {"0": {"true_lh": {"rh": 2.9}}}})
+        self.ok = True
+        self.patch(p, "judged", lambda c, run, who, seeds: {"pass": self.ok, "windows": 0, "sets": {"gen": {
+            "share_inside": dict.fromkeys(("harmony", "melody", "beat", "loop"), 0.9), "taste_share": 0, "median": {"copied": 0}}}})
+
+    def patch(self, *a):
+        m = mock.patch.object(*a)
+        m.start()
+        self.addCleanup(m.stop)
+
+    def marks(self, k, name="a", seconds=400):
+        session(f"{self.c.sessions}/{name}.json", [17000 * (i + 1) for i in range(k)], seconds)
+
+    def go(self, r):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            p.personalize(self.c, r)
+        return out.getvalue()
+
+    # ---------- the link between weights and adapter
+
+    def test_adapter_is_found_and_checked(self):
+        self.assertEqual(p.adapter_of(self.old, self.c.base), f"{self.d}/m0/lora_10.pt")
+        adapter(f"{self.d}/m0", 10, seed=7)                                         # right name, wrong adapter
+        with self.assertRaisesRegex(SystemExit, "만든 어댑터가 아님"):
+            p.adapter_of(self.old, self.c.base)
+        os.remove(f"{self.d}/m0/lora_10.pt")
+        with self.assertRaisesRegex(SystemExit, "찾지 못해"):
+            p.adapter_of(self.old, self.c.base)
+
+    @unittest.skipUnless(os.path.isdir(f"{p.ARIA}/aria"), "Aria repository missing")
+    def test_merge_writes_the_adapter_into_the_file(self):
+        """The real merge on a two-layer base with the full vocabulary: the file finds its adapter under any name."""
+        base, g = f"{self.d}/small.safetensors", torch.Generator().manual_seed(0)
+        save_file({**load_file(self.c.base), **{k: torch.randn(17727, 6, generator=g) for k in ("model.tok_embeddings.weight", "lm_head.weight")}}, base)
+        sd = torch.load(adapter(f"{self.d}/m2", 5))
+        torch.save({**sd, "vec": {"inp": torch.ones(6), "out": torch.ones(6), "pitch": torch.zeros(128, 6), "vel": torch.zeros(13, 6)}}, f"{self.d}/m2/lora_5.pt")
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.merge(base, f"{self.d}/m2/lora_5.pt", f"{p.ARIA}/aria", f"{self.d}/any.safetensors")
+        self.assertEqual(p.adapter_of(f"{self.d}/any.safetensors", base), f"{self.d}/m2/lora_5.pt")
+
+    def test_wrong_training_data_is_noticed(self):
+        p.save(f"{self.d}/plain.json", [{"title": x, "held": False, "notes": []} for x in "abc"])
+        with mock.patch.dict(os.environ, {"DATA": "plain"}), self.assertRaisesRegex(SystemExit, "학습 자료가 아님"):
+            p.in_use(self.c)
+        self.assertEqual(p.in_use(self.c)[4], self.c.songs)
+
+    # ---------- training data
+
+    def test_too_few_marks_stop_before_anything_is_made(self):
+        for k in (0, 8):                                                            # the fifth is held out, seven are left
+            if k:
+                self.marks(k)
+            r = Tiny(self.c)
+            with self.assertRaisesRegex(SystemExit, "표시한 구간 부족"):
+                self.go(r)
+            self.assertEqual(r.calls, [])
+            self.assertFalse(os.path.exists(f"{self.d}/personal"))
+        self.marks(9)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(os.path.exists(p.collect(self.c) + "/plan.json"))
+
+    def test_stretches_get_their_share_and_the_held_out_ones_stay_out(self):
+        self.marks(12)
+        with contextlib.redirect_stdout(io.StringIO()):
+            run = p.collect(self.c)
+        songs, plan, test = p.read(f"{run}/data.json"), p.read(f"{run}/plan.json"), p.read(f"{run}/test.json")
+        me = [x for x in songs if x.get("artist") == "me"]
+        share = sum(len(x["notes"]) for x in me) / sum(len(x["notes"]) for x in songs if not p.j.held(x))
+        self.assertAlmostEqual(share, p.SHARE, delta=0.02)
+        self.assertAlmostEqual(share, plan["share"])
+        self.assertEqual((len(plan["train"]), len(plan["test"]), len(test["liked"])), (10, 2, 2))
+        self.assertEqual({x["title"] for x in me}, set(plan["train"]))
+        taught = {tuple(n) for x in me for n in x["notes"]}
+        self.assertFalse(taught & {tuple(n) for k in test for x in test[k] for n in x["notes"]})      # not one common note
+        self.assertTrue(test["rest"])
+        self.assertTrue(all(n[0] % 200 == 100 for x in me for n in x["notes"] if n[4]))               # place in the music, not + 30
+
+    def test_mixed_repeats_the_songs_when_there_is_much_to_learn(self):
+        def song(n, who):
+            return {"title": who, "notes": [0] * n}
+        for n in (50, 5000, 40000):
+            got, share = p.mixed([song(10000, "Tune"), song(500, h.HELD[0])], [song(n, "x")])
+            self.assertAlmostEqual(share, p.SHARE, delta=0.06)
+            self.assertAlmostEqual(share, sum(len(x["notes"]) for x in got if x["title"] == "x") / sum(len(x["notes"]) for x in got if not p.j.held(x)))
+
+    def test_gaps_avoid_marked_music(self):
+        d = {"left": [["on", 0, 40, 60], ["off", 100000, 40, 0]], "right": [], "marks": [50000, 60000]}
+        got = p.gaps(d)
+        self.assertEqual(got, [16000, 32000, 76000, 92000])
+        self.assertTrue(all(g <= m - p.SPAN or g - p.SPAN >= m for g in got for m in d["marks"]))
+
+    # ---------- the loop
+
+    def test_replace_then_wait_for_new_marks_then_undo(self):
+        self.marks(12)
+        r = Tiny(self.c)
+        self.assertIn("새 모델로 교체", self.go(r))
+        self.assertEqual(r.calls, ["train", "ce", "merge", "gen", "gen"])
+        new = self.c.current()
+        self.assertEqual(os.path.basename(new), "merged_150.safetensors")              # the best one on the way, not the last
+        self.assertFalse(os.path.exists(self.c.lock))
+        with self.assertRaisesRegex(SystemExit, "지난 개인화 뒤"):
+            self.go(r)
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.undo(self.c)
+        self.assertEqual(self.c.current(), self.old)
+        self.assertIn("이미 끝난 시도", self.go(r))                                    # an undone replacement does not come back by itself
+        self.assertEqual((self.c.current(), len(r.calls)), (self.old, 5))
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.undo(self.c)
+        self.assertEqual(self.c.current(), new)
+
+    def test_second_round_keeps_the_sides_the_songs_and_the_first_error(self):
+        self.marks(12)
+        self.go(Tiny(self.c))
+        first = p.read(os.path.dirname(self.c.current()) + "/plan.json")
+        self.marks(12, "b")
+        self.assertIn("새 모델로 교체", self.go(Tiny(self.c, ce=2.915)))                # 2.87 at first + .05
+        second = p.read(os.path.dirname(self.c.current()) + "/plan.json")
+        self.assertLess(set(first["train"]), set(second["train"]))
+        self.assertLess(set(first["test"]), set(second["test"]))
+        self.assertEqual((second["data"], second["anchor"]), (self.c.songs, 2.87))
+        self.marks(12, "c")
+        now = self.c.current()
+        self.go(Tiny(self.c, ce=2.925))
+        self.assertEqual(self.c.current(), now)
+
+    def test_worse_models_are_not_used(self):
+        self.marks(12)
+        r = Tiny(self.c, ce=2.93)
+        self.assertIn("조건 미달", self.go(r))
+        self.assertEqual((r.calls, self.c.current()), (["train", "ce"], self.old))
+        self.marks(13)
+        self.ok = False
+        self.assertIn("조건 미달", self.go(Tiny(self.c)))
+        self.assertEqual(self.c.current(), self.old)
+        self.assertFalse(os.path.exists(self.c.previous))
+
+    def test_best_changed_by_somebody_else_is_left_alone(self):
+        self.marks(12)
+        r = Tiny(self.c)
+        r.did = lambda _: p.put(self.c.best, "/other/merged_1.safetensors\n")
+        self.assertIn("교체하지 않음", self.go(r))
+        self.assertEqual(self.c.current(), "/other/merged_1.safetensors")
+        with self.assertRaisesRegex(SystemExit, "되돌릴 교체 없음"):
+            p.undo(self.c)
+
+    def test_interrupted_steps_are_repeated_and_finished_ones_are_not(self):
+        self.marks(12)
+        for stop, first, rest in (("train", ["train"], ["train", "ce", "merge", "gen", "gen"]), ("ce", ["train", "ce"], ["ce", "merge", "gen", "gen"]),
+                                  ("gen", ["train", "ce", "merge", "gen"], ["gen", "gen"])):
+            self.marks(12 if stop == "train" else 13 if stop == "ce" else 14)
+            r = Tiny(self.c, stop)
+            with self.assertRaises(KeyboardInterrupt):
+                self.go(r)
+            self.assertFalse(os.path.exists(self.c.lock))
+            self.assertEqual((r.calls, self.c.current()), (first, self.old))
+            r.calls = []
+            self.go(r)
+            self.assertEqual(r.calls, rest)
+            self.assertNotEqual(self.c.current(), self.old)
+            p.put(self.c.best, self.old + "\n")
+
+    # ---------- the lock
+
+    def test_lock_waits_for_its_owner_and_deletes_only_its_own(self):
+        os.mkdir(self.c.lock)
+        p.put(self.c.lock + "/owner", "main verdict")
+        got, out = [], io.StringIO()
+
+        def work():
+            with p.gpu(self.c.lock):
+                got.append(open(self.c.lock + "/owner").read())
+        with mock.patch.object(p.time, "sleep", lambda _: threading.Event().wait(0.01)), contextlib.redirect_stdout(out):
+            t = threading.Thread(target=work)
+            t.start()
+            t.join(0.2)
+            self.assertEqual((got, os.listdir(self.c.lock)), ([], ["owner"]))
+            os.remove(self.c.lock + "/owner")
+            os.rmdir(self.c.lock)
+            t.join(5)
+        self.assertTrue(got[0].startswith(f"personalize {os.getpid()} "))
+        self.assertIn("main verdict", out.getvalue())
+        self.assertFalse(os.path.exists(self.c.lock))
+
+    def test_lock_given_to_somebody_else_is_not_deleted(self):
+        with p.gpu(self.c.lock):
+            p.put(self.c.lock + "/owner", "main other")
+        self.assertEqual(open(self.c.lock + "/owner").read(), "main other")
+
+    def test_lock_left_by_a_killed_run_is_reported(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        os.mkdir(self.c.lock)
+        p.put(self.c.lock + "/owner", f"personalize {gone.pid} x")
+        with self.assertRaisesRegex(SystemExit, "강제 종료된"), p.gpu(self.c.lock):
+            pass
+        self.assertTrue(os.path.exists(self.c.lock + "/owner"))
+
+    def test_terminated_run_stops_its_child_and_frees_the_lock(self):
+        code = (f"import sys; sys.path[:0] = [{os.path.dirname(p.__file__)!r}]\nimport personalize as p\n"
+                f"def ce():\n    with p.gpu({self.c.lock!r}):\n        p.step({self.d + '/log'!r}, '-c', 'import os, time; print(os.getpid(), flush=True); time.sleep(60)')\n"
+                "p.ce = ce\np.main('ce')")
+        x = subprocess.Popen([sys.executable, "-W", "ignore", "-c", code], stderr=subprocess.DEVNULL)
+        end = time.time() + 30
+        while time.time() < end and not (os.path.exists(self.d + "/log") and open(self.d + "/log").read().strip()):
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(self.c.lock + "/owner"))
+        x.send_signal(signal.SIGTERM)
+        x.wait(10)
+        self.assertFalse(os.path.exists(self.c.lock))
+        child = open(self.d + "/log").read().split()[0]
+        self.assertTrue(subprocess.run(["ps", "-p", child], capture_output=True).returncode)
+
+    # ---------- measuring the move
+
+    def test_stretch_error_is_the_right_hand_of_the_whole_stretch(self):
+        class M:
+            net = mock.Mock()
+
+            def __init__(self):
+                self.torch = torch
+
+            def ce(self, tokens):
+                return torch.tensor([2.0 if t[0] == h.INST[1] else 5.0 for t in tokens[3:]])
+        x = {"title": "x", "notes": [[0, 100, 40, 60, 0], [100, 200, 70, 60, 1], [300, 400, 72, 60, 1]]}
+        self.assertEqual(p.stretch_ce(M(), [x]), [4.0])                              # pitch 2, onset 5, duration 5; left hand not counted
+
+    def test_error_of_old_and_chosen_adapter(self):
+        """`ce` with a model whose error is the value of its extra vector."""
+        class M:
+            torch, net = torch, mock.Mock()
+
+            def __init__(self, repo, ckpt, lora):
+                self.lora, self.vec = mock.Mock(), torch.nn.ParameterDict({"out": torch.nn.Parameter(torch.tensor(3.0))})
+
+            def ce(self, tokens):
+                return self.vec["out"].detach().repeat(len(tokens) - 3)
+        run = f"{self.d}/r"
+        x = {"title": "x", "notes": [[0, 100, 40, 60, 0], [100, 200, 70, 60, 1]]}
+        p.save(f"{run}/plan.json", {"adapter": "old.pt"})
+        p.save(f"{run}/test.json", {"liked": [x, x], "rest": [x]})
+        p.save(f"{run}/train.json", {"heldout": {k: {"true_lh": {"rh": v}} for k, v in (("0", 1.0), ("50", 2.0), ("100", 1.5), ("150", 1.6))}})
+        torch.save({"lora": {}, "vec": {"out": torch.tensor(2.5)}}, f"{run}/lora_100.pt")
+        with mock.patch.object(p.h, "Model", M):
+            p.ce(run)
+        self.assertEqual(p.read(f"{run}/ce.json"), {"liked": {"old": [3.0, 3.0], "new": [2.5, 2.5]}, "rest": {"old": [3.0], "new": [2.5]}})
+
+    def test_real_steps_fit_the_scripts_they_call(self):
+        calls, r = [], p.Real()
+        with mock.patch.object(p, "step", lambda log, *a: calls.append(a)):
+            r.train("run", {"updates": 300, "adapter": "a.pt", "lr": 1e-4, "live": 1, "drift": 0, "lag": 0, "save": 50})
+            r.merge("run", "a.pt", "out")
+            r.gen("run", "w", "songs", "out", 2)
+            r.ce("run")
+        got = [inspect.signature(f).bind(*a[2:]).arguments for f, a in zip((h.train, s.merge, s.gen, p.ce), calls)]
+        self.assertEqual([a[:2] for a in calls], [("scripts/two_hand.py", "train"), ("scripts/live_solo.py", "merge"), ("scripts/live_solo.py", "gen"), ("scripts/personalize.py", "ce")])
+        self.assertEqual({k: got[0][k] for k in ("updates", "init", "lr", "artists", "live", "lag", "every")},
+                         {"updates": 300, "init": "a.pt", "lr": 1e-4, "artists": "-", "live": 1, "lag": 0, "every": 50})
+        self.assertEqual((got[1]["ckpt"], got[1]["lora"], got[2]["weights"], got[2]["temp"], got[2]["seed"]), (p.BASE, "a.pt", "w", s.TEMP, 2))
+
+    def test_move_needs_more_than_a_general_gain(self):
+        def e(liked, rest):
+            return {"liked": {"old": [2.0] * len(liked), "new": [2 + x for x in liked]}, "rest": {"old": [2.0] * len(rest), "new": [2 + x for x in rest]}}
+        gain, little = [-0.10, -0.12, -0.09, -0.11, -0.10], [-0.01, 0.0, -0.02, -0.01, 0.01]
+        self.assertTrue(p.move(e(gain, little))["moved"])
+        self.assertFalse(p.move(e(gain, gain))["moved"])
+        self.assertFalse(p.move(e(little, [0.1] * 5))["moved"])
+        self.assertIsNone(p.move(e(gain[:2], little))["moved"])
+
+    def test_sessions_from_windows_keep_both_hands_together(self):
+        rows = [{"t0": 50000, "left": [[58000 + t, 58300 + t, 45, 60, 0] for t in range(0, 17000, 500)],
+                 "gen": [[58000 + t, 58090 + t, 60 + (t // 100) % 12, 70, 1] for t in range(0, 17000, 100)]} for _ in range(3)]
+        p.sessions_from(rows, self.c.sessions, 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = p.stretches(self.c.sessions)
+        self.assertEqual(len(got), 3)
+        for x in got:
+            on = {n[0] for n in x["notes"] if not n[4]}
+            self.assertTrue(on <= {n[0] for n in x["notes"] if n[4]})
+
+
+if __name__ == "__main__":
+    unittest.main()

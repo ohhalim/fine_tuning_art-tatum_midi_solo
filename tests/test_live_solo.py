@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -261,6 +262,55 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(sum(not n[4] for n in a), 21)
         self.assertEqual({n[1] - n[0] for n in a if not n[4]}, {400})
         self.assertEqual(a, h.order(a))
+
+    def test_liked_uses_the_place_in_the_music_and_no_music_twice(self):
+        left = [a for t in range(0, 60000, 500) for a in (("on", t, 48, 60), ("off", t + 300, 48, 0))]
+        right = [[t + 90, t, t + 100, 72 + t // 250 % 5, 70, 1] for t in range(0, 60000, 250)]                  # sounds 90 ms late
+        with tempfile.TemporaryDirectory() as d:
+            s.write_session(d + "/a.json", left=left, right=right, marks=[20000, 20100, 33000, 46000])         # leads of 4 s would overlap
+            open(d + "/b.json", "w").write('{"left": [[')                                                       # cut off while writing
+            s.liked(d, d + "/out.txt")
+            songs = json.load(open(d + "/out.txt"))
+            self.assertEqual(sorted(os.listdir(d)), ["a.json", "b.json", "out.txt"])
+        self.assertEqual([(x["notes"][0][0], x["notes"][-1][0]) for x in songs], [(4000, 20000), (20250, 32750), (33000, 45750)])
+        for x in songs:
+            on = [{n[0] for n in x["notes"] if n[4] == hand} for hand in (0, 1)]
+            self.assertTrue(on[0] <= on[1])                                                                     # both hands on one clock
+
+    def test_marks_survive_a_crash_of_the_player(self):
+        """`play` with stand-ins for the ports and the model, which breaks down after the first Enter."""
+        m, port, sent = Fake(), {}, []
+
+        class Out:
+            closed, send, close = False, lambda _, msg: sent.append(msg), lambda *_: None
+
+        class Mido:
+            get_input_names = get_output_names = staticmethod(lambda: [])
+            open_output = staticmethod(lambda *_, **__: Out())
+            Message = staticmethod(lambda kind, channel=0, **k: types.SimpleNamespace(type=kind, channel=channel, **k))
+
+            @staticmethod
+            def open_input(*_, callback, **__):
+                port["in"] = callback
+                return Out()
+
+        def keys():
+            port["in"](Mido.Message("note_on", note=48, velocity=60))
+            while sum(x.type == "note_on" for x in sent) < 6 and time.time() < end:
+                time.sleep(0.02)
+            yield "\n"
+            m.feed = None                                      # the next call of the model raises
+            time.sleep(5)
+        end = time.time() + 40
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, MlxModel=lambda *_: m, SESSIONS=d), \
+                mock.patch.dict(sys.modules, {"mido": Mido}), mock.patch.object(sys, "stdin", keys()):
+            with self.assertRaises(TypeError):
+                s.play("", "w", "virtual", "virtual", 8, 1, "1.0")
+            files = os.listdir(d)
+            got = json.load(open(os.path.join(d, files[0])))
+        self.assertEqual((len(files), len(got["marks"]), got["left"][0][0]), (1, 1, "on"))
+        self.assertGreater(len(got["right"]), 3)
+        self.assertTrue(all(len(x) == 6 and x[1] <= x[0] <= got["marks"][0] + 50 for x in got["right"]))
 
     def test_heard_lengths_use_only_released_notes(self):
         left = [[0, 100, 40, 60, 0], [500, 900, 41, 60, 0], [1000, 4000, 42, 60, 0], [1500, 1600, 43, 60, 0]]
