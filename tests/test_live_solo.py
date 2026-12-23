@@ -302,7 +302,7 @@ class LiveSoloTest(unittest.TestCase):
             m.feed = None                                      # the next call of the model raises
             time.sleep(5)
         end = time.time() + 40
-        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, MlxModel=lambda *_: m, SESSIONS=d), \
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, MlxModel=lambda *_, **__: m, SESSIONS=d), \
                 mock.patch.dict(sys.modules, {"mido": Mido}), mock.patch.object(sys, "stdin", keys()):
             with self.assertRaises(TypeError):
                 s.play("", "w", "virtual", "virtual", 8, 1, "1.0")
@@ -321,6 +321,24 @@ class LiveSoloTest(unittest.TestCase):
         longer[2][1] = 9000                                                     # a length still in the future changes nothing
         self.assertEqual(s.heard_lengths(longer), got)
         self.assertEqual([n[1] - n[0] for n in s.heard_lengths(left[2:], left[:2])], [400, 400])
+
+    def test_guidance_changes_which_note_not_whether(self):
+        import torch
+        own = torch.log_softmax(torch.tensor([1.0, 0.5, 0.0, -0.5, 2.0]), 0)
+        other = torch.log_softmax(torch.tensor([1.0, -1.0, 1.0, -0.5, 0.0]), 0)
+        rh = [1, 2, 3]
+        got = s.guided(torch, own, other, rh, 1.0)
+        self.assertTrue(torch.equal(got[[0, 4]], own[[0, 4]]))
+        self.assertAlmostEqual(float(got.exp().sum()), 1.0, places=5)
+        self.assertGreater(float(got[1] - got[2]), float(own[1] - own[2]))
+        self.assertTrue(torch.allclose(s.guided(torch, own, other, rh, 0.0), own))
+        self.assertTrue(torch.allclose(s.guided(torch, own, own, rh, 2.0), own))
+
+    def test_only_the_left_hand_is_moved_to_another_key(self):
+        vocab = ["<T>", ("piano", 48, 60), ("piano", 54, 60), ("guitar", 48, 60), ("onset", 0), ("piano", 57, 60), ("piano", 51, 60)]
+        got = s.moved(vocab, {t: i for i, t in enumerate(vocab)})
+        self.assertEqual(got, [0, 2, 1, 3, 4, 6, 5])
+        self.assertEqual((s.guide_of("0.9/0.6/0/70"), s.guide_of("0.9/0.6/0/70/0/0/0/60/30/1.5"), s.guide_of(1.0)), (0.0, 1.5, 0.0))
 
     def test_key_struck_again_before_its_release(self):
         box = queue.Queue()
@@ -368,7 +386,7 @@ class LiveSoloTest(unittest.TestCase):
         text = io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(mido, open_output=open_output, open_input=open_input,
                 get_input_names=lambda: ["Keys", "IAC 1"], get_output_names=lambda: ["IAC 2"]), mock.patch.multiple(
-                s, MlxModel=lambda *_: Fake(), SESSIONS=d), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
+                s, MlxModel=lambda *_, **__: Fake(), SESSIONS=d), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
                 time, "time", lambda: 2), contextlib.redirect_stdout(text):
             t = threading.Thread(target=hands)
             t.start()

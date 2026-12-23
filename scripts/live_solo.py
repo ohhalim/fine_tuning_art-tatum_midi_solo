@@ -61,10 +61,36 @@ def merge(ckpt, lora, repo, out):
     print("merged", out)
 
 
-class MlxModel:
-    """Same surface as two_hand.Model for generation: vocab, id, lh, rh, reset, feed, cut."""
+def moved(vocab, ids, semitones=6):
+    """Token id -> id of the same left-hand note in another key; every other token stays itself."""
+    out = list(range(len(vocab)))
+    for i, t in enumerate(vocab):
+        if isinstance(t, tuple) and t[0] == h.INST[0]:
+            out[i] = ids.get((t[0], t[1] + semitones, t[2]), ids.get((t[0], t[1] - semitones, t[2]), i))
+    return out
 
-    def __init__(self, repo, weights, bits=8, half=True):
+
+def guided(torch, own, other, rh, g):
+    """Right-hand notes that the left hand as played makes more likely than the same left hand six semitones away get more
+    weight. The weight of the right hand as a whole stays, so when and how much is played is not touched."""
+    a = own[rh]
+    b = a + g * (a - other[rh]).clamp(-10, 10)
+    out = own.clone()
+    out[rh] = b - torch.logsumexp(b, 0) + torch.logsumexp(a, 0)
+    return out
+
+
+def guide_of(temp):
+    """Tenth value of the temperature string: strength of `guided`, 0 when absent."""
+    t = str(temp).split("/")
+    return float(t[9]) if len(t) > 9 else 0.0
+
+
+class MlxModel:
+    """Same surface as two_hand.Model for generation: vocab, id, lh, rh, reset, feed, cut. With `guide`, a second row of
+    the batch reads the same tokens with the left hand in another key, see `guided`."""
+
+    def __init__(self, repo, weights, bits=8, half=True, guide=0.0):
         sys.path.insert(0, repo)
         import mlx.core as mx
         import mlx.nn as nn
@@ -92,7 +118,8 @@ class MlxModel:
             self.net.set_dtype(mx.float16)
         mx.eval(self.net.parameters())
         self.net.eval()
-        self.net.setup_cache(batch_size=1, max_seq_len=2048, dtype=mx.float16 if half else mx.float32)
+        self.guide, self.other = guide, moved(self.vocab, self.id) if guide else None
+        self.net.setup_cache(batch_size=2 if guide else 1, max_seq_len=2048, dtype=mx.float16 if half else mx.float32)
         self.n = 0
 
     def reset(self):
@@ -105,12 +132,14 @@ class MlxModel:
         mx, a = self.mx, self.n
         ids = [self.id[t] for t in tokens]
         pos = mx.arange(a, a + len(ids), dtype=mx.int32)
-        x = self.net.model(idxs=mx.array([ids], dtype=mx.int32), input_pos=pos, offset=pos[0], max_kv_pos=a + len(ids) - 1)
-        o = self.net.lm_head(x[:, -1:])[0, 0].astype(mx.float32)
-        o = o - mx.logsumexp(o)
+        rows = [ids, [self.other[i] for i in ids]] if self.guide else [ids]
+        x = self.net.model(idxs=mx.array(rows, dtype=mx.int32), input_pos=pos, offset=pos[0], max_kv_pos=a + len(ids) - 1)
+        o = self.net.lm_head(x[:, -1:])[:, 0].astype(mx.float32)
+        o = o - mx.logsumexp(o, axis=-1, keepdims=True)
         mx.eval(o)
         self.n = a + len(ids)
-        return self.torch.from_numpy(self.np.array(o))
+        o = self.torch.from_numpy(self.np.array(o))
+        return guided(self.torch, o[0], o[1], self.rh, self.guide) if self.guide else o[0]
 
 
 # ---------- the plan
@@ -120,7 +149,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due."""
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`."""
     t = [float(v) for v in str(x).split("/")]
     return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
 
@@ -534,7 +563,7 @@ def heard_lengths(left, before=()):
 
 
 def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, seed=0):
-    songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits), [], time.time()
+    songs, m, rows, t_all = json.load(open(data_json)), MlxModel(repo, weights, bits, guide=guide_of(temp)), [], time.time()
     T = temps(temp)
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
         end, t0 = mid + h.GEN_MS, mid - h.PROMPT_MS
@@ -562,7 +591,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
     With ms = "a/b" time is virtual and a call of the model with n tokens takes a + b * n ms; with "a,b,c" a call with one
     token takes a ms, with two b ms, with three or more c ms. A note counts from the moment it sounds, measured against the left
     hand as it sounds (HOLD ms after its keys)."""
-    songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits), []
+    songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits, guide=guide_of(temp)), []
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
         t0 = mid - h.PROMPT_MS
         left = [[n[0] - t0, n[1] - t0, *n[2:]] for n in h.order(s["notes"]) if t0 <= n[0] < mid + h.GEN_MS and not n[4]]
@@ -753,7 +782,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
     from rt_play import display_name
     in_port, out_port = choose_ports(mido.get_input_names(), mido.get_output_names(), in_port, out_port)
     print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
-    m = MlxModel(repo, weights, bits)
+    m = MlxModel(repo, weights, bits, guide=guide_of(temp))
     heard, marks, echo, hold = [], [], Echo(), temps(temp)[8]
     out = Sounding(mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port), echo)
     # through the IAC bus the left hand already sounds inside FL Studio, which would send a second copy back here without end
