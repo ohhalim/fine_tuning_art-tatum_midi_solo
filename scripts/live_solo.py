@@ -120,6 +120,25 @@ def temps(x):
     return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0)))
 
 
+class Hurry(Exception):
+    """A left-hand key went down while the plan was being extended; what was being computed is of no use any more."""
+
+
+class Gate:
+    """The model as `next_event` uses it, but no call is started once `stop()` is true."""
+
+    def __init__(self, m, stop):
+        self.m, self.stop = m, stop
+
+    def __getattr__(self, name):
+        return getattr(self.m, name)
+
+    def feed(self, tokens):
+        if self.stop():
+            raise Hurry
+        return self.m.feed(tokens)
+
+
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
@@ -129,6 +148,7 @@ class Plan:
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
+        self.stop = lambda: False                      # true while a left-hand note waits to be written
         self.ev = []                                   # [note, tokens fed before it, segment before it]
         self.next = None                               # (time, token) already drawn but beyond the horizon; token None: silence until then
         self.rebuild([], 0)
@@ -172,52 +192,64 @@ class Plan:
     def step(self, until, floor=0, emit=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
         `emit` gets the note as soon as it is known, before the model has read its length."""
-        m, S = self.m, h.SEG
+        m, S = Gate(self.m, self.stop), h.SEG
         self.low = max(self.low, floor)
         for _ in range(60):
-            if self.low >= until or (self.next and self.next[0] > until):
-                return None                             # what comes next is known and lies beyond the horizon
-            mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
-            (s, tok), self.next = self.next or (None, "<T>"), None
-            if s is not None and s < self.low:          # drawn for a time that has become too close
-                s, tok = None, "<T>"
-            if s is not None and tok:
-                m.feed([tok])
-            elif s is None:
-                lo = max(0, -(-(self.low - seg0) // 10) * 10)
-                if lo < S:
-                    prev = self.ev[-1][0][0] if self.ev else seg0
-                    tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
-                                             self.gen, self.temp, 4, self.otemp)
-                    s = None if s is None else s + seg0
-            if s is None or tok is None:                # nothing in the rest of this segment
-                if seg0 + S > until:
-                    self.next = (seg0 + S, None)
-                    return None
-                self.logp = m.feed(["<T>"])
-                self.seg += 1
-                self.low = max(self.low, seg0 + S)
-                continue
-            again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
-            if tok[0] == h.INST[0] or again or s > until:
-                m.cut(mark)
-                self.logp = keep
-                if s > until and not again:
-                    self.next = (s, tok)                # kept until its time comes or the left hand plays
-                    return None
-                if tok[0] == h.INST[0]:
-                    self.low = s + 10
-                continue
-            lp = m.feed([("onset", (s - self.t0) % S)])
-            d = m.vocab[self.draw(lp, self.durs)][1]
-            n = [s, s + d, tok[1], tok[2], 1]
-            self.ev.append([n, mark, self.seg])
-            self.low = s
-            if emit:
-                emit(n)
-            self.logp = m.feed([("dur", d)])
-            return n
+            here = m.n, self.logp
+            try:
+                n = self.event(m, S, until, emit)
+            except Hurry:
+                self.m.cut(here[0])
+                self.logp, self.next = here[1], None
+                return None
+            if n is not True:
+                return n
         return None
+
+    def event(self, m, S, until, emit):
+        """One draw of `step`: a note, None at the horizon, True when another draw is needed."""
+        if self.low >= until or (self.next and self.next[0] > until):
+            return None                             # what comes next is known and lies beyond the horizon
+        mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
+        (s, tok), self.next = self.next or (None, "<T>"), None
+        if s is not None and s < self.low:          # drawn for a time that has become too close
+            s, tok = None, "<T>"
+        if s is not None and tok:
+            m.feed([tok])
+        elif s is None:
+            lo = max(0, -(-(self.low - seg0) // 10) * 10)
+            if lo < S:
+                prev = self.ev[-1][0][0] if self.ev else seg0
+                tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
+                                         self.gen, self.temp, 4, self.otemp)
+                s = None if s is None else s + seg0
+        if s is None or tok is None:                # nothing in the rest of this segment
+            if seg0 + S > until:
+                self.next = (seg0 + S, None)
+                return None
+            self.logp = m.feed(["<T>"])
+            self.seg += 1
+            self.low = max(self.low, seg0 + S)
+            return True
+        again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
+        if tok[0] == h.INST[0] or again or s > until:
+            m.cut(mark)
+            self.logp = keep
+            if s > until and not again:
+                self.next = (s, tok)                # kept until its time comes or the left hand plays
+                return None
+            if tok[0] == h.INST[0]:
+                self.low = s + 10
+            return True
+        lp = m.feed([("onset", (s - self.t0) % S)])
+        d = m.vocab[self.draw(lp, self.durs)][1]
+        n = [s, s + d, tok[1], tok[2], 1]
+        self.ev.append([n, mark, self.seg])
+        self.low = s
+        if emit:
+            emit(n)
+        self.logp = self.m.feed([("dur", d)])
+        return n
 
     def trim(self, now):
         """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did."""
@@ -239,6 +271,8 @@ class Live:
         self.plan, self.clock, self.inbox, self.look = plan, clock, inbox, look
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens = {}, []
+        self.waiting = False                               # a left-hand note is in the inbox
+        plan.stop = lambda: self.waiting
         self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
         self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
         self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0}
@@ -253,6 +287,7 @@ class Live:
         """Called the moment a left-hand key goes down: a right-hand note about to sound sounds now. The model, which may be
         busy for another 100 ms, learns of it at its next turn."""
         t = t // 10 * 10
+        self.waiting = bool(self.plan.snap)
         with self.lock:
             first = min((n[0] for n in self.future), default=None)
             if first is None or not h.joins(True, first, t, self.last, self.plan.join):
@@ -264,7 +299,7 @@ class Live:
 
     def take(self):
         """Everything the player did since the last look, as left-hand notes; lengths of finished notes are learned."""
-        got = []
+        got, self.waiting = [], False
         while True:
             try:
                 kind, t, p, v = self.inbox.get_nowait()
@@ -472,6 +507,14 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, se
     print(len(rows), "windows", round(time.time() - t_all), "s", out)
 
 
+def call_cost(ms):
+    """ms of a call with n tokens; see sim. Beyond 24 tokens (only when the context is rebuilt) 0.3 ms per token more."""
+    v = [float(x) for x in ms.replace(",", "/").split("/")]
+    if "," in ms:
+        return lambda n: v[min(n, len(v)) - 1] + 0.3 * max(0, n - 24) * (max(v) > 0)
+    return lambda n: v[0] + v[1] * n
+
+
 def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=0):
     """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given.
     With ms = "a/b" time is virtual and a call of the model with n tokens takes a + b * n ms; with "a,b,c" a call with one
@@ -493,8 +536,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
         if ms == "-":
             played, log = run(plan, feed, seconds, lambda *_: None)
         else:
-            v = [float(x) for x in ms.replace(",", "/").split("/")]
-            played, log = run_virtual(plan, acts, seconds, (lambda n: v[min(n, len(v)) - 1]) if "," in ms else (lambda n: v[0] + v[1] * n))
+            played, log = run_virtual(plan, acts, seconds, call_cost(ms))
         new = [[p[0] + t0, max(p[2], p[0] + 20) + t0, *p[3:]] for p in played if p[0] >= h.PROMPT_MS]
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],

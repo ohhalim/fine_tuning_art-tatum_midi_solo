@@ -119,6 +119,9 @@ class LiveSoloTest(unittest.TestCase):
             for e in p.ev:                                                        # what the model believes was played was played
                 if e[0][4] and e[0][0] < now - 700:
                     self.assertIn((e[0][0], e[0][2]), heard)
+            seq = [x for x in self.tokens(p) if x[0] != "dur"]                    # interrupted draws leave no tokens behind
+            want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
+            self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
 
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)
