@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import collections
 import glob
+import hashlib
+import inspect
 import json
 import math
 import os
@@ -347,6 +349,44 @@ def separable(a, b, names, folds=5):
     return auc(list(score[y == 1]), list(score[y == 0]))
 
 
+def fingerprint(files):
+    """SHA-256 of everything a verdict depends on: the code and limits of the measures, and the judge and test files."""
+    parts = (top_line, chroma_at, harmony_rows, rolled, harmony, phrases, symbols, melody, direction, shared_beat, loop, measure,
+             held, hands, clusters, order)
+    out = {"measures": hashlib.sha256("".join(map(inspect.getsource, parts)).encode() +
+                                      repr((GATES, NEED, WIN, GAP, LH_MEMORY, ORDER)).encode()).hexdigest()}
+    for f in files:
+        with open(f, "rb") as x:
+            out[os.path.basename(f)] = hashlib.sha256(x.read()).hexdigest()
+    return out
+
+
+def freeze(out, *files):
+    """Records the fingerprint when criteria are registered."""
+    with open(out, "w") as f:
+        json.dump(fingerprint(files), f, indent=1)
+        f.write("\n")
+
+
+def frozen(record, *files):
+    """Refuses to go on when the measures or a test file are not the registered ones."""
+    old, new = json.load(open(record)), fingerprint(files)
+    bad = [k for k in new if old.get(k) != new[k]]
+    if bad:
+        raise SystemExit(f"채점 거부: 등록한 뒤 바뀜({', '.join(bad)}). 의도한 변경이면 이유를 실험 문서에 적고 freeze로 다시 등록한 뒤 "
+                         "비교할 이전 결과도 다시 채점")
+
+
+def interval(inside, places, reps=2000):
+    """95% range of a pass rate. The same place played with several seeds is one draw, not several."""
+    by = collections.defaultdict(list)
+    for x, p in zip(inside, places):
+        by[p].append(x)
+    v, rng = np.array([(sum(x), len(x)) for x in by.values()], float), np.random.default_rng(0)
+    t = v[rng.integers(0, len(v), (reps, len(v)))].sum(1)
+    return [round(float(x), 2) for x in np.percentile(t[:, 0] / t[:, 1], (2.5, 97.5))]
+
+
 def score(gen_json, model_json, data_json, out):
     """Registered comparison of generated windows with the real right hand of the same windows."""
     model, rows = json.load(open(model_json)), json.load(open(gen_json))
@@ -359,9 +399,13 @@ def score(gen_json, model_json, data_json, out):
     empty = sum(x is None for x in m["gen"])
     lim = {f: float(np.percentile([x[f] for x in m["real"] if x[f] is not None], q)) for f, (_, q) in GATES.items()}
     rep = {"windows": len(rows), "empty": empty, "limits": lim, "sets": {}}
+    places = [(r["title"], r["t0"]) for r in rows]
     for k, v in m.items():
-        ok = {f: float(np.mean([x is not None and x[f] is not None and (x[f] >= lim[f] if side == "min" else x[f] <= lim[f]) for x in v]))
-              for f, (side, _) in GATES.items()}
+        ins = {f: [x is not None and x[f] is not None and (x[f] >= lim[f] if side == "min" else x[f] <= lim[f]) for x in v]
+               for f, (side, _) in GATES.items()}
+        ok = {f: float(np.mean(x)) for f, x in ins.items()}
+        if k == "gen":
+            rep["interval"] = {f: interval(x, places) for f, x in ins.items()}
         taste = float(np.mean([x is not None and all((x[f] or 0) >= t for f, t in TASTE.items()) for x in v]))
         good = [x for x in v if x is not None]
         rep["sets"][k] = {"share_inside": {f: round(x, 2) for f, x in ok.items()}, "taste_share": round(taste, 2),
@@ -369,12 +413,14 @@ def score(gen_json, model_json, data_json, out):
     names = [f for f in m["real"][0] if f not in ("harmony_rank", "copied")]
     rep["auc_real_from_gen"] = round(separable(m["real"], [x for x in m["gen"] if x], names), 2)
     rep["pass"] = all(x >= NEED for x in rep["sets"]["gen"]["share_inside"].values()) and empty == 0
+    rep["edge"] = [f for f, (a, b) in rep["interval"].items() if a < NEED <= b]
     json.dump(rep, open(out, "w"), indent=1)
     print("windows", len(rows), "empty", empty, "PASS" if rep["pass"] else "FAIL", "| real-from-gen AUC", rep["auc_real_from_gen"])
     for k, v in rep["sets"].items():
         print(f"{k:9s} inside {v['share_inside']} taste {v['taste_share']}")
         if k in ("real", "gen"):
             print("          median", v["median"])
+    print("gen 95% ", rep["interval"], "| 경계(합격선이 범위 안):", ", ".join(rep["edge"]) or "없음")
 
 
 def liked(rh):
@@ -598,4 +644,4 @@ def labels(model_json, out):
 
 
 if __name__ == "__main__":
-    {"labels": labels, "mix": mix, "plain": plain, "blocks": blocks, "taste": taste, "score": score, "split": split, "fit": fit, "check": check}[sys.argv[1]](*sys.argv[2:])
+    {"labels": labels, "mix": mix, "plain": plain, "blocks": blocks, "taste": taste, "score": score, "split": split, "fit": fit, "check": check, "freeze": freeze, "frozen": frozen}[sys.argv[1]](*sys.argv[2:])

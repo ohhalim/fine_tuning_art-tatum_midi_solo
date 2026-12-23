@@ -4,6 +4,7 @@ import random
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -84,6 +85,26 @@ class SoloJudgeTest(unittest.TestCase):
         rh = line([72 + rng.choice((0, 4, 7, 10)) for _ in range(150)], 130)
         self.assertTrue(j.fits(j.order(lh + rh), w))
         self.assertFalse(j.fits(j.order(lh + [[*n[:2], n[2] + 1, *n[3:]] for n in rh]), w))
+
+    def test_interval_counts_places_not_seeds(self):
+        one = [i % 10 < 7 for i in range(30)]
+        a, b = j.interval(one, range(30))
+        self.assertTrue(a < 0.7 < b)
+        self.assertEqual(j.interval(one * 3, list(range(30)) * 3), [a, b])       # the same outcome three times adds nothing
+        c, d = j.interval([i % 10 < 7 for i in range(90)], range(90))
+        self.assertLess(d - c, b - a)
+
+    def test_frozen_notices_a_changed_file_or_measure(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, rec = d + "/judge.json", d + "/frozen.json"
+            open(f, "w").write("{}")
+            j.freeze(rec, f)
+            j.frozen(rec, f)
+            with mock.patch.object(j, "NEED", 0.6), self.assertRaisesRegex(SystemExit, "measures"):
+                j.frozen(rec, f)
+            open(f, "w").write("{ }")
+            with self.assertRaisesRegex(SystemExit, "judge.json"):
+                j.frozen(rec, f)
 
     def test_loop(self):
         self.assertGreater(j.loop(line([60, 62, 64] * 6)), 0.7)
