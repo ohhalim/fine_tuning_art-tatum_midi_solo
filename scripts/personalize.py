@@ -195,22 +195,50 @@ def collect(c, trial=False):
 
 # ---------- the steps that need the model
 
+def read_owner(lock):
+    try:
+        with open(os.path.join(lock, "owner")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def dead(who):
+    """True when the owner line starts with "pid N" and that process is gone. A paused process still counts as alive."""
+    t = who.split()
+    return len(t) > 1 and t[0] == "pid" and t[1].isdigit() and subprocess.run(["ps", "-p", t[1]], capture_output=True).returncode != 0
+
+
+def drop_dead(lock, who):
+    """Removes a lock whose owner was killed. It is moved aside first and looked at again, so that of two waiting programs
+    only one clears it and a lock taken anew in between is put back."""
+    aside = f"{lock}.stale.{os.getpid()}"
+    try:
+        os.rename(lock, aside)
+    except OSError:
+        return
+    if read_owner(aside) == who:
+        print(f"주인 없는 잠금 정리: {who}", flush=True)
+        os.remove(os.path.join(aside, "owner"))
+        os.rmdir(aside)
+    else:
+        os.rename(aside, lock)
+
+
 @contextlib.contextmanager
 def gpu(lock):
-    """The lock of the other scripts: a folder with an owner file, removed on the way out by the one who made it."""
-    owner, told, mine = os.path.join(lock, "owner"), None, f"personalize {os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+    """The lock of the other scripts (two_hand/gpu.sh): a folder with an owner file, removed on the way out by the one who
+    made it."""
+    owner, told, mine = os.path.join(lock, "owner"), None, f"pid {os.getpid()} personalize {time.strftime('%m-%d %H:%M:%S')}\n"
     while True:
         try:
             os.mkdir(lock)
             break
         except FileExistsError:
-            try:
-                with open(owner) as f:
-                    who = f.read().strip()
-            except OSError:
-                who = ""
-            if who.startswith("personalize ") and subprocess.run(["ps", "-p", who.split()[1]], capture_output=True).returncode:
-                raise SystemExit(f"강제 종료된 지난 실행의 잠금이 남음. 지운 뒤 다시 실행: rm {owner}; rmdir {lock}")
+            who = read_owner(lock)
+            if dead(who):
+                drop_dead(lock, who)
+                continue
             if who != told:
                 print(f"GPU 사용 중({who or '주인 표시 없음'}). 끝날 때까지 대기", flush=True)
                 told = who
