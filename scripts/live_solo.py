@@ -109,17 +109,18 @@ class MlxModel:
 # ---------- the plan
 
 def temps(x):
-    """"0.9", "0.9/0.6" or "0.9/0.6/0/70": randomness of the notes, of their onsets, gain of the beat lock (offline only)
-    and the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins)."""
+    """"0.9", "0.9/0.6" or "0.9/0.6/0/70/20": randomness of the notes, of their onsets, gain of the beat lock (offline
+    only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and how long after the
+    attack it sounds when its pitch is chosen again (0: the planned pitch, at once)."""
     t = [float(v) for v in str(x).split("/")]
-    return t[0], t[min(1, len(t) - 1)], (t + [0, 0])[2] if len(t) > 2 else 0.0, int(t[3]) if len(t) > 3 else 0
+    return t[0], t[min(1, len(t) - 1)], t[2] if len(t) > 2 else 0.0, int(t[3]) if len(t) > 3 else 0, int(t[4]) if len(t) > 4 else 0
 
 
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
     def __init__(self, model, seed=0, temp="1.0"):
-        self.m, (self.temp, self.otemp, _, self.join) = model, temps(temp)
+        self.m, (self.temp, self.otemp, _, self.join, self.rehear) = model, temps(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -156,26 +157,46 @@ class Plan:
             return []
         first = ahead[0][0]
         moved = [n for n in ahead if n[0] - first <= 10 and any(n is w for w in waiting)]
+        if self.rehear and moved:
+            return [n for n in ahead if any(n is w for w in waiting)]          # all of these are planned again
         for n in moved:
             n[0], n[1] = t, n[1] - (n[0] - t)
         return moved
 
+    def hit(self, at):
+        """One right-hand note at a fixed time, its pitch and length chosen from what has been heard so far."""
+        at = max(at // 10 * 10, self.low)
+        mark, seg0 = self.m.n, self.seg
+        s = (at - self.t0) // h.SEG
+        if s > self.seg:
+            self.logp, self.seg = self.m.feed(["<T>"] * (s - self.seg)), s
+        tok = self.m.vocab[self.draw(self.logp, sorted(self.m.rh))]
+        self.m.feed([tok])
+        d = self.m.vocab[self.draw(self.m.feed([("onset", (at - self.t0) % h.SEG)]), self.durs)][1]
+        self.logp = self.m.feed([("dur", d)])
+        n = [at, at + d, tok[1], tok[2], 1]
+        self.ev.append([n, mark, seg0])
+        self.low = at
+        return n
+
     def left(self, notes, sure=0, moved=()):
         """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
-        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or just `moved` onto them)."""
+        (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or just `moved` onto them;
+        with `rehear` the moved ones are dropped instead)."""
         t = min(n[0] for n in notes)
         back = [e for e in self.ev if e[0][0] > t or any(e[0] is n for n in moved)]
         if back:
             _, self.m.n, self.seg = back[0]
             self.ev = self.ev[:len(self.ev) - len(back)]
         stay = max(t + KEEP, sure)
-        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
+        drop = moved if self.rehear else ()
+        keep = [e[0] for e in back if not e[0][4] or (e[0][0] <= stay and not any(e[0] is n for n in drop))]
         self.low = self.ev[-1][0][0] if self.ev else self.t0
         for n in h.order(keep + list(notes)):
             if n[0] >= self.t0:
                 self.put(n)
         self.low = max(self.low, t)
-        return [e[0] for e in back if e[0][4] and e[0][0] > stay]
+        return [e[0] for e in back if e[0][4] and not any(e[0] is k for k in keep)]
 
     def draw(self, logp, allowed):
         return h.draw(self.m.torch, logp / self.temp, allowed, self.gen)
@@ -279,7 +300,10 @@ class Live:
             gone = self.plan.left(got, now + self.lead(), moved)
             with self.lock:
                 self.future = [n for n in self.future if n not in gone]
-            first = self.plan.step(now + self.look, now + self.lead())
+            if moved and self.plan.rehear:
+                first = self.plan.hit(max(min(n[0] for n in got) + self.plan.rehear, now + self.lead()))
+            else:
+                first = self.plan.step(now + self.look, now + self.lead())
             self.cost.append(self.clock() - now)
             self.add(first)
             self.log["react_ms"].append(self.clock() - max(n[0] for n in got))
@@ -363,7 +387,7 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0):
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
-        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[1], gain=T[2], join=T[3])
+        new = h.generate(m, prompt, left, t0, end, seed=k, temp=T[0], otemp=T[1], gain=T[2], join=T[3], rehear=T[4])
         rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))

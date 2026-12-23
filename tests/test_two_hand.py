@@ -176,18 +176,19 @@ class TwoHandTest(unittest.TestCase):
         left = [[t, t + 200, 48, 60, 0] for t in range(3000, 20000, 370)]
         prompt = [[0, 200, 48, 60, 0]]
         together = {}
-        for join in (0, 200):
+        for join, rehear in ((0, 0), (200, 0), (200, 20)):
             hits = 0
             for seed in range(6):
                 m = Fake()
-                out = h.generate(m, prompt, left, 0, 20000, seed=seed, join=join)
+                out = h.generate(m, prompt, left, 0, 20000, seed=seed, join=join, rehear=rehear)
                 self.assertEqual([n[0] for n in out], sorted(n[0] for n in out))
                 self.assertEqual(len({(n[0], n[2]) for n in out}), len(out))
                 want = h.to_tokens(prompt + [n for n in left if n[0] <= out[-1][0]] + out, 0)
                 self.assertEqual(sorted(map(str, m.seq[:len(want)])), sorted(map(str, want)))     # chords in any order
-                hits += sum(n[0] in {k[0] for k in left} for n in out)
-            together[join] = hits
-        self.assertGreater(together[200], together[0])
+                hits += sum(n[0] - rehear in {k[0] for k in left} for n in out)
+            together[join, rehear] = hits
+        self.assertGreater(together[200, 0], together[0, 0])
+        self.assertGreater(together[200, 20], together[0, 0])
 
     def test_copy_grams_ignore_transposition(self):
         a = [[i * 100, i * 100 + 50, p, 60, 1] for i, p in enumerate((60, 62, 64, 65, 67, 69, 71, 72))]

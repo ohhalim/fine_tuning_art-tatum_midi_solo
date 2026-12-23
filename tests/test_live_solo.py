@@ -78,6 +78,31 @@ class LiveSoloTest(unittest.TestCase):
             self.assertEqual(p.together(t + 1000, []), [])          # nothing left to move once the sender has it
         self.assertGreater(joined, 2)
 
+    def test_joined_note_is_chosen_again_after_the_left_hand(self):
+        done = 0
+        for seed in range(12):
+            p = s.Plan(Fake(), seed=seed, temp="1.0/1.0/0/70/20")
+            waiting = []
+            while (n := p.step(3000)) is not None:
+                waiting.append(n)
+            b = next((b for a, b in zip(waiting, waiting[1:]) if b[0] - a[0] >= 140), None)
+            if b is None:
+                continue
+            t, was = b[0] - 60, [list(n) for n in waiting]
+            moved = p.together(t, waiting)
+            self.assertEqual(moved, [n for n in waiting if n[0] > t])
+            self.assertEqual(waiting, was)                          # nothing is moved, only planned again
+            gone = p.left([[t, t + 500, 40, 60, 0]], t + 300, moved)
+            self.assertEqual(gone, moved)
+            n = p.hit(t + 25)
+            self.assertEqual((n[0], n[4], p.low), ((t + 25) // 10 * 10, 1, (t + 25) // 10 * 10))
+            self.expect(p)
+            later = p.step(t + 6000)
+            self.assertTrue(later is None or later[0] >= n[0])
+            self.expect(p)
+            done += 1
+        self.assertGreater(done, 2)
+
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)
         n = p.step(23500, 23000)

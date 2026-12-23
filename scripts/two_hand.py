@@ -478,11 +478,12 @@ def joins(right, s, attack, last, join):
     return bool(join) and right and 0 <= s - attack <= join and (last is None or attack - last >= join)
 
 
-def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0, join=0):
+def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0, join=0, rehear=0):
     """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
     a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
     left-hand event that did not happen only moves the lower time bound. With `join`, a right-hand note already chosen for
-    up to that many ms after a left-hand attack sounds together with it, as a player's two hands do."""
+    up to that many ms after a left-hand attack sounds together with it, as a player's two hands do. With `rehear`, its
+    pitch is chosen again once the attack has been heard, and it sounds that many ms after it."""
     torch = m.torch
     gen = torch.Generator().manual_seed(seed)
     start = sorted(m.rh + m.lh + [m.id["<T>"]])
@@ -533,10 +534,18 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
             if i >= len(left):
                 return out
             put_left()
-            if not joins(tok[0] == INST[1], s, nxt, out[-1][0] - t0 if out else None, join) or repeated(nxt):
+            if not joins(tok[0] == INST[1], s, nxt, out[-1][0] - t0 if out else None, join) or (repeated(nxt) and not rehear):
                 continue
-            m.feed([tok])
             s = nxt
+            if rehear:
+                while i < len(left) and (left[i][0] - t0) // 10 * 10 <= nxt + 10:     # the rest of the chord
+                    put_left()
+                more = (left[i][0] - t0) // 10 * 10 if i < len(left) else t_end - t0
+                s = max(low, min(nxt + rehear, more - 10))
+                logp = m.feed(["<T>"] * (s // SEG - seg)) if s // SEG > seg else logp
+                seg = s // SEG
+                tok = m.vocab[draw(torch, logp / temp, sorted(m.rh), gen)]
+            m.feed([tok])
         elif tok[0] == INST[0] or repeated(s):
             m.cut(mark)
             logp = keep
