@@ -92,26 +92,6 @@ class MlxModel:
         self.net.setup_cache(batch_size=1, max_seq_len=2048, dtype=mx.float16 if half else mx.float32)
         self.n = 0
 
-    def peek(self, tokens):
-        """Log-probabilities after each of these tokens, each taken alone as the next one. One call: the tokens share the
-        context and the position and do not see each other. The context stays as it is."""
-        mx, a, k = self.mx, self.n, len(tokens)
-        ok = mx.concatenate([mx.ones((k, a), dtype=mx.bool_), mx.eye(k, dtype=mx.bool_)], axis=1)[None, None]
-        pos = mx.arange(a, a + k, dtype=mx.int32)
-        x = self.net.model.tok_embeddings(mx.array([[self.id[t] for t in tokens]], dtype=mx.int32))
-        for b in self.net.model.encode_layers:
-            parts = [y.reshape(k, b.n_heads, 1, b.d_head) for y in b.mixed_qkv(b.norm1(x)).split(3, axis=2)]
-            q, key = (mx.fast.rope(y, dims=b.d_head, traditional=False, base=500000, scale=1.0, offset=a) for y in parts[:2])
-            q, key, v = (y.transpose(2, 1, 0, 3) for y in (q, key, parts[2]))
-            ks, vs = b.get_kv(key, v, input_pos=pos, max_kv_pos=a + k - 1)
-            y = mx.fast.scaled_dot_product_attention(q=q, k=ks, v=vs, scale=b.scale, mask=ok)
-            x = x + b.att_proj_linear(y.transpose(0, 2, 1, 3).reshape(1, k, b.d_model))
-            x = x + b._ff_block(b.norm2(x))
-        o = self.net.lm_head(self.net.model.out_layer_norm(x))[0].astype(mx.float32)
-        o = o - mx.logsumexp(o, axis=-1, keepdims=True)
-        mx.eval(o)
-        return list(self.torch.from_numpy(self.np.array(o)))
-
     def reset(self):
         self.n = 0
 
@@ -160,11 +140,6 @@ class Gate:
             raise Hurry
         return self.m.feed(tokens)
 
-    def peek(self, tokens):
-        if self.stop():
-            raise Hurry
-        return self.m.peek(tokens)
-
 
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
@@ -175,7 +150,6 @@ class Plan:
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
-        self.seen, self.seen_after = {}, None          # tokens already looked at after the log-probabilities `seen_after`
         self.stop = lambda: False                      # true while a left-hand note waits to be written
         self.ev = []                                   # [note, tokens fed before it, segment before it]
         self.next = None                               # (time, token) already drawn but beyond the horizon; token None: silence until then
@@ -243,14 +217,14 @@ class Plan:
         (s, tok), self.next = self.next or (None, "<T>"), None
         if s is not None and s < self.low:          # drawn for a time that has become too close
             s, tok = None, "<T>"
-        if s is None:
-            if self.seen_after is not self.logp:
-                self.seen, self.seen_after = {}, self.logp
+        if s is not None and tok:
+            m.feed([tok])
+        elif s is None:
             lo = max(0, -(-(self.low - seg0) // 10) * 10)
             if lo < S:
                 prev = self.ev[-1][0][0] if self.ev else seg0
                 tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
-                                         self.gen, self.temp, 4, self.otemp, self.seen)
+                                         self.gen, self.temp, 4, self.otemp)
                 s = None if s is None else s + seg0
         if s is None or tok is None:                # nothing in the rest of this segment
             if seg0 + S > until:
@@ -275,7 +249,7 @@ class Plan:
         self.low = s
         if emit:
             emit(n)
-        d = m.vocab[self.draw(self.m.feed([tok, ("onset", (s - self.t0) % S)]), self.durs)][1]   # may sound already: not to be stopped
+        d = m.vocab[self.draw(self.m.feed([("onset", (s - self.t0) % S)]), self.durs)][1]    # may sound already: not to be stopped
         n[1] = n[0] + d
         self.logp = self.m.feed([("dur", d)])
         return n
@@ -494,23 +468,21 @@ def run_virtual(plan, acts, seconds, cost, look=LOOK):
                 k[0] += 1
             for n in live.due(int(now[0])):
                 played.append((int(now[0]), n))
-    real = plan.m.feed, plan.m.peek
+    feed = plan.m.feed
 
-    def timed(call):
-        def f(tokens):
-            out = call(tokens)
-            advance(cost(len(tokens)))
-            return out
-        return f
+    def timed(tokens):
+        out = feed(tokens)
+        advance(cost(len(tokens)))
+        return out
     box = Inbox()
     live = box.live = Live(plan, lambda: int(now[0]), box, look)
-    plan.m.feed, plan.m.peek = map(timed, real)
+    plan.m.feed = timed
     try:
         while now[0] < seconds * 1000:
             if not live.turn():
                 advance(3)
     finally:
-        plan.m.feed, plan.m.peek = real
+        plan.m.feed = feed
     return [[t, *n] for t, n in played], live.log
 
 
