@@ -26,7 +26,7 @@ import two_hand as h  # noqa: E402
 
 LOOK, KEEP = 500, 80              # ms
 CAP, KEEP_MS = 950, 9000          # tokens before the context is rebuilt, and how much music stays
-TEMP = "0.9/0.6"                  # TWO_HAND_OVERFIT.md, section 16
+TEMP = "0.9/0.6/0/70"             # TWO_HAND_OVERFIT.md, sections 16 and 30
 HELD_MS = 500                     # assumed length of a left-hand note that is still down
 
 
