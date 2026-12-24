@@ -201,6 +201,14 @@ class PersonalizeTest(unittest.TestCase):
             p.undo(self.c)
         self.assertEqual(self.c.current(), new)
 
+    def test_new_model_is_played_like_the_one_it_comes_from(self):
+        with open(os.path.join(os.path.dirname(self.old), "temp.txt"), "w") as f:
+            f.write("0.7-0.9/0.6/0/70/0/0/0/60/30/0.5\n")
+        self.marks(12)
+        self.go(Tiny(self.c))
+        self.assertNotEqual(self.c.current(), self.old)
+        self.assertEqual(s.setting(self.c.current()), "0.7-0.9/0.6/0/70/0/0/0/60/30/0.5")
+
     def test_second_round_keeps_the_sides_the_songs_and_the_first_error(self):
         self.marks(12)
         self.go(Tiny(self.c))
@@ -347,14 +355,14 @@ class PersonalizeTest(unittest.TestCase):
     def test_real_steps_fit_the_scripts_they_call(self):
         calls, r = [], p.Real()
         with mock.patch.object(p, "step", lambda log, *a: calls.append(a)):
-            r.train("run", {"updates": 300, "adapter": "a.pt", "lr": 1e-4, "live": 1, "drift": 0, "lag": 0, "save": 50})
+            r.train("run", {"updates": 300, "adapter": "a.pt", "lr": 1e-4, "live": 1, "drift": 0, "lag": 0, "save": 50, "keys": 1})
             r.merge("run", "a.pt", "out")
             r.gen("run", "w", "songs", "out", 2)
             r.ce("run")
         got = [inspect.signature(f).bind(*a[2:]).arguments for f, a in zip((h.train, s.merge, s.gen, p.ce), calls)]
         self.assertEqual([a[:2] for a in calls], [("scripts/two_hand.py", "train"), ("scripts/live_solo.py", "merge"), ("scripts/live_solo.py", "gen"), ("scripts/personalize.py", "ce")])
-        self.assertEqual({k: got[0][k] for k in ("updates", "init", "lr", "artists", "live", "lag", "every")},
-                         {"updates": 300, "init": "a.pt", "lr": 1e-4, "artists": "-", "live": 1, "lag": 0, "every": 50})
+        self.assertEqual({k: got[0][k] for k in ("updates", "init", "lr", "artists", "live", "lag", "every", "keys")},
+                         {"updates": 300, "init": "a.pt", "lr": 1e-4, "artists": "-", "live": 1, "lag": 0, "every": 50, "keys": 1})
         self.assertEqual((got[1]["ckpt"], got[1]["lora"], got[2]["weights"], got[2]["temp"], got[2]["seed"]), (p.BASE, "a.pt", "w", s.TEMP, 2))
 
     def test_move_needs_more_than_a_general_gain(self):

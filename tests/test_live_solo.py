@@ -213,6 +213,23 @@ class LiveSoloTest(unittest.TestCase):
             want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
             self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
 
+    def test_live_solo_breathes_until_the_next_chord(self):
+        acts = [(k, t + d, p, 70) for t in range(0, 20000, 2500) for k, d, p in (("on", 0, 48), ("on", 7, 52), ("off", 2000, 48), ("off", 2000, 52))]
+        breathless = [0, 0]                                    # nine attacks with neither a rest nor a chord among them
+        for i, phrase in enumerate((0, 8)):
+            for seed in range(5, 9):
+                p = s.Plan(Fake(), seed=seed, temp=f"1.0/1.0/0/70/0/0/0/60/0/0/{phrase}")
+                s.run_virtual(p, acts, 20, lambda n: 5)
+                on = sorted(e[0][0] for e in p.ev if e[0][4])
+                on = [t for k, t in enumerate(on) if not k or t - on[k - 1] > 30]
+                for k in range(8, len(on)):
+                    run = on[k - 8:k + 1]
+                    breathless[i] += all(y - x <= 350 for x, y in zip(run, run[1:])) and not any(
+                        a[0] == "on" and run[0] < a[1] <= run[-1] for a in acts)
+        self.assertGreater(breathless[0], 5)
+        self.assertEqual(breathless[1], 0)
+        self.assertEqual(s.phrase_of("0.9/0.6"), 0)
+
     def test_hold_gives_time_to_answer(self):
         """With both hands sounding 40 ms later, the same slow machine plays fewer late notes, none before its place + 40."""
         acts = [(k, t + d, p, 70) for t in range(0, 12000, 500) for k, d, p in (("on", 0, 45), ("off", 300, 45))]
@@ -302,7 +319,7 @@ class LiveSoloTest(unittest.TestCase):
             m.feed = None                                      # the next call of the model raises
             time.sleep(5)
         end = time.time() + 40
-        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, MlxModel=lambda *_: m, SESSIONS=d), \
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, MlxModel=lambda *_, **__: m, SESSIONS=d), \
                 mock.patch.dict(sys.modules, {"mido": Mido}), mock.patch.object(sys, "stdin", keys()):
             with self.assertRaises(TypeError):
                 s.play("", "w", "virtual", "virtual", 8, 1, "1.0")
@@ -321,6 +338,59 @@ class LiveSoloTest(unittest.TestCase):
         longer[2][1] = 9000                                                     # a length still in the future changes nothing
         self.assertEqual(s.heard_lengths(longer), got)
         self.assertEqual([n[1] - n[0] for n in s.heard_lengths(left[2:], left[:2])], [400, 400])
+
+    def test_temperature_may_be_a_pair(self):
+        self.assertEqual(s.temps("0.7-0.9/0.6/0/70")[:4], ((0.7, 0.9), 0.6, 0.0, 70))
+        self.assertEqual(s.temps("0.9/0.6")[:2], (0.9, 0.6))
+        self.assertEqual(s.temps(0.9)[:2], (0.9, 0.9))
+        self.assertEqual(s.temps("0.7-0.9")[:2], ((0.7, 0.9), 0.9))
+        self.assertEqual(s.temps("0.7-0.9/0.6-0.8/0/70/0/0/0/60/30/0.5"), ((0.7, 0.9), (0.6, 0.8), 0.0, 70, 0, 0, 0, 60, 30))
+        plan = s.Plan(Fake(), seed=1, temp="0.7-0.9/0.6-0.8")
+        self.assertAlmostEqual(plan.warm(plan.temp), 0.9)
+        self.assertAlmostEqual(plan.warm(plan.otemp), 0.8)
+        plan.put([[t, t + 200, 48, 60, 0] for t in range(0, 6000, 400)])
+        self.assertAlmostEqual(plan.warm(plan.temp), 0.7)
+        self.assertAlmostEqual(plan.warm(plan.otemp), 0.6)
+
+    def test_offline_solo_sees_the_left_hand_as_it_is_heard(self):
+        notes = [[t, t + 900, 48, 60, 0] for t in range(0, 6000, 1000)] + [[6000, 14000, 50, 60, 0], [14000, 15000, 52, 60, 0]]
+        seen = []
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stdout(io.StringIO()), mock.patch.object(s, "MlxModel"), \
+                mock.patch.object(h, "eval_windows", lambda songs: [(songs[0], 8000)]), \
+                mock.patch.object(h, "generate", lambda m, prompt, left, *a, **k: seen.append((prompt, left)) or []):
+            with open(t + "/songs.json", "w") as f:
+                json.dump([{"title": "a", "notes": notes}], f)
+            s.gen("repo", "w", t + "/songs.json", t + "/out.json")
+            with open(t + "/out.json") as f:
+                self.assertEqual(json.load(f)[0]["left"], [[14000, 15000, 52, 60, 0]])       # the score still uses what was played
+        prompt, left = seen[0]
+        self.assertEqual([n[:2] for n in prompt[-2:]], [[5000, 5900], [6000, 6900]])         # not 14000: nobody knows that at 8000
+        self.assertEqual(left[0][:2], [14000, 14900])
+
+    def test_setting_lies_next_to_the_weights(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(s.setting(t + "/merged.safetensors"), s.TEMP)
+            with open(t + "/temp.txt", "w") as f:
+                f.write("0.7-0.9/0.6/0/70\n")
+            self.assertEqual(s.setting(t + "/merged.safetensors"), "0.7-0.9/0.6/0/70")
+
+    def test_guidance_changes_which_note_not_whether(self):
+        import torch
+        own = torch.log_softmax(torch.tensor([1.0, 0.5, 0.0, -0.5, 2.0]), 0)
+        other = torch.log_softmax(torch.tensor([1.0, -1.0, 1.0, -0.5, 0.0]), 0)
+        rh = [1, 2, 3]
+        got = s.guided(torch, own, other, rh, 1.0)
+        self.assertTrue(torch.equal(got[[0, 4]], own[[0, 4]]))
+        self.assertAlmostEqual(float(got.exp().sum()), 1.0, places=5)
+        self.assertGreater(float(got[1] - got[2]), float(own[1] - own[2]))
+        self.assertTrue(torch.allclose(s.guided(torch, own, other, rh, 0.0), own))
+        self.assertTrue(torch.allclose(s.guided(torch, own, own, rh, 2.0), own))
+
+    def test_only_the_left_hand_is_moved_to_another_key(self):
+        vocab = ["<T>", ("piano", 48, 60), ("piano", 54, 60), ("guitar", 48, 60), ("onset", 0), ("piano", 57, 60), ("piano", 51, 60)]
+        got = s.moved(vocab, {t: i for i, t in enumerate(vocab)})
+        self.assertEqual(got, [0, 2, 1, 3, 4, 6, 5])
+        self.assertEqual((s.guide_of("0.9/0.6/0/70"), s.guide_of("0.9/0.6/0/70/0/0/0/60/30/1.5"), s.guide_of(1.0)), (0.0, 1.5, 0.0))
 
     def test_key_struck_again_before_its_release(self):
         box = queue.Queue()
@@ -368,7 +438,7 @@ class LiveSoloTest(unittest.TestCase):
         text = io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(mido, open_output=open_output, open_input=open_input,
                 get_input_names=lambda: ["Keys", "IAC 1"], get_output_names=lambda: ["IAC 2"]), mock.patch.multiple(
-                s, MlxModel=lambda *_: Fake(), SESSIONS=d), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
+                s, MlxModel=lambda *_, **__: Fake(), SESSIONS=d), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
                 time, "time", lambda: 2), contextlib.redirect_stdout(text):
             t = threading.Thread(target=hands)
             t.start()

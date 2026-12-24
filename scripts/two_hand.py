@@ -11,6 +11,7 @@ Notes are [onset ms, end ms, pitch, velocity, hand], hand 0 = left, 1 = right.
 from __future__ import annotations
 
 import glob
+import itertools
 import json
 import math
 import os
@@ -335,6 +336,24 @@ def off_beat(notes, rng):
     return order(out)
 
 
+def new_key(notes, rng):
+    """The window in a random key; in half of the windows both hands go to another key at one to three left-hand chords. What
+    the right hand has played so far then says nothing about the key, only the left hand does. The chord that brings the new
+    key cannot be foreseen: its notes are marked with a sixth value and leave the loss."""
+    k, left = rng.randint(-5, 6), clusters([n for n in notes[:330] if not n[4]])
+    if rng.random() < 0.5 or len(left) < 6:
+        return shift(notes, k)
+    keys = []                                          # [10 ms step from which it holds, key, notes of the chord that brings it]
+    for c in sorted(rng.sample(left[2:], min(rng.randint(1, 3), len(left) - 2)), key=lambda c: c[0][0]):
+        k = rng.choice([x for x in range(-5, 7) if x != k and abs(x - k) <= 5])
+        keys.append((c[0][0] // 10, k, {id(n) for n in c}))
+    first, out = rng.choice([x for x in range(-5, 7) if x != keys[0][1] and abs(x - keys[0][1]) <= 5]), []
+    for n in notes:
+        now = [x for x in keys if n[0] // 10 >= x[0]]
+        out.append([*n[:2], n[2] + (now[-1][1] if now else first), *n[3:5], *([1] if now and id(n) in now[-1][2] else n[5:])])
+    return out
+
+
 def drifted_tokens(notes, t0):
     """For every token after the prefixes: does it belong to a drifted note (or to the segment steps before it)?"""
     out, seg = [], 0
@@ -345,9 +364,9 @@ def drifted_tokens(notes, t0):
     return out
 
 
-def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0, lag=0, every=4000):
+def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, artists="-", live=1, checkpoint=0, drift=0, lag=0, every=4000, keys=0):
     """live: 0 as performed, 1 half of the windows with unknown left-hand lengths, 2 all of them. lag: see delayed.
-    every: updates between saved adapters, besides SAVE_AT."""
+    every: updates between saved adapters, besides SAVE_AT. keys: 1 for changes of key inside the windows, see new_key."""
     updates, lr, lag = int(updates), float(lr), int(lag)
     os.makedirs(out_dir, exist_ok=True)
     songs = load_songs(data_json)
@@ -362,7 +381,7 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
     opt = torch.optim.Adam([{"params": list(m.lora.parameters()), "lr": lr}, {"params": list(m.vec.parameters()), "lr": LR_VEC}])
     base = [g["lr"] for g in opt.param_groups]
     log = {"updates": updates, "loss": [], "heldout": {"0": heldout_ce(m, songs)}, "lora_params": m.lora.n_params(),
-           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live), "drift": int(drift), "lag": lag}
+           "init": init, "lr": lr, "artists": artists, "songs": len(pool), "live_lengths": int(live), "drift": int(drift), "lag": lag, "keys": int(keys)}
     print("0", json.dumps(log["heldout"]["0"]), flush=True)
     m.net.train()
     weights = [len(s["notes"]) for s in pool]
@@ -378,7 +397,8 @@ def train(repo, ckpt, data_json, out_dir, updates=UPDATES, init="-", lr=LR, arti
             ns = off_beat(ns, rng)
         ns, t0 = window(delayed(ns, lag), rng, start=0)
         skip = len(to_tokens([n for n in ns if n[0] < (enter or t0)], t0)) - 3
-        ce = m.ce(to_tokens(shift(ns, rng.randint(-5, 6)), t0))
+        ns = new_key(ns, rng) if int(keys) else shift(ns, rng.randint(-5, 6))
+        ce = m.ce(to_tokens(ns, t0))
         keep = [i for i, off in enumerate(drifted_tokens(ns, t0)) if i >= skip and not off]
         if not keep:
             continue
@@ -430,6 +450,41 @@ def draw(torch, logp, allowed, gen):
     p = torch.full_like(logp, -math.inf)
     p[allowed] = logp[allowed]
     return int(torch.multinomial(torch.softmax(p, -1), 1, generator=gen).item())
+
+
+def heat(temp, left, now, span=6000, sparse=1.0, busy=2.0):
+    """Randomness of the notes for this moment. A pair (b, s) follows how often the left hand struck in the last `span` ms: b
+    from `busy` attacks a second on, s up to `sparse`, in between a straight line. A busy left hand leads the solo astray more
+    easily and needs less randomness; over a few held chords little randomness makes it repeat itself. `left`: onsets, latest
+    first. What is struck within 120 ms of the first note of a chord is that chord: hands roll them."""
+    if not isinstance(temp, tuple):
+        return temp
+    heard, n, first = [], 0, None
+    for t in left:
+        if t <= now - span - 120:
+            break
+        if t <= now:
+            heard.append(t)
+    for t in reversed(heard):
+        if first is None or t - first > 120:
+            n, first = n + (t > now - span), t                         # a chord counts when its first note lies in the span
+    x = min(1.0, max(0.0, (n * 1000 / span - sparse) / (busy - sparse)))
+    return temp[1] + (temp[0] - temp[1]) * x
+
+
+def breath(right, left, limit, rest=800, gap=350):
+    """Time before which the right hand starts no note, 0 when it is free. After `limit` attacks without a hole of more than
+    `gap` ms a player breathes: until the next left-hand attack, but at most `rest` ms. `right`, `left`: onsets heard or
+    planned so far, earliest first; a left-hand attack that has not been heard yet is not among them."""
+    n, last = 0, None
+    for t in right:
+        if last is not None and t - last <= 30:                       # a chord is one attack
+            continue
+        n = 1 if last is None or t - last > gap or n >= limit else n + 1
+        last = t
+    if not limit or n < limit or any(t > last for t in left):
+        return 0
+    return last + rest
 
 
 def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None, chord=None):
@@ -498,12 +553,12 @@ def joins(right, s, attack, last, join):
     return bool(join) and right and 0 <= s - attack <= join and (last is None or attack - last >= join)
 
 
-def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0, join=0, rehear=0):
+def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0, join=0, rehear=0, phrase=0):
     """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
     a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
     left-hand event that did not happen only moves the lower time bound. With `join`, a right-hand note already chosen for
     up to that many ms after a left-hand attack sounds together with it, as a player's two hands do. With `rehear`, its
-    pitch is chosen again once the attack has been heard, and it sounds that many ms after it."""
+    pitch is chosen again once the attack has been heard, and it sounds that many ms after it. `phrase`: see `breath`."""
     torch = m.torch
     gen = torch.Generator().manual_seed(seed)
     start = sorted(m.rh + m.lh + [m.id["<T>"]])
@@ -516,6 +571,10 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
     low, seg = (last - t0) // 10 * 10, (last - t0) // SEG
     prev = low                                    # onset of the last event in the context
     out, i, tries, lock = [], 0, 0, Lock(gain)
+    before = [n[0] for n in reversed(order(prompt)) if not n[4]]
+
+    def warm(temp):
+        return heat(temp, itertools.chain((left[k][0] for k in range(i - 1, -1, -1)), before), t0 + low)
 
     def put_left():
         nonlocal logp, seg, low, i, prev
@@ -530,10 +589,12 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
         if tries > 20000:
             raise RuntimeError("no progress")
         nxt = (left[i][0] - t0) // 10 * 10 if i < len(left) else t_end - t0
+        if phrase:
+            low = max(low, breath([n[0] - t0 for n in out], [(n[0] - t0) // 10 * 10 for n in left[:i]], phrase))
         mark, keep = m.n, logp
         tok = "<T>"
         if low < (seg + 1) * SEG:
-            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, temp, otemp=otemp)
+            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, warm(temp), otemp=warm(otemp))
         if tok == "<T>":
             if nxt < (seg + 1) * SEG:
                 if i >= len(left):
@@ -564,7 +625,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
                 s = max(low, min(nxt + rehear, more - 10))
                 logp = m.feed(["<T>"] * (s // SEG - seg)) if s // SEG > seg else logp
                 seg = s // SEG
-                tok = m.vocab[draw(torch, logp / temp, sorted(m.rh), gen)]
+                tok = m.vocab[draw(torch, logp / warm(temp), sorted(m.rh), gen)]
             m.feed([tok])
         elif tok[0] == INST[0] or repeated(s):
             m.cut(mark)
@@ -575,7 +636,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
         else:
             s = min(lock.right(s, low), nxt - 10 if nxt > low else s, (seg + 1) * SEG - 10)
         lp = m.feed([("onset", s % SEG)])
-        d = m.vocab[draw(torch, lp, durs, gen)][1]
+        d = m.vocab[draw(torch, lp / warm(temp), durs, gen)][1]            # as Plan does; at 1 notes come out too long
         logp = m.feed([("dur", d)])
         out.append([t0 + s, t0 + s + d, tok[1], tok[2], 1])
         low = prev = s

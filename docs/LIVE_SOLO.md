@@ -18,12 +18,13 @@ bash /Users/ohhalim/git_box/two_hand/play.sh fl     # 건반 없이 FL Studio �
 - 왼손 음역(가운데 도 아래) 권장. 들어온 모든 음을 왼손으로 취급
 - 실행 전 저전력 모드 해제, 학습·채점 종료 권장. 실행 중이면 경고 문구 표시
 - 사용 모델은 `/Users/ohhalim/git_box/two_hand/best.txt`에 적힌 파일
+- 모델 파일과 같은 폴더에 `temp.txt`가 있으면 그 온도 문자열로 연주. 모델을 바꾸거나 되돌리면 설정도 함께 바뀜
 
 ## 왼손 소리 지연 (HOLD)
 
 온도 문자열의 아홉째 값(ms). 두 손을 같은 만큼 늦게 울려 오른손 계산 시간 확보. 0이면 기존 동작 그대로.
 
-`play.sh`는 온도 문자열을 넘기지 않아 `live_solo.py`의 기본값 사용(현재 HOLD 0). 직접 지정하는 명령(30 ms):
+`play.sh`는 온도 문자열을 넘기지 않음. 모델 폴더의 `temp.txt`, 없으면 `live_solo.py`의 기본값 사용(현재 사용 모델은 `temp.txt` 없음, HOLD 0). 직접 지정하는 명령(30 ms):
 
 ```
 O=/Users/ohhalim/git_box; cd $O/wt_rc_1780

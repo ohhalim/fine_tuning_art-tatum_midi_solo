@@ -180,7 +180,7 @@ def collect(c, trial=False):
     # held-out error of the first model of the line: small losses must not add up over several rounds
     anchor = (prev.get("anchor") or log["heldout"]["0"]["true_lh"]["rh"]) if prev else None
     plan = {"old": old, "adapter": lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE, "lr": LR, "share": SHARE, "anchor": anchor,
-            "temp": s.TEMP, "live": log.get("live_lengths", 1), "drift": log.get("drift", 0), "lag": log.get("lag", 0),
+            "temp": s.setting(old), "live": log.get("live_lengths", 1), "drift": log.get("drift", 0), "lag": log.get("lag", 0), "keys": log.get("keys", 0),
             "train": [x["title"] for x in train], "test": [x["title"] for x in test]}
     run = f"{c.root}/personal/{hashlib.sha1(json.dumps([plan, train, test]).encode()).hexdigest()[:10]}"
     if not os.path.exists(f"{run}/plan.json"):
@@ -267,7 +267,7 @@ class Real:
 
     def train(self, run, p):
         step(f"{run}/train.log", "scripts/two_hand.py", "train", f"{ARIA}/aria", BASE, f"{run}/data.json", run, p["updates"], p["adapter"], p["lr"], "-",
-             p["live"], 0, p["drift"], p["lag"], p["save"])
+             p["live"], 0, p["drift"], p["lag"], p["save"], p["keys"])
 
     def ce(self, run):
         step(f"{run}/ce.log", "scripts/personalize.py", "ce", run)
@@ -276,7 +276,7 @@ class Real:
         step(f"{run}/merge.log", "scripts/live_solo.py", "merge", BASE, lora, f"{ARIA}/aria", out)
 
     def gen(self, run, weights, songs, out, seed):
-        step(f"{run}/gen.log", "scripts/live_solo.py", "gen", f"{ARIA}/aria", weights, songs, out, 8, "lh", 1, s.TEMP, seed)
+        step(f"{run}/gen.log", "scripts/live_solo.py", "gen", f"{ARIA}/aria", weights, songs, out, 8, "lh", 1, s.setting(weights), seed)
 
 
 class Dry:
@@ -398,6 +398,7 @@ def personalize(c, r, trial=False):
                 print("가중치 합치기", flush=True)
                 r.merge(run, f"{run}/lora_{n}.pt", merged + ".part")
                 os.replace(merged + ".part", merged)
+            put(f"{run}/temp.txt", p["temp"] + "\n")                                # played the same way as the model it comes from
             for who, w in (("new", merged), ("old", p["old"])):
                 for k in r.seeds:
                     out = f"{run}/{who}_s{k}.json"
@@ -453,7 +454,7 @@ def trial(c, r, adopting=False):
     """The loop with a player whose taste is known: fast, long lines (solo_judge.liked). The left hands come from training
     songs, so the held-out songs stay unseen."""
     old, _, _, _, data = in_use(c)
-    folder = f"{c.root}/personal/trial_{hashlib.sha1(f'{old} {s.TEMP} {r.windows}'.encode()).hexdigest()[:10]}"
+    folder = f"{c.root}/personal/trial_{hashlib.sha1(f'{old} {s.setting(old)} {r.windows}'.encode()).hexdigest()[:10]}"
     songs, seen = [], set()
     for x in read(data):
         if not j.held(x) and x["title"] not in seen:                     # data files repeat songs
