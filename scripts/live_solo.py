@@ -99,10 +99,11 @@ def phrase_of(temp):
 def chords_of(temp):
     """Twelfth value of the temperature string (live only): the chance that a right-hand chord which does not sound with the
     left hand gets each further note the model wants to add, 1 when absent. "0.3-1" follows how often the left hand strikes,
-    see two_hand.heat: most recordings the model learned from are slow and full of chords, fast ones have half as many."""
+    see two_hand.heat: most recordings the model learned from are slow and full of chords, fast ones have half as many.
+    Thirteenth value: the same for chords that sound with a left-hand attack already heard. Returns both."""
     t = str(temp).split("/")
-    a = tuple(float(v) for v in t[11].split("-")) if len(t) > 11 else (1.0,)
-    return a if len(a) > 1 else a[0]
+    both = [tuple(float(v) for v in t[k].split("-")) if len(t) > k else (1.0,) for k in (11, 12)]
+    return [a if len(a) > 1 else a[0] for a in both]
 
 
 def setting(weights):
@@ -204,7 +205,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth: see `chords_of`.
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth and thirteenth: see `chords_of`.
     The first two may be pairs like "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
     t = [tuple(float(v) for v in a.split("-")) if "-" in a else float(a) for a in str(x).split("/")]
     return t[0], t[1] if len(t) > 1 else max(t[0]) if isinstance(t[0], tuple) else t[0], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
@@ -282,10 +283,12 @@ class Plan:
         self.low = max(self.low, t)
         return [e[0] for e in back if e[0][4] and not any(e[0] is k for k in keep)]
 
-    def alone(self, s):
-        """A note at `s` would add to a right-hand chord that does not sound with the left hand."""
+    def more(self, s):
+        """The chance that a right-hand note at `s` is played: below 1 only where it adds to a chord, see `chords_of`."""
         near = [e[0] for e in self.ev[-12:] if abs(e[0][0] - s) <= 30]
-        return any(n[4] and n[0] == s for n in near) and all(n[4] for n in near)
+        if not any(n[4] and n[0] == s for n in near):
+            return 1.0
+        return self.warm(self.chords[any(not n[4] for n in near)])
 
     def warm(self, temp):
         return h.heat(temp, (e[0][0] for e in reversed(self.ev) if not e[0][4]), self.low)
@@ -338,8 +341,8 @@ class Plan:
             self.low = max(self.low, seg0 + S)
             return True
         again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
-        if self.chords != 1 and not again and tok[0] == h.INST[1] and self.alone(s):
-            more = self.warm(self.chords)
+        if self.chords != [1, 1] and not again and tok[0] == h.INST[1]:
+            more = self.more(s)
             if more < 1 and float(m.torch.rand(1, generator=self.gen)) >= more:
                 m.cut(mark)
                 self.logp, self.low = keep, s + 10          # the chord ends here

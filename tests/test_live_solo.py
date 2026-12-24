@@ -305,14 +305,19 @@ class LiveSoloTest(unittest.TestCase):
             for x in out:
                 if x[1] > 6000:
                     n[x[1]] = n.get(x[1], 0) + 1
-            on, off = [[v > 1 for t, v in n.items() if (t % every == 300) == w] for w in (True, False)]
+            on, off = [[v > 1 for t, v in n.items() if ((t - 300) % every == 0) == w] for w in (True, False)]
             return sum(on) / len(on), sum(off) / len(off)
         self.assertGreater(share("", 500)[1], 0.9)
         on, off = share("/0-1", 500)
         self.assertGreater(on, 0.9)
         self.assertEqual(off, 0)
         self.assertGreater(share("/0-1", 1200)[1], 0.9)
-        self.assertEqual([s.chords_of(t) for t in ("1/1", "1/1/0/0/0/0/0/0/0/0/0/0.3", "1/1/0/0/0/0/0/0/0/0/0/0.3-1")], [1, 0.3, (0.3, 1)])
+        on, off = share("/1/0-1", 430)         # the thirteenth value: only those that do, as far as is known when they are drawn
+        self.assertEqual(on, 0)
+        self.assertGreater(off, 0.9)
+        self.assertGreater(share("/1/0-1", 1230)[0], 0.9)
+        self.assertEqual([s.chords_of(t) for t in ("1/1", "1/1/0/0/0/0/0/0/0/0/0/0.3", "1/1/0/0/0/0/0/0/0/0/0/0.3-1/0.6")],
+                         [[1, 1], [0.3, 1], [(0.3, 1), 0.6]])
 
     def test_a_chord_note_that_comes_too_late_is_dropped(self):
         """On a slower machine the second note is ready more than LATE_MS after its place: it neither sounds nor stays in the
