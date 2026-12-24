@@ -3,6 +3,7 @@ import io
 import json
 import os
 import queue
+import random
 import signal
 import subprocess
 import sys
@@ -323,6 +324,47 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(all(len(v) == 1 for v in answers))
         on = sorted(got)
         self.assertFalse([(a, b) for a, b in zip(on, on[1:]) if b - a < 100])
+
+    def test_an_expected_left_hand_note_leaves_no_trace(self):
+        ghosts = forgotten = met = 0
+        for seed in range(12):
+            for spread in (0, 40):
+                m = Fake({i: 1.5 for i in range(6)})
+                p, rng = s.Plan(m, seed=seed, temp="1/1/0/70/0/0/0/60/30/0/0/1/1"), random.Random(seed)
+                acts = [("on" if on else "off", k * 400 + rng.randint(0, spread) + 300 * (not on), 60 + k % 5, 60) for k in range(30) for on in (1, 0)]
+                acts.sort(key=lambda a: a[1])
+                left, forget = p.left, p.forget
+
+                def check():
+                    want, seg = h.to_tokens([], p.t0), 0             # in the order written: a chord may be planned from the top
+                    for n, _, _ in p.ev:
+                        now = (n[0] - p.t0) // h.SEG
+                        want, seg = want + ["<T>"] * (now - seg) + h.note_tokens(n, p.t0)[:2], now
+                    self.assertEqual([x for x in self.tokens(p) if x[0] != "dur"], want)
+
+                def count_left(*a, **k):
+                    nonlocal ghosts, met
+                    ghosts += p.ghost is not None
+                    met += bool(len(a) > 2 and a[2])
+                    out = left(*a, **k)
+                    self.assertIsNone(p.ghost)
+                    check()
+                    return out
+
+                def count_forget():
+                    nonlocal forgotten
+                    forgotten += 1
+                    forget()
+                    self.assertIsNone(p.ghost)
+                    check()
+                p.left, p.forget = count_left, count_forget
+                played, _ = s.run_virtual(p, acts, 12.5, s.call_cost("5,6,8"))
+                heard = [e[0] for e in p.ev if not e[0][4] and not p.expected(e[0])]
+                self.assertEqual(sorted(n[2] for n in heard if n[0] < 12000), sorted(a[2] for a in acts if a[0] == "on" and a[1] < 12000))
+                self.assertTrue(all(n[5] for n in played))                 # an expected left-hand note is never played
+        self.assertGreater(ghosts, 20)
+        self.assertGreater(forgotten, 5)
+        self.assertGreater(met, 20)
 
     def test_a_note_taken_back_has_no_chord_to_finish(self):
         p = s.Plan(Fake(), seed=3, temp="1/1/0/70/0/0/0/60/30")
