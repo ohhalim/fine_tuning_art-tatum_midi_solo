@@ -327,10 +327,13 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(s.temps("0.9/0.6")[:2], (0.9, 0.6))
         self.assertEqual(s.temps(0.9)[:2], (0.9, 0.9))
         self.assertEqual(s.temps("0.7-0.9")[:2], ((0.7, 0.9), 0.9))
-        plan = s.Plan(Fake(), seed=1, temp="0.7-0.9/0.6")
-        self.assertAlmostEqual(plan.warm(), 0.9)
+        self.assertEqual(s.temps("0.7-0.9/0.6-0.8/0/70/0/0/0/60/30/0.5"), ((0.7, 0.9), (0.6, 0.8), 0.0, 70, 0, 0, 0, 60, 30))
+        plan = s.Plan(Fake(), seed=1, temp="0.7-0.9/0.6-0.8")
+        self.assertAlmostEqual(plan.warm(plan.temp), 0.9)
+        self.assertAlmostEqual(plan.warm(plan.otemp), 0.8)
         plan.put([[t, t + 200, 48, 60, 0] for t in range(0, 6000, 400)])
-        self.assertAlmostEqual(plan.warm(), 0.7)
+        self.assertAlmostEqual(plan.warm(plan.temp), 0.7)
+        self.assertAlmostEqual(plan.warm(plan.otemp), 0.6)
 
     def test_setting_lies_next_to_the_weights(self):
         with tempfile.TemporaryDirectory() as t:

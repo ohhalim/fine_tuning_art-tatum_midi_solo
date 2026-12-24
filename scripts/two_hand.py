@@ -555,7 +555,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
     out, i, tries, lock = [], 0, 0, Lock(gain)
     before = [n[0] for n in reversed(order(prompt)) if not n[4]]
 
-    def warm():
+    def warm(temp):
         return heat(temp, itertools.chain((left[k][0] for k in range(i - 1, -1, -1)), before), t0 + low)
 
     def put_left():
@@ -574,7 +574,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
         mark, keep = m.n, logp
         tok = "<T>"
         if low < (seg + 1) * SEG:
-            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, warm(), otemp=otemp)
+            tok, s, lp = next_event(torch, m, logp, start, onset, max(0, prev - seg * SEG), max(0, low - seg * SEG), gen, warm(temp), otemp=warm(otemp))
         if tok == "<T>":
             if nxt < (seg + 1) * SEG:
                 if i >= len(left):
@@ -605,7 +605,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
                 s = max(low, min(nxt + rehear, more - 10))
                 logp = m.feed(["<T>"] * (s // SEG - seg)) if s // SEG > seg else logp
                 seg = s // SEG
-                tok = m.vocab[draw(torch, logp / warm(), sorted(m.rh), gen)]
+                tok = m.vocab[draw(torch, logp / warm(temp), sorted(m.rh), gen)]
             m.feed([tok])
         elif tok[0] == INST[0] or repeated(s):
             m.cut(mark)
