@@ -270,7 +270,7 @@ class PersonalizeTest(unittest.TestCase):
             os.remove(self.c.lock + "/owner")
             os.rmdir(self.c.lock)
             t.join(5)
-        self.assertTrue(got[0].startswith(f"personalize {os.getpid()} "))
+        self.assertTrue(got[0].startswith(f"pid {os.getpid()} personalize "))
         self.assertIn("main verdict", out.getvalue())
         self.assertFalse(os.path.exists(self.c.lock))
 
@@ -279,14 +279,21 @@ class PersonalizeTest(unittest.TestCase):
             p.put(self.c.lock + "/owner", "main other")
         self.assertEqual(open(self.c.lock + "/owner").read(), "main other")
 
-    def test_lock_left_by_a_killed_run_is_reported(self):
+    def test_lock_left_by_a_killed_run_is_cleared(self):
         gone = subprocess.Popen(["true"])
         gone.wait()
         os.mkdir(self.c.lock)
-        p.put(self.c.lock + "/owner", f"personalize {gone.pid} x")
-        with self.assertRaisesRegex(SystemExit, "강제 종료된"), p.gpu(self.c.lock):
-            pass
-        self.assertTrue(os.path.exists(self.c.lock + "/owner"))
+        p.put(self.c.lock + "/owner", f"pid {gone.pid} verdict x")
+        with contextlib.redirect_stdout(io.StringIO()), p.gpu(self.c.lock):
+            self.assertIn(f"pid {os.getpid()} ", open(self.c.lock + "/owner").read())
+        self.assertFalse(os.path.exists(self.c.lock))
+
+    def test_lock_of_a_living_or_unknown_owner_is_kept(self):
+        self.assertEqual([p.dead(x) for x in (f"pid {os.getpid()} a", "main plain3 04:55", "", "pid x")], [False] * 4)
+        os.mkdir(self.c.lock)
+        p.put(self.c.lock + "/owner", f"pid {os.getpid()} new")
+        p.drop_dead(self.c.lock, "pid 1 old")                                  # taken anew after it was looked at
+        self.assertEqual(p.read_owner(self.c.lock), f"pid {os.getpid()} new")
 
     def test_terminated_run_stops_its_child_and_frees_the_lock(self):
         code = (f"import sys; sys.path[:0] = [{os.path.dirname(p.__file__)!r}]\nimport personalize as p\n"
