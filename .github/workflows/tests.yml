@@ -1,0 +1,28 @@
+# GPU, 모델, 비공개 자료 없이 도는 시험. 없는 것이 필요한 시험은 스스로 건너뜀
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [develop]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: 패키지 설치
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.9.1
+          pip install numpy==2.4.1 mido==1.3.3 pretty_midi==0.2.11 tqdm==4.67.1 safetensors
+      - name: 시험
+        env:
+          SKIP: internal_scheduler        # 실제 시각을 재는 시험. 바쁜 기계에서 우연히 실패하므로 로컬에서 단독 실행
+        run: scripts/run_tests.sh
