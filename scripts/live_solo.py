@@ -79,7 +79,7 @@ def guided(torch, own, other, rh, g):
     a = own[rh]
     b = a + g * (a - other[rh]).clamp(-10, 10)
     out = own.clone()
-    out[rh] = b - torch.logsumexp(b, 0) + torch.logsumexp(a, 0)
+    out[rh] = b - torch.logsumexp(b, 0) + torch.logsumexp(a, 0)        # a column for each place in the music, or only one
     return out
 
 
@@ -668,8 +668,25 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, se
     print(len(rows), "windows", round(time.time() - t_all), "s", out)
 
 
-def call_cost(ms):
-    """ms of a call with n tokens; see sim. Beyond 24 tokens (only when the context is rebuilt) 0.3 ms per token more."""
+def call_cost(ms, start=0):
+    """ms of a call with n tokens; see sim. Beyond 24 tokens (only when the context is rebuilt) 0.3 ms per token more. A file
+    name: calls recorded in real time, rows of [tokens, ms, ms since the call before, ...]. They are used in the order they
+    came, from row `start` on, so slow moments last as long as they did. Fixed values had made the simulation too kind: with
+    them 9 of 10 windows shared the beat, in real time 5."""
+    if ms.endswith(".json"):
+        with open(ms) as f:
+            rows = [r for r in json.load(f)[5:] if r[0] <= 24]
+        at = [start % len(rows)]
+
+        def cost(n):
+            for size in range(min(n, 4), 5):                   # one that never came costs as much as the next larger one
+                for i in range(len(rows)):
+                    r = rows[(at[0] + i) % len(rows)]
+                    if min(r[0], 4) == size:
+                        at[0] = (at[0] + i + 1) % len(rows)
+                        return r[1] + (r[2] if r[2] < 3 else 1) + 0.3 * max(0, n - 24)
+            raise ValueError(f"no recorded call with {n} tokens or more")
+        return cost
     v = [float(x) for x in ms.replace(",", "/").split("/")]
     if "," in ms:
         return lambda n: v[min(n, len(v)) - 1] + 0.3 * max(0, n - 24) * (max(v) > 0)
@@ -679,7 +696,7 @@ def call_cost(ms):
 def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=0):
     """The real left hand of held-out windows arrives in real time, 8 s before the scored part starts, no right hand given.
     With ms = "a/b" time is virtual and a call of the model with n tokens takes a + b * n ms; with "a,b,c" a call with one
-    token takes a ms, with two b ms, with three or more c ms. A note counts from the moment it sounds, measured against the left
+    token takes a ms, with two b ms, with three or more c ms; a file name: see call_cost. A note counts from the moment it sounds, measured against the left
     hand as it sounds (HOLD ms after its keys)."""
     songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits, guide=guide_of(temp)), []
     for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
@@ -698,7 +715,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
         if ms == "-":
             played, log = run(plan, feed, seconds, lambda *_: None)
         else:
-            played, log = run_virtual(plan, acts, seconds, call_cost(ms))
+            played, log = run_virtual(plan, acts, seconds, call_cost(ms, 997 * (k + 100 * int(seed))))
         played = [[p[0] - plan.hold, *p[1:]] for p in played]
         new = [[p[0] + t0, max(p[2], p[0] + 20) + t0, *p[3:]] for p in played if p[0] >= h.PROMPT_MS]
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
