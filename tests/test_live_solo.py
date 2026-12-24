@@ -213,19 +213,16 @@ class LiveSoloTest(unittest.TestCase):
             want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
             self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
 
-    def test_live_solo_breathes_until_the_next_chord(self):
-        acts = [(k, t + d, p, 70) for t in range(0, 20000, 2500) for k, d, p in (("on", 0, 48), ("on", 7, 52), ("off", 2000, 48), ("off", 2000, 52))]
-        breathless = [0, 0]                                    # nine attacks with neither a rest nor a chord among them
+    def test_live_solo_breathes_over_a_busy_left_hand(self):
+        acts = [(k, t + d, p, 70) for t in range(0, 20000, 500) for k, d, p in (("on", 0, 48), ("on", 7, 52), ("off", 400, 48), ("off", 400, 52))]
+        breathless = [0, 0]                                    # nine attacks without a rest
         for i, phrase in enumerate((0, 8)):
             for seed in range(5, 9):
                 p = s.Plan(Fake(), seed=seed, temp=f"1.0/1.0/0/70/0/0/0/60/0/0/{phrase}")
                 s.run_virtual(p, acts, 20, lambda n: 5)
-                on = sorted(e[0][0] for e in p.ev if e[0][4])
+                on = sorted(e[0][0] for e in p.ev if e[0][4] and e[0][0] >= 6000)
                 on = [t for k, t in enumerate(on) if not k or t - on[k - 1] > 30]
-                for k in range(8, len(on)):
-                    run = on[k - 8:k + 1]
-                    breathless[i] += all(y - x <= 350 for x, y in zip(run, run[1:])) and not any(
-                        a[0] == "on" and run[0] < a[1] <= run[-1] for a in acts)
+                breathless[i] += sum(all(y - x < 350 for x, y in zip(on[k - 8:k], on[k - 7:k + 1])) for k in range(8, len(on)))
         self.assertGreater(breathless[0], 5)
         self.assertEqual(breathless[1], 0)
         self.assertEqual(s.phrase_of("0.9/0.6"), 0)

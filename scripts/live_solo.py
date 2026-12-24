@@ -243,9 +243,6 @@ class Plan:
     def warm(self, temp):
         return h.heat(temp, (e[0][0] for e in reversed(self.ev) if not e[0][4]), self.low)
 
-    def draw(self, logp, allowed):
-        return h.draw(self.m.torch, logp / self.warm(self.temp), allowed, self.gen)
-
     def step(self, until, floor=0, emit=None, chord=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
         `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later.
@@ -307,7 +304,8 @@ class Plan:
         self.low = s
         if emit:
             emit(n)
-        d = m.vocab[self.draw(self.m.feed([("onset", (s - self.t0) % S)]), self.durs)][1]    # may sound already: not to be stopped
+        # lengths are drawn at 1: with less randomness the notes get short, and short notes make the model play faster and faster
+        d = m.vocab[h.draw(m.torch, self.m.feed([("onset", (s - self.t0) % S)]), self.durs, self.gen)][1]    # may sound already: not to be stopped
         n[1] = n[0] + d
         self.logp = self.m.feed([("dur", d)])
         return n

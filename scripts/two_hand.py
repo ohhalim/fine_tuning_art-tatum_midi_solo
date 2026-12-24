@@ -472,17 +472,19 @@ def heat(temp, left, now, span=6000, sparse=1.0, busy=2.0):
     return temp[1] + (temp[0] - temp[1]) * x
 
 
-def breath(right, left, limit, rest=800, gap=350):
+def breath(right, left, limit, gap=350, rest=750):
     """Time before which the right hand starts no note, 0 when it is free. After `limit` attacks without a hole of more than
-    `gap` ms a player breathes: until the next left-hand attack, but at most `rest` ms. `right`, `left`: onsets heard or
-    planned so far, earliest first; a left-hand attack that has not been heard yet is not among them."""
+    `gap` ms a player breathes: for `gap` ms at least, then until the next left-hand attack, but at most `rest` ms. The values
+    come from recorded solos over a busy left hand (rests: median 537 ms, upper quartile 750 ms), so a left hand that struck
+    less than 1.5 times a second leaves the right hand free. `right`, `left`: onsets heard or planned so far, earliest first; a
+    left-hand attack that has not been heard yet is not among them."""
     n, last = 0, None
     for t in right:
         if last is not None and t - last <= 30:                       # a chord is one attack
             continue
         n = 1 if last is None or t - last > gap or n >= limit else n + 1
         last = t
-    if not limit or n < limit or any(t > last for t in left):
+    if not limit or n < limit or any(t >= last + gap for t in left) or heat((1.0, 0.0), reversed(left), last) < 0.5:
         return 0
     return last + rest
 
@@ -590,7 +592,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
             raise RuntimeError("no progress")
         nxt = (left[i][0] - t0) // 10 * 10 if i < len(left) else t_end - t0
         if phrase:
-            low = max(low, breath([n[0] - t0 for n in out], [(n[0] - t0) // 10 * 10 for n in left[:i]], phrase))
+            low = max(low, breath([n[0] - t0 for n in out], [(t - t0) // 10 * 10 for t in before[::-1] + [n[0] for n in left[:i]]], phrase))
         mark, keep = m.n, logp
         tok = "<T>"
         if low < (seg + 1) * SEG:
@@ -636,7 +638,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
         else:
             s = min(lock.right(s, low), nxt - 10 if nxt > low else s, (seg + 1) * SEG - 10)
         lp = m.feed([("onset", s % SEG)])
-        d = m.vocab[draw(torch, lp / warm(temp), durs, gen)][1]            # as Plan does; at 1 notes come out too long
+        d = m.vocab[draw(torch, lp, durs, gen)][1]            # at 1: see live_solo.Plan.event
         logp = m.feed([("dur", d)])
         out.append([t0 + s, t0 + s + d, tok[1], tok[2], 1])
         low = prev = s
