@@ -21,6 +21,7 @@
 bash ~/git_box/two_hand/play.sh               # 연결된 MIDI 건반
 bash ~/git_box/two_hand/play.sh "USB MIDI"    # 이름에 이 글자가 있는 건반
 bash ~/git_box/two_hand/play.sh fl            # 건반 없이 FL Studio 자판
+bash ~/git_box/two_hand/play.sh new fl        # 시험 중인 새 모델(최종 판정 전). 위의 어느 방식과도 함께 사용
 ```
 
 끝에 숫자를 붙이면 연주 시간(분). 기본 30, 첫 음을 기다린 시간 포함.
@@ -35,7 +36,8 @@ bash ~/git_box/two_hand/play.sh fl            # 건반 없이 FL Studio 자판
 - `fl`: FL Studio 창이 앞에 있을 때만 자판 입력. 자판을 건반으로 쓰는 단추와 옥타브를 낮추는 방법은 **확인 필요**
 - `fl`: MIDI Out 채널은 음을 밖으로 보내는 채널이라 친 코드의 소리는 따로 연결 필요. 자판 입력 하나를 MIDI Out과 악기 채널이 함께 받게 하는 방법은 **확인 필요**
 - 왼손 음역(가운데 도 아래) 권장. 들어온 모든 음을 왼손으로 취급
-- 사용 모델은 `~/git_box/two_hand/best.txt`에 적힌 파일. 같은 폴더에 `temp.txt`가 있으면 그 온도 문자열로 연주하며, 모델을 바꾸거나 되돌리면 설정도 함께 바뀜
+- 연주하는 동안 GPU를 쉬지 않게 하는 보조 프로세스가 함께 실행되고, 연주가 끝나면 같이 종료. 반응이 빨라지는 대신 전력 사용 증가(`TWO_HAND_OVERFIT.md` 73절. 실제 시간 약 9분 동안 열 압력 0)
+- 사용 모델은 `~/git_box/two_hand/best.txt`(`new`이면 `new.txt`)에 적힌 파일. 같은 폴더에 `temp.txt`가 있으면 그 온도 문자열로 연주하며, 모델을 바꾸거나 되돌리면 설정도 함께 바뀜
 
 ## 정상일 때의 모습
 
@@ -84,7 +86,7 @@ bash ~/git_box/two_hand/play.sh fl            # 건반 없이 FL Studio 자판
 `play.sh`는 온도 문자열을 넘기지 않음. 모델 폴더의 `temp.txt`, 없으면 `live_solo.py`의 기본값(HOLD 0) 사용. 직접 지정하는 명령(30 ms):
 
 ```
-O=~/git_box; cd $O/wt_rc_1780
+O=~/git_box; cd $O/wt_play
 $O/t3_aria/.venv/bin/python -u -W ignore scripts/live_solo.py play $O/t3_aria/aria "$(cat $O/two_hand/best.txt)" auto auto 8 30 0.9/0.6/0/70/0/0/0/60/30
 ```
 

@@ -31,6 +31,7 @@ class DistillTest(unittest.TestCase):
             self.assertLessEqual(len(toks), h.MAX_TOK)
             self.assertGreaterEqual(skip, 0)
             self.assertLess(skip, len(toks) - 3)
+        self.assertLessEqual(len(d.window([{"notes": notes}], rng, True)[0]), h.MAX_TOK)
 
 
 if __name__ == "__main__":

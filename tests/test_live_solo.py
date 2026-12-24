@@ -479,6 +479,43 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(torch.allclose(s.guided(torch, own, other, rh, 0.0), own))
         self.assertTrue(torch.allclose(s.guided(torch, own, own, rh, 2.0), own))
 
+    def test_the_gpu_load_ends_with_the_player(self):
+        with mock.patch.object(s.Awake, "WORK", "import os, sys, time\nwhile os.getppid() == int(sys.argv[1]): time.sleep(0.01)"):
+            with s.Awake() as a:
+                time.sleep(0.3)
+                self.assertIsNone(a.p.poll())
+            self.assertIsNotNone(a.p.poll())
+            with self.assertRaises(KeyboardInterrupt), s.Awake() as a:
+                raise KeyboardInterrupt
+            self.assertIsNotNone(a.p.poll())
+            code = (f"import sys, os; sys.path[:0] = [{os.path.dirname(s.__file__)!r}]\nimport live_solo as s\n"
+                    f"s.Awake.WORK = {s.Awake.WORK!r}\nprint(s.Awake().__enter__().p.pid, flush=True)\nos._exit(1)")
+            pid = int(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout)      # a crash
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("still running")
+
+    def test_recorded_calls_as_a_clock(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "calls.json")
+            with open(path, "w") as f:
+                json.dump([[1, 0, 0]] * 5 + [[1, 10, 1], [3, 30, 50], [1, 12, 2], [6, 40, 0.5], [1, 20, 9]], f)
+            cost = s.call_cost(path)
+            self.assertEqual([cost(n) for n in (1, 1, 3, 5, 1, 1)], [11, 14, 31, 40.5, 21, 11])
+            self.assertEqual(s.call_cost(path, 9)(1), 21)      # row 9 of 5 is the last one
+            self.assertEqual(cost(2), 31)
+
+    def test_guidance_of_many_places_at_once(self):
+        gen, rh = torch.Generator().manual_seed(0), torch.tensor([1, 2, 4])
+        own, other = (torch.log_softmax(torch.randn(7, 6, generator=gen), 1) for _ in range(2))        # place, token
+        got = s.guided(torch, own.T, other.T, rh, 0.5).T
+        self.assertTrue(torch.allclose(got, torch.stack([s.guided(torch, a, b, rh, 0.5) for a, b in zip(own, other)])))
+
     def test_only_the_left_hand_is_moved_to_another_key(self):
         vocab = ["<T>", ("piano", 48, 60), ("piano", 54, 60), ("guitar", 48, 60), ("onset", 0), ("piano", 57, 60), ("piano", 51, 60)]
         got = s.moved(vocab, {t: i for i, t in enumerate(vocab)})
