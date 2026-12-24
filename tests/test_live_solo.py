@@ -3,6 +3,8 @@ import io
 import json
 import os
 import queue
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -316,17 +318,21 @@ class LiveSoloTest(unittest.TestCase):
             while sum(x.type == "note_on" for x in sent) < 6 and time.time() < end:
                 time.sleep(0.02)
             yield "\n"
+            at_mark.append(json.load(open(os.path.join(d, os.listdir(d)[0]))))      # what a power cut would leave
             m.feed = None                                      # the next call of the model raises
             time.sleep(5)
-        end = time.time() + 40
+        end, at_mark = time.time() + 40, []
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, MlxModel=lambda *_, **__: m, SESSIONS=d), \
                 mock.patch.dict(sys.modules, {"mido": Mido}), mock.patch.object(sys, "stdin", keys()):
             with self.assertRaises(TypeError):
                 s.play("", "w", "virtual", "virtual", 8, 1, "1.0")
-            files = os.listdir(d)
-            got = json.load(open(os.path.join(d, files[0])))
-        self.assertEqual((len(files), len(got["marks"]), got["left"][0][0]), (1, 1, "on"))
+            file, = os.listdir(d)
+            after = json.load(open(os.path.join(d, file)))
+        got = at_mark[0]
+        self.assertEqual((len(got["marks"]), got["left"][0][0]), (1, "on"))
         self.assertGreater(len(got["right"]), 3)
+        sounded = [[(x[0], x[1], x[3]) for x in y["right"]] for y in (got, after)]          # an end may still have been unknown
+        self.assertEqual((after["marks"], sounded[1][:len(sounded[0])]), (got["marks"], sounded[0]))
         self.assertTrue(all(len(x) == 6 and x[1] <= x[0] <= got["marks"][0] + 50 for x in got["right"]))
 
     def test_heard_lengths_use_only_released_notes(self):
@@ -404,23 +410,48 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual([n[:3] for n in got], [[0, 100, 60], [100, 300, 60], [400, 1000, 62]])
 
     def test_echo_drops_only_returned_notes(self):
-        e = s.Echo(30)
-        e.out("on", 72, 1000)
-        self.assertFalse(e.back("on", 60, 1005))              # the player's own note
-        self.assertFalse(e.back("off", 72, 1005))
-        self.assertTrue(e.back("on", 72, 1010))
-        self.assertFalse(e.back("on", 72, 1012))              # one sent note cancels one
-        e.out("off", 72, 1100)
-        self.assertFalse(e.back("off", 72, 1140))             # too late to be an echo
-        self.assertEqual(e.dropped, 1)
+        e = s.Echo()
+        e.out("on", 72, 1000, 60)
+        self.assertFalse(e.back("on", 60, 1005, 60))          # the player's own keys: another pitch, another velocity
+        self.assertFalse(e.back("on", 72, 1005, 61))
+        self.assertFalse(e.back("off", 72, 1050))             # and their release while the solo note still sounds
+        self.assertTrue(e.back("on", 72, 1093, 60))           # an audio buffer later
+        self.assertFalse(e.back("off", 72, 1095))             # no release was sent yet, so this is the player's
+        self.assertFalse(e.back("on", 72, 1100, 60))          # one sent note cancels one
+        e.out("off", 72, 3000)
+        self.assertTrue(e.back("off", 72, 3093))
+        self.assertFalse(e.back("off", 72, 3094))
+        e.out("on", 72, 4000, 60)
+        e.out("off", 72, 4100)
+        self.assertFalse(e.back("on", 72, 4401, 60))          # too late to be an echo, and so is its release
+        self.assertFalse(e.back("off", 72, 4450))
+        self.assertEqual((e.dropped, e.near), (2, 1))
+
+    def test_echo_a_key_like_a_note_on_its_way_back(self):
+        """The one case the filter gets wrong: same pitch, same velocity, in the time the solo note needs to come back."""
+        e, passed = s.Echo(), []
+        for what, kind, t, v in (("sent", "on", 0, 60), ("key", "on", 40, 60), ("back", "on", 93, 60), ("sent", "off", 200, 0),
+                                 ("back", "off", 293, 0), ("key", "off", 500, 0)):
+            if what == "sent":
+                e.out(kind, 72, t, v)
+            elif not e.back(kind, 72, t, v):
+                passed.append((what, kind, t))
+        self.assertEqual(passed, [("back", "on", 93), ("key", "off", 500)])       # one note, begun 53 ms late, and released
 
     @unittest.skipUnless(mido, "mido missing")
-    def play(self, temp, in_port, acts, back=False):
-        """`play` for a second with a stand-in model and ports; acts: (s, message). Returns ports, session, print, key times."""
+    def play(self, temp, in_port, acts, back=None, change=lambda msg: msg, least=3):
+        """`play` for two seconds with a stand-in model and ports; acts: (s, message). What is sent comes back after `back` s, as
+        `change` makes it. Returns ports, session, print, key times."""
         ports, hear, keys = {}, [], []
 
+        def returned(msg):
+            if back == 0:
+                hear[0](change(msg))
+            elif back:
+                threading.Timer(back, lambda: hear[0](change(msg))).start()
+
         def open_output(name, virtual=False):
-            ports[name] = Port(lambda msg: back and hear[0](msg))
+            ports[name] = Port(returned)
             return ports[name]
 
         def open_input(name, callback, virtual=False):
@@ -444,7 +475,7 @@ class LiveSoloTest(unittest.TestCase):
             t.start()
             every = sys.getswitchinterval()
             try:
-                s.play("", "", in_port, "IAC 2", 8, 1 / 60, temp)
+                s.play("", "", in_port, "IAC 2", 8, 1 / 30, temp)
             finally:
                 sys.setswitchinterval(every)
             t.join()
@@ -452,7 +483,7 @@ class LiveSoloTest(unittest.TestCase):
         for p in ports.values():
             self.assertEqual(p.hanging(), set())
             self.assertTrue(p.closed)
-        self.assertGreater(len(session["right"]), 2)
+        self.assertGreaterEqual(len(session["right"]), least)
         return ports, session, text.getvalue(), keys
 
     def test_play_without_hold_has_one_output(self):
@@ -484,19 +515,110 @@ class LiveSoloTest(unittest.TestCase):
     def test_hold_does_not_loop_through_a_bus(self):
         """FL Studio sends every note it gets to its selected MIDI Out channel, which is the input of `play`."""
         acts = [(0.1, on(48)), (0.15, pedal(90)), (0.3, off(48)), (0.35, pedal(0)), (0.5, on(62)), (0.7, off(62))]
-        ports, session, text, _ = self.play("1/1/0/70/0/0/0/60/60", "IAC 1", acts, back=True)
+        ports, session, text, _ = self.play("1/1/0/70/0/0/0/60/60", "IAC 1", acts, back=0)
         self.assertEqual(list(ports), ["IAC 2"])
         self.assertIn("FL Studio 안에서 60 ms", text)
         self.assertEqual(len(session["left"]), 4)
         self.assertGreaterEqual(session["echo"], len(session["right"]))
 
+    def test_solo_waits_for_the_left_hand(self):
+        with mock.patch.object(s, "HINT_S", 0.2):
+            ports, session, text, _ = self.play("1/1/0/70", "Keys", [(0, pedal(127))], least=0)
+            self.assertEqual((ports["IAC 2"].got, session["right"]), ([], []))
+            self.assertEqual(text.count("왼손 입력이 없습니다"), 1)
+            self.assertNotIn("왼손 입력을 받았습니다", text)
+            _, session, text, _ = self.play("1/1/0/70", "Keys", [(0.05, off(48)), (0.1, on(48)), (0.4, off(48)), (0.5, on(50))])
+        first = next(a[1] for a in session["left"] if a[0] == "on")
+        self.assertGreaterEqual(min(n[1] for n in session["right"]), first // 10 * 10)
+        self.assertEqual(text.count("왼손 입력을 받았습니다"), 1)
+        self.assertNotIn("왼손 입력이 없습니다", text)
+
+    def test_wait_starts_the_music_at_the_first_key(self):
+        """For the model no silence comes before the first key, however long the player took."""
+        plan = s.Plan(Fake(), seed=5, temp="1/1/0/70")
+
+        def feed(inbox, clock, stop):
+            time.sleep(0.2)
+            inbox.put(("off", clock(), 50, 0))
+            inbox.put(("on", clock() + 12000, 48, 60))         # as if 12 s had gone by
+        s.run(plan, feed, 0.4, lambda *_: None, wait=True)
+        self.assertGreaterEqual(plan.t0, 12000)
+        self.assertEqual(plan.m.seq[3:5], [(h.INST[0], 48, 60), ("onset", 0)])
+
+    def test_solo_that_comes_back_late_is_not_the_left_hand(self):
+        acts = [(0.1, on(48)), (0.3, off(48)), (0.5, on(50, 71)), (0.7, off(50))]
+        _, session, text, _ = self.play("1/1/0/70", "IAC 1", acts, back=0.093)
+        self.assertEqual([(a[0], a[2], a[3]) for a in session["left"]], [("on", 48, 60), ("off", 48, 0), ("on", 50, 71), ("off", 50, 0)])
+        self.assertGreater(session["echo"], 3)
+        self.assertEqual(text.count("걸러 내고 있습니다"), 1)
+        self.assertNotIn("주의", text)
+
+    def test_warning_when_the_solo_comes_back_changed(self):
+        def softer(m):
+            return m.copy(velocity=m.velocity - 1) if m.type == "note_on" and m.velocity else m
+        with mock.patch.object(s, "LEAK", 2):
+            _, session, text, _ = self.play("1/1/0/70", "IAC 1", [(0.1, on(48))], back=0.02, change=softer)
+        self.assertEqual(session["echo"], 0)
+        self.assertEqual(text.count("되돌아온 솔로가 왼손으로"), 1)
+
+    def test_keys_of_a_real_keyboard_are_never_filtered(self):
+        with mock.patch.object(s.Echo, "back", side_effect=AssertionError):
+            self.play("1/1/0/70", "Keys", [(0.1, on(48)), (0.5, off(48))])
+
     def test_ports(self):
-        iac = "IAC 드라이버 AI In"
-        self.assertEqual(s.choose_ports([iac, "Keystation"], [iac, "IAC 드라이버 버스 2"]), ("Keystation", iac))
-        self.assertEqual(s.choose_ports([iac], [iac], "virtual", "virtual"), ("virtual", "virtual"))
-        for ins in ([iac], [iac, "A", "B"]):
-            with self.assertRaises(SystemExit):
-                s.choose_ports(ins, [iac])
+        ai, bus = (("IAC 드라이버 " + x).encode().decode("mac_roman") for x in ("AI In", "버스 2"))     # as rtmidi returns them
+        keys, buttons = "Piano 88 USB MIDI", "Piano 88 Transport"
+        self.assertEqual(s.choose_ports([ai, bus, buttons, keys, "FL Studio out", "live solo out"], [ai, bus, keys]), (keys, bus))
+        self.assertEqual(s.choose_ports([ai, bus, buttons, keys], [ai, bus, keys], "Piano", "auto"), (keys, bus))
+        self.assertEqual(s.choose_ports([ai, bus, keys], [ai, bus], "AI In", "버스 2"), (ai, bus))
+        self.assertEqual(s.choose_ports([ai], [ai], "virtual", "virtual"), ("virtual", "virtual"))
+
+    def test_ports_asks_which_keyboard(self):
+        ins, bus = ["IAC 버스 2", "A", "B Transport", "C"], "IAC 버스 2"
+        terminal, text = mock.Mock(isatty=lambda: True), io.StringIO()
+        with mock.patch.object(sys, "stdin", terminal), mock.patch("builtins.input", side_effect=["", "3", "C", "2"]) as asked, \
+                contextlib.redirect_stdout(text):
+            self.assertEqual(s.choose_ports(ins, [bus]), ("C", bus))
+        self.assertEqual(asked.call_count, 4)
+        self.assertIn("  1. A\n  2. C\n", text.getvalue())
+
+    def test_port_errors_say_what_to_do(self):
+        ai, bus = "IAC 드라이버 AI In", "IAC 드라이버 버스 2"
+        for ins, outs, names, words in (
+                ([ai, bus], [ai, bus], (), ("건반을 찾지 못했습니다", "play.sh fl", ai)),
+                ([ai, "A Transport"], [ai, bus], (), ("건반을 찾지 못했습니다", "A Transport")),
+                ([ai, "A", "B"], [bus], (), ("여러 개", "A, B")),
+                (["A"], ["A"], (), ("IAC 버스가 꺼져", "Audio MIDI 설정", "연결된 출력: A")),
+                ([], [], ("AI In", "버스 2"), ("IAC 버스가 꺼져", "연결된 입력: 없음")),
+                ([ai], [ai], ("AI In", "버스 2"), ('"버스 2" IAC 버스를 찾지', ai)),
+                (["A", bus], [bus], ("Z",), ('"Z"에 맞는 입력', "A, " + bus))):
+            with self.subTest(words[0]), mock.patch.object(sys, "stdin", io.StringIO()), self.assertRaises(SystemExit) as e:
+                s.choose_ports(ins, outs, *names)
+            for w in words:
+                self.assertIn(w, str(e.exception))
+
+    @unittest.skipUnless(mido, "mido missing")
+    def test_any_way_to_stop_ends_the_notes_and_saves(self):
+        """`play` in a process of its own; the solo notes last 2.8 s, so some sound when the signal comes."""
+        for signals in ([signal.SIGINT] * 4, [signal.SIGHUP, signal.SIGINT], [signal.SIGTERM]):
+            with self.subTest([x.name for x in signals]), tempfile.TemporaryDirectory() as d:
+                p = subprocess.Popen([sys.executable, "-W", "ignore", os.path.abspath(__file__), "player", d], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                try:
+                    self.assertTrue(any("다섯 음" in x for x in p.stdout))
+                    for x in signals:
+                        p.send_signal(x)
+                        time.sleep(0.05)
+                    rest = p.stdout.read()
+                    self.assertEqual(p.wait(20), 0, rest)
+                finally:
+                    p.kill()
+                    p.stdin.close()
+                    p.stdout.close()
+                session, = (json.load(open(os.path.join(d, f))) for f in os.listdir(d))
+                self.assertGreaterEqual(len(session["right"]), 5)
+                self.assertIn(f"보낸 음 {len(session['right'])} 남은 음 0", rest)
+                self.assertEqual(session["left"][0][2], 48)
 
     def test_live_loop_with_a_virtual_clock(self):
         now = [0]
@@ -519,5 +641,33 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(fed[-20:], played[-20:])          # what the model believes it played is what was played
 
 
+def player(folder):
+    """What test_any_way_to_stop_ends_the_notes_and_saves runs: `play` with stand-in ports until it is stopped."""
+    class Out(Port):
+        begun = 0
+
+        def send(self, msg):
+            super().send(msg)
+            self.begun += msg.type == "note_on"
+            if msg.type == "note_on" and self.begun == 5:
+                print("다섯 음", flush=True)
+
+    def model(*_, **__):
+        m = Fake()
+        m.vocab = [t if t[0] != "dur" else ("dur", t[1] + 2600) for t in m.vocab]
+        m.id = {t: i for i, t in enumerate(m.vocab)}
+        return m
+
+    def open_input(name, callback):
+        threading.Timer(0.05, callback, [on(48)]).start()
+        return Port()
+    out = Out()
+    with mock.patch.multiple(mido, open_output=lambda name: out, open_input=open_input, get_input_names=lambda: ["Keys"],
+                             get_output_names=lambda: ["IAC 버스 2"]), mock.patch.multiple(
+            s, MlxModel=model, SESSIONS=folder), mock.patch.object(time, "time", lambda: 2):
+        s.play("", "", "auto", "auto", 8, 1, "1/1/0/70")
+    print("보낸 음", out.begun, "남은 음", len(out.hanging()), flush=True)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    player(sys.argv[2]) if sys.argv[1:2] == ["player"] else unittest.main()
