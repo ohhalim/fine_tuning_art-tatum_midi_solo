@@ -19,6 +19,7 @@ import json
 import os
 import queue
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -178,6 +179,32 @@ class MlxModel:
 
 
 # ---------- the plan
+
+class Awake:
+    """While playing, another process gives the GPU tiny products without a gap. The model works in bursts, and between them the
+    GPU slows down: a call for one token took 19 ms, and 7 ms with this, always the same (section 73). A single product at a
+    time leaves gaps and does not help, so the next one is always waiting. It ends with this process, however that ends."""
+    WORK = """
+import os, sys
+import mlx.core as mx
+a, wait = mx.random.normal((128, 128)).astype(mx.float16), []
+while os.getppid() == int(sys.argv[1]):
+    for _ in range(200):
+        wait.append(a @ a)
+        mx.async_eval(wait[-1])
+        if len(wait) > 1:
+            mx.eval(wait.pop(0))
+"""
+
+    def __enter__(self):
+        self.p = subprocess.Popen([sys.executable, "-c", self.WORK, str(os.getpid())], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return self
+
+    def __exit__(self, *_):
+        self.p.terminate()
+        self.p.wait()
+
 
 def temps(x):
     """"0.9", "0.9/0.6" or "0.9/0.6/0/70/20": randomness of the notes, of their onsets, gain of the beat lock (offline
@@ -750,7 +777,9 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
                 inbox.put(a)
         plan, seconds = Plan(m, seed=k + 1000 * int(seed), temp=temp), (h.PROMPT_MS + h.GEN_MS) / 1000
         if ms == "-":
-            played, log = run(plan, feed, seconds, lambda *_: None)
+            with Awake():
+                time.sleep(1)
+                played, log = run(plan, feed, seconds, lambda *_: None)
         else:
             played, log = run_virtual(plan, acts, seconds, call_cost(ms, 997 * (k + 100 * int(seed))))
         played = [[p[0] - plan.hold, *p[1:]] for p in played]
@@ -1049,7 +1078,8 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
         raise KeyboardInterrupt
     before = [signal.signal(x, end) for x in stops]
     try:
-        _, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right, wait=True)
+        with Awake():
+            _, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right, wait=True)
     finally:
         ignore()
         out.close()

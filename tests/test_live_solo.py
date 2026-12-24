@@ -521,6 +521,27 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(torch.allclose(s.guided(torch, own, other, rh, 0.0), own))
         self.assertTrue(torch.allclose(s.guided(torch, own, own, rh, 2.0), own))
 
+    def test_the_gpu_load_ends_with_the_player(self):
+        with mock.patch.object(s.Awake, "WORK", "import os, sys, time\nwhile os.getppid() == int(sys.argv[1]): time.sleep(0.01)"):
+            with s.Awake() as a:
+                time.sleep(0.3)
+                self.assertIsNone(a.p.poll())
+            self.assertIsNotNone(a.p.poll())
+            with self.assertRaises(KeyboardInterrupt), s.Awake() as a:
+                raise KeyboardInterrupt
+            self.assertIsNotNone(a.p.poll())
+            code = (f"import sys, os; sys.path[:0] = [{os.path.dirname(s.__file__)!r}]\nimport live_solo as s\n"
+                    f"s.Awake.WORK = {s.Awake.WORK!r}\nprint(s.Awake().__enter__().p.pid, flush=True)\nos._exit(1)")
+            pid = int(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout)      # a crash
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("still running")
+
     def test_recorded_calls_as_a_clock(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "calls.json")
