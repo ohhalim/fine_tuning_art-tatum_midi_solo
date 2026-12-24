@@ -105,13 +105,6 @@ def chords_of(temp):
     return a if len(a) > 1 else a[0]
 
 
-def ahead_of(temp):
-    """Thirteenth value of the temperature string (live only): 1 to plan the right hand around a left-hand attack the model
-    expects, see Plan.event; 0 when absent."""
-    t = str(temp).split("/")
-    return int(t[12]) if len(t) > 12 else 0
-
-
 def setting(weights):
     """The temperature string a model is played with: temp.txt in the folder of its weights, else TEMP. It stays with the
     weights, so choosing another model or going back to the last one brings the right string along."""
@@ -211,7 +204,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth: see `chords_of`; thirteenth: see `ahead_of`.
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth: see `chords_of`.
     The first two may be pairs like "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
     t = [tuple(float(v) for v in a.split("-")) if "-" in a else float(a) for a in str(x).split("/")]
     return t[0], t[1] if len(t) > 1 else max(t[0]) if isinstance(t[0], tuple) else t[0], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
@@ -241,7 +234,7 @@ class Plan:
 
     def __init__(self, model, seed=0, temp="1.0"):
         self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
-        self.phrase, self.chords, self.ahead = phrase_of(temp), chords_of(temp), ahead_of(temp)
+        self.phrase, self.chords = phrase_of(temp), chords_of(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -251,12 +244,10 @@ class Plan:
         self.open = None                               # last right-hand note while it is not known whether its chord goes on
         self.ev = []                                   # [note, tokens fed before it, segment before it]
         self.next = None                               # (time, token) already drawn but beyond the horizon; token None: silence until then
-        self.ghost = None                              # a left-hand note that is expected, not played, and the log-probabilities before it
-        self.now = 0                                   # everything the left hand did before this time has been heard
         self.rebuild([], 0)
 
     def rebuild(self, notes, t0):
-        self.t0, self.seg, self.low, self.ev, self.next, self.ghost = t0, 0, t0, [], None, None
+        self.t0, self.seg, self.low, self.ev, self.next = t0, 0, t0, [], None
         self.m.reset()
         self.logp = self.m.feed([("prefix", "instrument", "piano"), ("prefix", "genre", "jazz"), "<S>"])
         self.put(notes)
@@ -276,15 +267,14 @@ class Plan:
         """New left-hand notes: cut the plan back to the first of them, write them in, keep what is about to sound
         (within KEEP ms, or before `sure`, the earliest time a replacement could be ready, or already `moved` onto them)."""
         t, self.next = min(n[0] for n in notes), None
-        first = next((i for i, e in enumerate(self.ev) if e[0][0] > t or self.expected(e[0]) or (self.snap and e[0][0] == t and e[0][4])
+        first = next((i for i, e in enumerate(self.ev) if e[0][0] > t or (self.snap and e[0][0] == t and e[0][4])
                       or any(e[0] is n for n in moved)), len(self.ev))
         back, self.ev = self.ev[first:], self.ev[:first]
         n, at, seg = self.ev[-1] if self.ev else ([self.t0], 0, 0)
         self.seg = max(seg, (n[0] - self.t0) // 10 * 10 // h.SEG)      # a <T> written ahead of its time goes too, or the
         self.m.cut(at + 3 + self.seg - seg)                            # model would read these notes 5 s too late
         stay = max(t + self.keep, sure)
-        keep = [e[0] for e in back if (not e[0][4] or e[0][0] <= stay) and not self.expected(e[0])]
-        self.ghost = None                              # what came is written in the place of what was expected
+        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
         if any(e[0] is self.open for e in back) and not any(n is self.open for n in keep):
             self.open = None
         self.low = self.ev[-1][0][0] if self.ev else self.t0
@@ -292,24 +282,13 @@ class Plan:
         self.low = max(self.low, t)
         return [e[0] for e in back if e[0][4] and not any(e[0] is k for k in keep)]
 
-    def expected(self, n):
-        return self.ghost is not None and n is self.ghost[0]
-
-    def forget(self):
-        """The left-hand note that was expected did not come: write what follows it again without it."""
-        i = next(i for i, e in enumerate(self.ev) if self.expected(e[0]))
-        (_, at, self.seg), back = self.ev[i], [e[0] for e in self.ev[i + 1:]]
-        self.logp, self.next, self.ev, self.ghost = self.ghost[1], None, self.ev[:i], None
-        self.m.cut(at)
-        self.put(back)
-
     def alone(self, s):
         """A note at `s` would add to a right-hand chord that does not sound with the left hand."""
         near = [e[0] for e in self.ev[-12:] if abs(e[0][0] - s) <= 30]
         return any(n[4] and n[0] == s for n in near) and all(n[4] for n in near)
 
     def warm(self, temp):
-        return h.heat(temp, (e[0][0] for e in reversed(self.ev) if not e[0][4] and not self.expected(e[0])), self.low)
+        return h.heat(temp, (e[0][0] for e in reversed(self.ev) if not e[0][4]), self.low)
 
     def step(self, until, floor=0, emit=None, chord=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
@@ -333,7 +312,7 @@ class Plan:
     def event(self, m, S, until, emit):
         """One draw of `step`: a note, None at the horizon, True when another draw is needed."""
         if self.phrase:
-            on = [(e[0][0], e[0][4]) for e in self.ev if not self.expected(e[0])]
+            on = [(e[0][0], e[0][4]) for e in self.ev]
             self.low = max(self.low, h.breath([t for t, r in on if r], [t for t, r in on if not r], self.phrase))
         if self.low >= until or (self.next and self.next[0] > until):
             return None                             # what comes next is known and lies beyond the horizon
@@ -347,11 +326,8 @@ class Plan:
             lo = max(0, -(-(self.low - seg0) // 10) * 10)
             if lo < S:
                 prev = self.ev[-1][0][0] if self.ev else seg0
-                chord = self.chord
-                if chord is None and self.ghost and self.low <= self.ghost[0][0] + CHORD_MS:
-                    chord = self.ghost[0][0] + CHORD_MS + 10      # one note stands for the whole chord that is expected
                 tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
-                                         self.gen, self.warm(self.temp), 4, self.warm(self.otemp), None if chord is None else chord - seg0)
+                                         self.gen, self.warm(self.temp), 4, self.warm(self.otemp), None if self.chord is None else self.chord - seg0)
                 s, self.open = None if s is None else s + seg0, None
         if s is None or tok is None:                # nothing in the rest of this segment
             if seg0 + S > until:
@@ -360,16 +336,6 @@ class Plan:
             self.logp = m.feed(["<T>"])
             self.seg += 1
             self.low = max(self.low, seg0 + S)
-            return True
-        if self.ahead and tok[0] == h.INST[0] and self.now <= s <= until and not self.ghost and self.chord is None:
-            # The model expects the left hand here. Skipping such a note, as below, also skipped the right-hand note that goes
-            # with it, so nothing was ready when the left hand did strike. It is taken as played until the left hand plays or
-            # its time has passed: a right-hand note planned with it then sounds with the key (Live.key_down).
-            d = m.vocab[h.draw(m.torch, m.feed([("onset", (s - self.t0) % S)]), self.durs, self.gen)][1]
-            self.logp = m.feed([("dur", d)])
-            self.ghost = [s, s + d, tok[1], tok[2], 0], keep
-            self.ev.append([self.ghost[0], mark, self.seg])
-            self.low = s
             return True
         again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
         if self.chords != 1 and not again and tok[0] == h.INST[1] and self.alone(s):
@@ -404,7 +370,7 @@ class Plan:
         """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did."""
         if self.m.n < CAP:
             return False
-        notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS and not self.expected(e[0])]
+        notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
         low = self.low
         self.rebuild(notes, min([n[0] for n in notes] + [now]) // 10 * 10)
         self.low = max(self.low, low)
@@ -515,8 +481,6 @@ class Live:
             t = time.perf_counter()
             if self.plan.trim(now):
                 self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
-            elif self.plan.ghost and now > self.plan.ghost[0][0] + self.plan.join + 10:
-                self.plan.forget()
         # the part of a reaction already spent on hearing the left hand is not waited for again
         floor = max(now + 10, start + self.lead(reacting))
         if self.plan.snap:
@@ -526,7 +490,6 @@ class Live:
                 # but its chord may go on. 30 ms of computing after the first note the floor had passed it, the second note was
                 # not allowed, and the model went on as after a single note, with more and closer attacks
                 floor = min(floor, n[0])
-        self.plan.now = now
         n = self.plan.step(now + self.look, floor, self.add)
         if n is not None:
             self.cost[reacting].append(self.clock() - start)
