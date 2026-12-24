@@ -268,9 +268,10 @@ class LiveSoloTest(unittest.TestCase):
                       key=lambda a: a[1])
         p, places = s.Plan(Pairs(), seed=1, temp="1/1/0/0/0/0/0/60/30"), {}
         out, _ = s.run_virtual(p, acts, 9, s.call_cost(cost))
-        self.assertLessEqual(max(x[0] - x[1] - 30 for x in out), s.LATE_MS)
         for x in out:
             places.setdefault(x[1], []).append(x[0])
+        self.assertLess(max(v[0] - at - 30 for at, v in places.items()), s.LATE_MS)         # an attack is on time
+        self.assertLessEqual(max(v[-1] - v[0] for v in places.values()), s.ROLL_MS)         # and its chord stays together
         self.assertEqual(sorted((x[1], x[3]) for x in out if x[1] < 8000), sorted((e[0][0], e[0][2]) for e in p.ev if e[0][4] and e[0][0] < 8000))
         return {t: v for t, v in places.items() if t < 8000}
 
@@ -282,6 +283,19 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(len(answers), 13)
         self.assertGreaterEqual(sum(len(v) == 2 and v[1] - v[0] <= s.CHORD_MS for v in answers), 10)
 
+    def test_a_chord_that_joins_the_left_hand_stays_a_chord(self):
+        """Its first note was about to sound and is moved onto the key; the second one was not known yet."""
+        acts = sorted([(k, t + d, p, 70) for t in range(500, 9000, 430) for k, d, p in (("on", 0, 45), ("on", 9, 50), ("off", 300, 45), ("off", 300, 50))],
+                      key=lambda a: a[1])
+        whole = beats = 0
+        for seed in range(4):
+            out, _ = s.run_virtual(s.Plan(Pairs(), seed=seed, temp="1/1/0/70/0/0/0/60/30"), acts, 9, s.call_cost("9.5,12.8,35,37"))
+            for t in range(500, 8000, 430):
+                n = sum(x[1] == t for x in out)
+                whole, beats = whole + (n == 2), beats + (n > 0)
+        self.assertGreater(beats, 50)
+        self.assertGreater(whole / beats, 0.9)
+
     def test_a_chord_note_that_comes_too_late_is_dropped(self):
         """On a slower machine the second note is ready more than LATE_MS after its place: it neither sounds nor stays in the
         context, and no other note takes its place shortly after."""
@@ -291,6 +305,14 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(all(len(v) == 1 for v in answers))
         on = sorted(got)
         self.assertFalse([(a, b) for a, b in zip(on, on[1:]) if b - a < 100])
+
+    def test_a_note_taken_back_has_no_chord_to_finish(self):
+        p = s.Plan(Fake(), seed=3, temp="1/1/0/70/0/0/0/60/30")
+        n = next(n for n in (p.step(t + 500, t) for t in range(1000, 30000, 200)) if n)
+        self.assertIs(p.open, n)
+        p.left([[n[0] - 200, n[0], 48, 60, 0]])
+        self.assertNotIn(n, [e[0] for e in p.ev])
+        self.assertIsNone(p.open)
 
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)

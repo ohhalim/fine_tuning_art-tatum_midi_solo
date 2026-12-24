@@ -32,6 +32,7 @@ TEMP = "0.9/0.6/0/70"             # TWO_HAND_OVERFIT.md, sections 16 and 30
 CHORD_MS = 30                     # left-hand notes this close are one chord and are written at its first onset
 HELD_MS = 500                     # assumed length of a left-hand note that is still down
 LATE_MS = 50                      # a right-hand note that would sound later than this after its place is not played
+ROLL_MS = 40         # but the notes of a chord may follow its first one by this much: in recorded solos the slowest tenth spreads 36 ms or more
 
 
 # ---------- weights and model
@@ -238,6 +239,8 @@ class Plan:
         self.m.cut(at + 3 + self.seg - seg)                            # model would read these notes 5 s too late
         stay = max(t + self.keep, sure)
         keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
+        if any(e[0] is self.open for e in back) and not any(n is self.open for n in keep):
+            self.open = None
         self.low = self.ev[-1][0][0] if self.ev else self.t0
         self.put([n for n in keep + list(notes) if n[0] >= self.t0])
         self.low = max(self.low, t)
@@ -340,10 +343,14 @@ class Live:
         self.chord = -1000                                 # onset of the chord being played
         self.quiet = False                                 # the first answer to a chord is not stopped by the rest of it
         self.answered = -1000                              # onset of the last chord the right hand had a chance to answer
+        self.struck = -1000, -1000                         # last right-hand attack: its place, and when its first note sounds
         plan.stop = lambda: self.waiting and not self.quiet
         self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
         self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
-        self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0}
+        self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0,
+                    "answer_ms": [], "refused": 0, "roll_ms": []}
+        # late: attacks after their place. answer_ms: react_ms of the turns that gave a note. roll_ms: how long after the first
+        # note of its chord a note sounds
 
     def lead(self, reacting):
         """How far ahead a new note must lie: what such a turn usually takes. Asking for the slow end instead left a hole
@@ -404,15 +411,20 @@ class Live:
             heard = min(n[0] for n in got) if heard is None else heard
             if self.plan.snap and heard != self.answered:
                 self.answered, first = heard, [n for n in got if n[0] == heard]
-                if not self.write(first, start):       # nothing was about to sound with this chord
-                    # the right hand answers what has arrived of the chord; its later notes wait until that is done
-                    self.quiet = True
-                    self.plan.step(heard + self.plan.snap, heard, self.add, heard + CHORD_MS + 10)
+                moved = self.write(first, start)
+                self.quiet = True
+                if moved:                              # a note about to sound sounds with this chord
+                    self.plan.open, self.struck = moved[-1], (heard, heard + self.plan.hold)
+                else:                                  # the right hand answers what has arrived of the chord
+                    a = self.plan.step(heard + self.plan.snap, heard, self.add, heard + CHORD_MS + 10)
                     self.log["react_ms"].append(self.clock() - heard)
-                    # the rest of its own chord comes before the later notes are read: after them it would be too late
-                    while (n := self.plan.open) and self.plan.step(n[0] + CHORD_MS, n[0], self.add, heard + CHORD_MS + 10):
-                        pass
-                    self.quiet = False
+                    if a is not None:
+                        self.log["answer_ms"].append(self.log["react_ms"][-1])
+                # the rest of its own chord comes before the later notes of the left hand are read: after them it would be too
+                # late. Chords are written from the bottom, so what is lost is the melody note on top
+                while (n := self.plan.open) and self.plan.step(n[0] + CHORD_MS, n[0], self.add, heard + CHORD_MS + 10):
+                    pass
+                self.quiet = False
                 got = [n for n in got if n[0] != heard]
             if got:
                 self.write(got, start)
@@ -427,7 +439,7 @@ class Live:
         if self.plan.snap:
             # only the answer above may use all of SNAP: a second note right after it that is placed that far back sounds late
             floor, n = max(now - (self.plan.hold or self.plan.snap), heard or 0), self.plan.open
-            if n and now - n[0] - self.plan.hold < LATE_MS:
+            if n and now < self.limit(n[0]):
                 # but its chord may go on. 30 ms of computing after the first note the floor had passed it, the second note was
                 # not allowed, and the model went on as after a single note, with more and closer attacks
                 floor = min(floor, n[0])
@@ -473,17 +485,28 @@ class Live:
         self.add(n)
         return n is not None
 
+    def limit(self, at):
+        """Until when a note that belongs at `at` may still sound."""
+        place, sounds = self.struck
+        return max(at + self.plan.hold + LATE_MS, sounds + ROLL_MS if 0 <= at - place <= CHORD_MS else 0)
+
     def add(self, n):
-        """A planned note goes to the player. False: it would sound more than LATE_MS after its place and is refused."""
+        """A planned note goes to the player. False: it would sound too late, see `limit`, and is refused."""
         if n is None:
             return
-        late = self.clock() - n[0] - self.plan.hold
-        if self.plan.snap and late >= LATE_MS:
+        now = self.clock()
+        if self.plan.snap and now >= self.limit(n[0]):
+            self.log["refused"] += 1
             return False
         self.log["notes"] += 1
-        if late > 0:
-            self.log["late"] += 1
-            self.log["late_ms"].append(late)
+        late = now - n[0] - self.plan.hold
+        if 0 <= n[0] - self.struck[0] <= CHORD_MS:
+            self.log["roll_ms"].append(max(0, now - self.struck[1]))
+        else:
+            self.struck = n[0], max(now, n[0] + self.plan.hold)
+            if late > 0:
+                self.log["late"] += 1
+                self.log["late_ms"].append(late)
         with self.lock:
             self.future.append(n)
 
@@ -661,10 +684,12 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
                      "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "late_ms": log["late_ms"], "planned": log["notes"],
+                     "answer": stats(log["answer_ms"]), "refused": log["refused"], "roll_ms": log["roll_ms"],
                      "send_delay": stats([p[0] - p[1] for p in played]),
                      "plan_at": [p[1] + t0 for p in played if p[0] >= h.PROMPT_MS]})
         json.dump(rows, open(out, "w"))
-        print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"], flush=True)
+        print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"],
+              "refused", log["refused"], flush=True)
 
 
 SESSIONS = "/Users/ohhalim/git_box/live_solo_sessions"
@@ -891,7 +916,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
 
     def save(log):
         write_session(path, weights=weights, temp=temp, left=list(heard), right=[[t, *n] for t, n in list(right)], marks=marks,
-                      react=stats(log["react_ms"]), late=log["late"], echo=echo.dropped)
+                      react=stats(log["react_ms"]), late=log["late"], refused=log.get("refused"), echo=echo.dropped)
 
     def feed(inbox, clock, stop):
         def listen():
@@ -959,7 +984,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
         save(log)
         for x, f in zip(stops, before):
             signal.signal(x, f)
-    print("notes", len(right), "react", stats(log["react_ms"]), "late", log["late"], path)
+    print("notes", len(right), "react", stats(log["react_ms"]), "late", log["late"], "refused", log.get("refused"), path)
 
 
 if __name__ == "__main__":
