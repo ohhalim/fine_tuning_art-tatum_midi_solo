@@ -296,6 +296,24 @@ class LiveSoloTest(unittest.TestCase):
         self.assertGreater(beats, 50)
         self.assertGreater(whole / beats, 0.9)
 
+    def test_fewer_chords_away_from_the_left_hand(self):
+        """Only chords that do not sound with the left hand lose notes, and only while the left hand is busy."""
+        def share(value, every):
+            acts = sorted([(k, t + d, p, 70) for t in range(300, 20000, every) for k, d, p in (("on", 0, 45), ("off", 200, 45))], key=lambda a: a[1])
+            out, _ = s.run_virtual(s.Plan(Pairs(), seed=2, temp="1/1/0/0/0/0/0/60/30/0/0" + value), acts, 20, s.call_cost("9.5,12.8,35,37"))
+            n = {}
+            for x in out:
+                if x[1] > 6000:
+                    n[x[1]] = n.get(x[1], 0) + 1
+            on, off = [[v > 1 for t, v in n.items() if (t % every == 300) == w] for w in (True, False)]
+            return sum(on) / len(on), sum(off) / len(off)
+        self.assertGreater(share("", 500)[1], 0.9)
+        on, off = share("/0-1", 500)
+        self.assertGreater(on, 0.9)
+        self.assertEqual(off, 0)
+        self.assertGreater(share("/0-1", 1200)[1], 0.9)
+        self.assertEqual([s.chords_of(t) for t in ("1/1", "1/1/0/0/0/0/0/0/0/0/0/0.3", "1/1/0/0/0/0/0/0/0/0/0/0.3-1")], [1, 0.3, (0.3, 1)])
+
     def test_a_chord_note_that_comes_too_late_is_dropped(self):
         """On a slower machine the second note is ready more than LATE_MS after its place: it neither sounds nor stays in the
         context, and no other note takes its place shortly after."""

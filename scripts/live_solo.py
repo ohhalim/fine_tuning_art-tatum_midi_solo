@@ -95,6 +95,15 @@ def phrase_of(temp):
     return int(t[10]) if len(t) > 10 else 0
 
 
+def chords_of(temp):
+    """Twelfth value of the temperature string (live only): the chance that a right-hand chord which does not sound with the
+    left hand gets each further note the model wants to add, 1 when absent. "0.3-1" follows how often the left hand strikes,
+    see two_hand.heat: most recordings the model learned from are slow and full of chords, fast ones have half as many."""
+    t = str(temp).split("/")
+    a = tuple(float(v) for v in t[11].split("-")) if len(t) > 11 else (1.0,)
+    return a if len(a) > 1 else a[0]
+
+
 def setting(weights):
     """The temperature string a model is played with: temp.txt in the folder of its weights, else TEMP. It stays with the
     weights, so choosing another model or going back to the last one brings the right string along."""
@@ -168,7 +177,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`.
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth: see `chords_of`.
     The first two may be pairs like "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
     t = [tuple(float(v) for v in a.split("-")) if "-" in a else float(a) for a in str(x).split("/")]
     return t[0], t[1] if len(t) > 1 else max(t[0]) if isinstance(t[0], tuple) else t[0], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
@@ -198,7 +207,7 @@ class Plan:
 
     def __init__(self, model, seed=0, temp="1.0"):
         self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
-        self.phrase = phrase_of(temp)
+        self.phrase, self.chords = phrase_of(temp), chords_of(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -245,6 +254,11 @@ class Plan:
         self.put([n for n in keep + list(notes) if n[0] >= self.t0])
         self.low = max(self.low, t)
         return [e[0] for e in back if e[0][4] and not any(e[0] is k for k in keep)]
+
+    def alone(self, s):
+        """A note at `s` would add to a right-hand chord that does not sound with the left hand."""
+        near = [e[0] for e in self.ev[-12:] if abs(e[0][0] - s) <= 30]
+        return any(n[4] and n[0] == s for n in near) and all(n[4] for n in near)
 
     def warm(self, temp):
         return h.heat(temp, (e[0][0] for e in reversed(self.ev) if not e[0][4]), self.low)
@@ -297,6 +311,12 @@ class Plan:
             self.low = max(self.low, seg0 + S)
             return True
         again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
+        if self.chords != 1 and not again and tok[0] == h.INST[1] and self.alone(s):
+            more = self.warm(self.chords)
+            if more < 1 and float(m.torch.rand(1, generator=self.gen)) >= more:
+                m.cut(mark)
+                self.logp, self.low = keep, s + 10          # the chord ends here
+                return True
         if tok[0] == h.INST[0] or again or s > until:
             m.cut(mark)
             self.logp = keep
@@ -348,8 +368,8 @@ class Live:
         self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
         self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
         self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0,
-                    "answer_ms": [], "refused": 0, "roll_ms": []}
-        # late: attacks after their place. answer_ms: react_ms of the turns that gave a note. roll_ms: how long after the first
+                    "answer_ms": [], "refused": 0, "cut": 0, "roll_ms": []}
+        # late: attacks after their place, refused: attacks not played, cut: further notes of a chord not played. answer_ms: react_ms of the turns that gave a note. roll_ms: how long after the first
         # note of its chord a note sounds
 
     def lead(self, reacting):
@@ -496,7 +516,7 @@ class Live:
             return
         now = self.clock()
         if self.plan.snap and now >= self.limit(n[0]):
-            self.log["refused"] += 1
+            self.log["cut" if 0 <= n[0] - self.struck[0] <= CHORD_MS else "refused"] += 1
             return False
         self.log["notes"] += 1
         late = now - n[0] - self.plan.hold
@@ -684,7 +704,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
         rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
                      "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
                      "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "late_ms": log["late_ms"], "planned": log["notes"],
-                     "answer": stats(log["answer_ms"]), "refused": log["refused"], "roll_ms": log["roll_ms"],
+                     "answer": stats(log["answer_ms"]), "refused": log["refused"], "cut": log["cut"], "roll_ms": log["roll_ms"],
                      "send_delay": stats([p[0] - p[1] for p in played]),
                      "plan_at": [p[1] + t0 for p in played if p[0] >= h.PROMPT_MS]})
         json.dump(rows, open(out, "w"))
