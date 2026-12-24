@@ -213,6 +213,23 @@ class LiveSoloTest(unittest.TestCase):
             want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
             self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
 
+    def test_live_solo_breathes_until_the_next_chord(self):
+        acts = [(k, t + d, p, 70) for t in range(0, 20000, 2500) for k, d, p in (("on", 0, 48), ("on", 7, 52), ("off", 2000, 48), ("off", 2000, 52))]
+        breathless = [0, 0]                                    # nine attacks with neither a rest nor a chord among them
+        for i, phrase in enumerate((0, 8)):
+            for seed in range(5, 9):
+                p = s.Plan(Fake(), seed=seed, temp=f"1.0/1.0/0/70/0/0/0/60/0/0/{phrase}")
+                s.run_virtual(p, acts, 20, lambda n: 5)
+                on = sorted(e[0][0] for e in p.ev if e[0][4])
+                on = [t for k, t in enumerate(on) if not k or t - on[k - 1] > 30]
+                for k in range(8, len(on)):
+                    run = on[k - 8:k + 1]
+                    breathless[i] += all(y - x <= 350 for x, y in zip(run, run[1:])) and not any(
+                        a[0] == "on" and run[0] < a[1] <= run[-1] for a in acts)
+        self.assertGreater(breathless[0], 5)
+        self.assertEqual(breathless[1], 0)
+        self.assertEqual(s.phrase_of("0.9/0.6"), 0)
+
     def test_hold_gives_time_to_answer(self):
         """With both hands sounding 40 ms later, the same slow machine plays fewer late notes, none before its place + 40."""
         acts = [(k, t + d, p, 70) for t in range(0, 12000, 500) for k, d, p in (("on", 0, 45), ("off", 300, 45))]
@@ -334,6 +351,21 @@ class LiveSoloTest(unittest.TestCase):
         plan.put([[t, t + 200, 48, 60, 0] for t in range(0, 6000, 400)])
         self.assertAlmostEqual(plan.warm(plan.temp), 0.7)
         self.assertAlmostEqual(plan.warm(plan.otemp), 0.6)
+
+    def test_offline_solo_sees_the_left_hand_as_it_is_heard(self):
+        notes = [[t, t + 900, 48, 60, 0] for t in range(0, 6000, 1000)] + [[6000, 14000, 50, 60, 0], [14000, 15000, 52, 60, 0]]
+        seen = []
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stdout(io.StringIO()), mock.patch.object(s, "MlxModel"), \
+                mock.patch.object(h, "eval_windows", lambda songs: [(songs[0], 8000)]), \
+                mock.patch.object(h, "generate", lambda m, prompt, left, *a, **k: seen.append((prompt, left)) or []):
+            with open(t + "/songs.json", "w") as f:
+                json.dump([{"title": "a", "notes": notes}], f)
+            s.gen("repo", "w", t + "/songs.json", t + "/out.json")
+            with open(t + "/out.json") as f:
+                self.assertEqual(json.load(f)[0]["left"], [[14000, 15000, 52, 60, 0]])       # the score still uses what was played
+        prompt, left = seen[0]
+        self.assertEqual([n[:2] for n in prompt[-2:]], [[5000, 5900], [6000, 6900]])         # not 14000: nobody knows that at 8000
+        self.assertEqual(left[0][:2], [14000, 14900])
 
     def test_setting_lies_next_to_the_weights(self):
         with tempfile.TemporaryDirectory() as t:

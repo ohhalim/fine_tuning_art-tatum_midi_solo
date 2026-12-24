@@ -86,6 +86,12 @@ def guide_of(temp):
     return float(t[9]) if len(t) > 9 else 0.0
 
 
+def phrase_of(temp):
+    """Eleventh value of the temperature string: attacks after which the right hand breathes (two_hand.breath), 0 = never."""
+    t = str(temp).split("/")
+    return int(t[10]) if len(t) > 10 else 0
+
+
 def setting(weights):
     """The temperature string a model is played with: temp.txt in the folder of its weights, else TEMP. It stays with the
     weights, so choosing another model or going back to the last one brings the right string along."""
@@ -159,7 +165,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`.
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`.
     The first two may be pairs like "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
     t = [tuple(float(v) for v in a.split("-")) if "-" in a else float(a) for a in str(x).split("/")]
     return t[0], t[1] if len(t) > 1 else max(t[0]) if isinstance(t[0], tuple) else t[0], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
@@ -189,6 +195,7 @@ class Plan:
 
     def __init__(self, model, seed=0, temp="1.0"):
         self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
+        self.phrase = phrase_of(temp)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -259,6 +266,9 @@ class Plan:
 
     def event(self, m, S, until, emit):
         """One draw of `step`: a note, None at the horizon, True when another draw is needed."""
+        if self.phrase:
+            on = [(e[0][0], e[0][4]) for e in self.ev]
+            self.low = max(self.low, h.breath([t for t, r in on if r], [t for t, r in on if not r], self.phrase))
         if self.low >= until or (self.next and self.next[0] > until):
             return None                             # what comes next is known and lies beyond the horizon
         mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
@@ -584,8 +594,10 @@ def gen(repo, weights, data_json, out, bits=8, start="lh", every=1, temp=1.0, se
         part = [n for n in s["notes"] if t0 <= n[0] < end]
         prompt = [n for n in part if n[0] < mid and (start == "both" or not n[4])]
         left = [n for n in part if n[0] >= mid and not n[4]]
-        real_left, left = left, heard_lengths(left, [n for n in prompt if not n[4]])
-        new = h.generate(m, prompt, left, t0, end, seed=k + 1000 * int(seed), temp=T[0], otemp=T[1], gain=T[2], join=T[3], rehear=T[4])
+        # the true length of a chord still held when the solo starts would tell when the next one comes
+        lh = [n for n in prompt if not n[4]]
+        real_left, left, prompt = left, heard_lengths(left, lh), h.order([n for n in prompt if n[4]] + heard_lengths(lh))
+        new = h.generate(m, prompt, left, t0, end, seed=k + 1000 * int(seed), temp=T[0], otemp=T[1], gain=T[2], join=T[3], rehear=T[4], phrase=phrase_of(temp))
         rows.append({"item": k, "title": s["title"], "t0": t0, "prompt": prompt, "left": real_left, "gen": new,
                      "real": [n for n in part if n[0] >= mid and n[4]]})
         json.dump(rows, open(out, "w"))

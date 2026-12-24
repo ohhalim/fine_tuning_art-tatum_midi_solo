@@ -167,6 +167,7 @@ class TwoHandTest(unittest.TestCase):
         self.assertAlmostEqual(at(400), 0.7)
         self.assertAlmostEqual(at(2000), 0.9)
         self.assertAlmostEqual(at(2000, chord=(0, 10, 20, 30)), 0.9)                       # four notes, one chord
+        self.assertAlmostEqual(at(1000, chord=(0, 30, 60, 90)), at(1000))                    # a rolled chord is one chord
         self.assertTrue(0.75 < at(667) < 0.85)
         self.assertAlmostEqual(h.heat((0.7, 0.9), [], 1000), 0.9)
         busy_later = sorted([*range(0, 10000, 2000), *range(10000, 20000, 300)], reverse=True)
@@ -255,6 +256,31 @@ class TwoHandTest(unittest.TestCase):
             together[join, rehear] = hits
         self.assertGreater(together[200, 0], together[0, 0])
         self.assertGreater(together[200, 20], together[0, 0])
+
+    def test_breath_ends_a_long_phrase(self):
+        line = [k * 100 for k in range(16)]                                                  # 0 .. 1500
+        self.assertEqual(h.breath(line[:15], [], 16), 0)
+        self.assertEqual(h.breath(line, [0, 900], 16), 2300)
+        self.assertEqual(h.breath(line, [0, 900], 0), 0)
+        self.assertEqual(h.breath(line, [900, 1700], 16), 0)                                 # the next chord ends the rest
+        self.assertEqual(h.breath(line + [1700], [900, 1700], 16), 0)                        # and a new phrase has begun
+        self.assertEqual(h.breath([t + 400 * (t > 700) for t in line], [], 16), 0)           # a hole of its own counts
+        self.assertEqual(h.breath(sorted(line + [t + 10 for t in line]), [], 32), 0)         # a chord is one attack
+        self.assertEqual(h.breath([], [], 16), 0)
+
+    def test_generate_breathes_without_looking_ahead(self):
+        prompt, left = [[0, 200, 60, 60, 0]], [[t, t + 300, 61, 60, 0] for t in (4000, 9000, 9500, 14000)]
+        a = h.generate(Fake(), prompt, left, 0, 19000, seed=3, phrase=8)
+        on = sorted({n[0] for n in a})
+        on = [t for k, t in enumerate(on) if not k or t - on[k - 1] > 30]
+        for k in range(8, len(on)):
+            run = on[k - 8:k + 1]
+            if all(y - x <= 350 for x, y in zip(run, run[1:])):                              # nine without a rest: a chord let it on
+                self.assertTrue(any(run[0] < n[0] <= run[-1] for n in left), run)
+        self.assertGreater(sum(y - x > 350 for x, y in zip(on, on[1:])), 5)
+        b = h.generate(Fake(), prompt, left[:1] + [[9300, 9500, 65, 60, 0]], 0, 19000, seed=3, phrase=8)
+        self.assertEqual([n for n in a if n[0] < 9000], [n for n in b if n[0] < 9000])
+        self.assertEqual(h.generate(Fake(), prompt, left, 0, 9000, seed=3), h.generate(Fake(), prompt, left, 0, 9000, seed=3, phrase=0))
 
     def test_copy_grams_ignore_transposition(self):
         a = [[i * 100, i * 100 + 50, p, 60, 1] for i, p in enumerate((60, 62, 64, 65, 67, 69, 71, 72))]

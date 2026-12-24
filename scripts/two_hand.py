@@ -456,17 +456,35 @@ def heat(temp, left, now, span=6000, sparse=1.0, busy=2.0):
     """Randomness of the notes for this moment. A pair (b, s) follows how often the left hand struck in the last `span` ms: b
     from `busy` attacks a second on, s up to `sparse`, in between a straight line. A busy left hand leads the solo astray more
     easily and needs less randomness; over a few held chords little randomness makes it repeat itself. `left`: onsets, latest
-    first."""
+    first. What is struck within 120 ms of the first note of a chord is that chord: hands roll them."""
     if not isinstance(temp, tuple):
         return temp
-    n, last = 0, None
+    heard, n, first = [], 0, None
     for t in left:
-        if t <= now - span:
+        if t <= now - span - 120:
             break
-        if t <= now and (last is None or last - t > 50):              # the notes of one chord count once
-            n, last = n + 1, t
+        if t <= now:
+            heard.append(t)
+    for t in reversed(heard):
+        if first is None or t - first > 120:
+            n, first = n + (t > now - span), t                         # a chord counts when its first note lies in the span
     x = min(1.0, max(0.0, (n * 1000 / span - sparse) / (busy - sparse)))
     return temp[1] + (temp[0] - temp[1]) * x
+
+
+def breath(right, left, limit, rest=800, gap=350):
+    """Time before which the right hand starts no note, 0 when it is free. After `limit` attacks without a hole of more than
+    `gap` ms a player breathes: until the next left-hand attack, but at most `rest` ms. `right`, `left`: onsets heard or
+    planned so far, earliest first; a left-hand attack that has not been heard yet is not among them."""
+    n, last = 0, None
+    for t in right:
+        if last is not None and t - last <= 30:                       # a chord is one attack
+            continue
+        n = 1 if last is None or t - last > gap or n >= limit else n + 1
+        last = t
+    if not limit or n < limit or any(t > last for t in left):
+        return 0
+    return last + rest
 
 
 def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None, chord=None):
@@ -535,12 +553,12 @@ def joins(right, s, attack, last, join):
     return bool(join) and right and 0 <= s - attack <= join and (last is None or attack - last >= join)
 
 
-def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0, join=0, rehear=0):
+def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0, join=0, rehear=0, phrase=0):
     """Right-hand notes over `left` until t_end. A left-hand note enters only when the model's clock has reached it:
     a sampled event later than the next real left-hand onset is thrown away and the real note goes in first; a sampled
     left-hand event that did not happen only moves the lower time bound. With `join`, a right-hand note already chosen for
     up to that many ms after a left-hand attack sounds together with it, as a player's two hands do. With `rehear`, its
-    pitch is chosen again once the attack has been heard, and it sounds that many ms after it."""
+    pitch is chosen again once the attack has been heard, and it sounds that many ms after it. `phrase`: see `breath`."""
     torch = m.torch
     gen = torch.Generator().manual_seed(seed)
     start = sorted(m.rh + m.lh + [m.id["<T>"]])
@@ -571,6 +589,8 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
         if tries > 20000:
             raise RuntimeError("no progress")
         nxt = (left[i][0] - t0) // 10 * 10 if i < len(left) else t_end - t0
+        if phrase:
+            low = max(low, breath([n[0] - t0 for n in out], [(n[0] - t0) // 10 * 10 for n in left[:i]], phrase))
         mark, keep = m.n, logp
         tok = "<T>"
         if low < (seg + 1) * SEG:
@@ -616,7 +636,7 @@ def generate(m, prompt, left, t0, t_end, seed=0, temp=1.0, otemp=None, gain=0.0,
         else:
             s = min(lock.right(s, low), nxt - 10 if nxt > low else s, (seg + 1) * SEG - 10)
         lp = m.feed([("onset", s % SEG)])
-        d = m.vocab[draw(torch, lp, durs, gen)][1]
+        d = m.vocab[draw(torch, lp / warm(temp), durs, gen)][1]            # as Plan does; at 1 notes come out too long
         logp = m.feed([("dur", d)])
         out.append([t0 + s, t0 + s + d, tok[1], tok[2], 1])
         low = prev = s
