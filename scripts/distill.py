@@ -8,6 +8,11 @@ equally often. Training continues from <out dir>/last.pt if that exists. layers=
 With `guide` the teacher follows the left hand as live_solo.guided makes it do, for which it reads everything twice, the second
 time with the left hand in another key. A student that has learned the outcome reads it once and answers sooner.
 
+distill.py follow <aria repo> <base ckpt> <lora.pt> <song files, comma separated> <out dir> [updates=1000] [lr=3e-5] [guide=0.5]
+
+The same with an adapter: only `lora` is trained, and the teacher is the adapter as it was, guided. Training every weight from
+the teacher itself diverged at lr 2e-5 (section 71): next to nothing to learn, and Adam makes full-size steps of the noise.
+
 distill.py tune <aria repo> <model.safetensors> <song files, comma separated> <out dir> [updates=1000] [lr=2e-5]
 
 Trains every weight of a model of any size on the music itself (cross-entropy), for a new kind of left hand or a new player."""
@@ -95,6 +100,69 @@ class Pair:
         return (t.exp() * (t - s)).sum(-1), -t.gather(-1, y)[:, 0], -s.gather(-1, y)[:, 0]
 
 
+class Follower:
+    """An adapter that learns to say at once what the same adapter says when guided. Same surface as Pair for `heldout`."""
+
+    def __init__(self, repo, ckpt, lora, guide):
+        self.m = m = h.Model(repo, ckpt, lora)
+        m.net.model.model_config.grad_checkpoint = False
+        self.torch, self.dev, self.student, self.guide = m.torch, m.dev, m.net, guide
+        self.params = [*m.lora.parameters(), *m.vec.parameters()]
+        self.first = [p.detach().clone() for p in self.params]
+        self.other = self.torch.tensor(moved(m.vocab, m.id), device=m.dev)
+
+    def losses(self, tokens):
+        torch, net = self.torch, self.student
+        x = torch.tensor([self.m.ids(tokens)], device=self.dev)
+        now = [p.data for p in self.params]
+        for p, v in zip(self.params, self.first):
+            p.data = v
+        with torch.no_grad():
+            t = torch.log_softmax(net(torch.cat([x, self.other[x]])[:, :-1])[:, 2:].float(), -1)
+        for p, v in zip(self.params, now):
+            p.data = v
+        t = guided(torch, t[0].T, t[1].T, self.m.rh_t, self.guide).T
+        s = torch.log_softmax(net(x[:, :-1])[0, 2:].float(), -1)
+        y = x[0, 3:, None]
+        return (t.exp() * (t - s)).sum(-1), -t.gather(-1, y)[:, 0], -s.gather(-1, y)[:, 0]
+
+
+def follow(repo, ckpt, lora, files, out, updates=1000, lr=3e-5, guide=0.5):
+    updates, lr = int(updates), float(lr)
+    os.makedirs(out, exist_ok=True)
+    sets = [h.load_songs(f) for f in files.split(",")]
+    pools, held = [[s for s in x if not s["held"]] for x in sets], [s for s in sets[0] if s["held"]]
+    p, rng = Follower(repo, ckpt, lora, float(guide)), random.Random(SEED)
+    torch, opt = p.torch, p.torch.optim.Adam(p.params, lr=lr)
+    log = {"init": lora, "updates": updates, "lr": lr, "guide": float(guide), "files": files, "loss": [], "heldout": {"0": heldout(p, held)}}
+    print(0, json.dumps(log["heldout"]["0"]), flush=True)
+    p.student.train()
+    t = time.time()
+    for u in range(1, updates + 1):
+        opt.param_groups[0]["lr"] = lr * min(1.0, u / 20) * (LR_END + (1 - LR_END) * 0.5 * (1 + math.cos(math.pi * u / updates)))
+        toks, skip = window(pools[u % len(pools)], rng, True)
+        kl = p.losses(toks)[0][skip:]
+        if not len(kl):
+            continue
+        loss = kl.mean()
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        norm = torch.nn.utils.clip_grad_norm_(p.params, 1.0)
+        if not math.isfinite(loss.item()) or not math.isfinite(norm.item()):
+            raise RuntimeError(f"non-finite at {u}")
+        opt.step()
+        log["loss"].append(round(loss.item(), 4))
+        if u % 10 == 0:
+            torch.mps.empty_cache()
+        if u % 50 == 0:
+            print(u, round(sum(log["loss"][-50:]) / 50, 4), f"{(time.time() - t) / u:.2f} s/update", flush=True)
+        if u % 250 == 0 or u == updates:
+            log["heldout"][str(u)] = heldout(p, held)
+            p.m.save(os.path.join(out, f"lora_{u}.pt"))
+            print(u, json.dumps(log["heldout"][str(u)]), flush=True)
+            json.dump(log, open(os.path.join(out, "train.json"), "w"))
+
+
 def heldout(p, songs):
     """Mean of the three losses over right-hand tokens of fixed windows of held-out songs."""
     torch, tot, n = p.torch, [0.0] * 3, 0
@@ -173,4 +241,4 @@ def train(repo, weights, files, out, layers=6, updates=8000, lr=1e-4, guide=0):
 
 
 if __name__ == "__main__":
-    {"train": train, "tune": tune}[sys.argv[1]](*sys.argv[2:])
+    {"train": train, "tune": tune, "follow": follow}[sys.argv[1]](*sys.argv[2:])
