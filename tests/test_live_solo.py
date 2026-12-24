@@ -28,6 +28,26 @@ except ImportError:
 from test_two_hand import Fake
 
 
+class Pairs(Fake):
+    """Answers every left-hand note with two right-hand notes at its onset; the next right-hand note is due 250 ms later."""
+
+    def feed(self, tokens):
+        super().feed(tokens)
+        at, on, two, hand = 0, None, False, None               # last event, last right-hand onset, whether it has two notes
+        for t in self.seq:
+            if t == "<T>":
+                at, on, two = 0, None, False
+            elif t[0] in h.INST:
+                hand = t[0]
+            elif t[0] == "onset":
+                two, on, at = (two, on, t[1]) if hand == h.INST[0] else (on == t[1], t[1], t[1])
+        due, lp = at if on != at or not two else at + 250, torch.full((len(self.vocab),), -12.0)
+        lp[[i for i in self.rh if self.vocab[i] not in self.seq[-3:]] if due < h.SEG else self.id["<T>"]] = 0.0    # a chord does not repeat its pitch
+        for v in range(at, h.SEG, 10):                         # nearly always `due`, else 250 ms later
+            lp[self.id[("onset", v)]] = 0.0 if v == due else -4.0 if v == at + 250 else -14.0
+        return lp
+
+
 class Port:
     """A MIDI output that keeps what it is sent, and hands it to `back` as FL Studio's selected MIDI Out channel does."""
 
@@ -215,19 +235,16 @@ class LiveSoloTest(unittest.TestCase):
             want = [x for x in h.to_tokens([e[0] for e in p.ev], p.t0) if x[0] != "dur"]
             self.assertEqual(sorted(map(str, seq[:len(want)])), sorted(map(str, want)))
 
-    def test_live_solo_breathes_until_the_next_chord(self):
-        acts = [(k, t + d, p, 70) for t in range(0, 20000, 2500) for k, d, p in (("on", 0, 48), ("on", 7, 52), ("off", 2000, 48), ("off", 2000, 52))]
-        breathless = [0, 0]                                    # nine attacks with neither a rest nor a chord among them
+    def test_live_solo_breathes_over_a_busy_left_hand(self):
+        acts = [(k, t + d, p, 70) for t in range(0, 20000, 500) for k, d, p in (("on", 0, 48), ("on", 7, 52), ("off", 400, 48), ("off", 400, 52))]
+        breathless = [0, 0]                                    # nine attacks without a rest
         for i, phrase in enumerate((0, 8)):
             for seed in range(5, 9):
                 p = s.Plan(Fake(), seed=seed, temp=f"1.0/1.0/0/70/0/0/0/60/0/0/{phrase}")
                 s.run_virtual(p, acts, 20, lambda n: 5)
-                on = sorted(e[0][0] for e in p.ev if e[0][4])
+                on = sorted(e[0][0] for e in p.ev if e[0][4] and e[0][0] >= 6000)
                 on = [t for k, t in enumerate(on) if not k or t - on[k - 1] > 30]
-                for k in range(8, len(on)):
-                    run = on[k - 8:k + 1]
-                    breathless[i] += all(y - x <= 350 for x, y in zip(run, run[1:])) and not any(
-                        a[0] == "on" and run[0] < a[1] <= run[-1] for a in acts)
+                breathless[i] += sum(all(y - x < 350 for x, y in zip(on[k - 8:k], on[k - 7:k + 1])) for k in range(8, len(on)))
         self.assertGreater(breathless[0], 5)
         self.assertEqual(breathless[1], 0)
         self.assertEqual(s.phrase_of("0.9/0.6"), 0)
@@ -244,6 +261,76 @@ class LiveSoloTest(unittest.TestCase):
                 self.assertTrue(all(o[0] >= o[1] + hold for o in out))
                 late[i] += sum(o[0] - o[1] - hold for o in out)
         self.assertLess(late[1], late[0] / 2)
+
+    def pairs(self, cost):
+        """Sounded right-hand notes by their place, over two-note left-hand chords, and what the model believes was played."""
+        acts = sorted([(k, t + d, p, 70) for t in range(300, 9000, 600) for k, d, p in (("on", 0, 45), ("on", 7, 50), ("off", 300, 45), ("off", 300, 50))],
+                      key=lambda a: a[1])
+        p, places = s.Plan(Pairs(), seed=1, temp="1/1/0/0/0/0/0/60/30"), {}
+        out, _ = s.run_virtual(p, acts, 9, s.call_cost(cost))
+        for x in out:
+            places.setdefault(x[1], []).append(x[0])
+        self.assertLess(max(v[0] - at - 30 for at, v in places.items()), s.LATE_MS)         # an attack is on time
+        self.assertLessEqual(max(v[-1] - v[0] for v in places.values()), s.ROLL_MS)         # and its chord stays together
+        self.assertEqual(sorted((x[1], x[3]) for x in out if x[1] < 8000), sorted((e[0][0], e[0][2]) for e in p.ev if e[0][4] and e[0][0] < 8000))
+        return {t: v for t, v in places.items() if t < 8000}
+
+    def test_a_chord_answers_the_left_hand_as_a_chord(self):
+        """The second note is computed about 30 ms after the first, when the place of the chord lies before the usual floor. It is
+        missing only where the key went down during a call that is not stopped."""
+        got = self.pairs("9.5,12.8,35,37")
+        answers = [v for t, v in got.items() if t % 600 == 300]
+        self.assertEqual(len(answers), 13)
+        self.assertGreaterEqual(sum(len(v) == 2 and v[1] - v[0] <= s.CHORD_MS for v in answers), 10)
+
+    def test_a_chord_that_joins_the_left_hand_stays_a_chord(self):
+        """Its first note was about to sound and is moved onto the key; the second one was not known yet."""
+        acts = sorted([(k, t + d, p, 70) for t in range(500, 9000, 430) for k, d, p in (("on", 0, 45), ("on", 9, 50), ("off", 300, 45), ("off", 300, 50))],
+                      key=lambda a: a[1])
+        whole = beats = 0
+        for seed in range(4):
+            out, _ = s.run_virtual(s.Plan(Pairs(), seed=seed, temp="1/1/0/70/0/0/0/60/30"), acts, 9, s.call_cost("9.5,12.8,35,37"))
+            for t in range(500, 8000, 430):
+                n = sum(x[1] == t for x in out)
+                whole, beats = whole + (n == 2), beats + (n > 0)
+        self.assertGreater(beats, 50)
+        self.assertGreater(whole / beats, 0.9)
+
+    def test_fewer_chords_away_from_the_left_hand(self):
+        """Only chords that do not sound with the left hand lose notes, and only while the left hand is busy."""
+        def share(value, every):
+            acts = sorted([(k, t + d, p, 70) for t in range(300, 20000, every) for k, d, p in (("on", 0, 45), ("off", 200, 45))], key=lambda a: a[1])
+            out, _ = s.run_virtual(s.Plan(Pairs(), seed=2, temp="1/1/0/0/0/0/0/60/30/0/0" + value), acts, 20, s.call_cost("9.5,12.8,35,37"))
+            n = {}
+            for x in out:
+                if x[1] > 6000:
+                    n[x[1]] = n.get(x[1], 0) + 1
+            on, off = [[v > 1 for t, v in n.items() if (t % every == 300) == w] for w in (True, False)]
+            return sum(on) / len(on), sum(off) / len(off)
+        self.assertGreater(share("", 500)[1], 0.9)
+        on, off = share("/0-1", 500)
+        self.assertGreater(on, 0.9)
+        self.assertEqual(off, 0)
+        self.assertGreater(share("/0-1", 1200)[1], 0.9)
+        self.assertEqual([s.chords_of(t) for t in ("1/1", "1/1/0/0/0/0/0/0/0/0/0/0.3", "1/1/0/0/0/0/0/0/0/0/0/0.3-1")], [1, 0.3, (0.3, 1)])
+
+    def test_a_chord_note_that_comes_too_late_is_dropped(self):
+        """On a slower machine the second note is ready more than LATE_MS after its place: it neither sounds nor stays in the
+        context, and no other note takes its place shortly after."""
+        got = self.pairs("14,19,50,50")
+        answers = [v for t, v in got.items() if t % 600 == 300]
+        self.assertGreaterEqual(len(answers), 10)
+        self.assertTrue(all(len(v) == 1 for v in answers))
+        on = sorted(got)
+        self.assertFalse([(a, b) for a, b in zip(on, on[1:]) if b - a < 100])
+
+    def test_a_note_taken_back_has_no_chord_to_finish(self):
+        p = s.Plan(Fake(), seed=3, temp="1/1/0/70/0/0/0/60/30")
+        n = next(n for n in (p.step(t + 500, t) for t in range(1000, 30000, 200)) if n)
+        self.assertIs(p.open, n)
+        p.left([[n[0] - 200, n[0], 48, 60, 0]])
+        self.assertNotIn(n, [e[0] for e in p.ev])
+        self.assertIsNone(p.open)
 
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)

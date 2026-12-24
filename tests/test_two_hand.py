@@ -1,5 +1,4 @@
 import math
-import math
 import os
 import random
 import sys
@@ -258,27 +257,28 @@ class TwoHandTest(unittest.TestCase):
         self.assertGreater(together[200, 20], together[0, 0])
 
     def test_breath_ends_a_long_phrase(self):
-        line = [k * 100 for k in range(16)]                                                  # 0 .. 1500
-        self.assertEqual(h.breath(line[:15], [], 16), 0)
-        self.assertEqual(h.breath(line, [0, 900], 16), 2300)
-        self.assertEqual(h.breath(line, [0, 900], 0), 0)
-        self.assertEqual(h.breath(line, [900, 1700], 16), 0)                                 # the next chord ends the rest
-        self.assertEqual(h.breath(line + [1700], [900, 1700], 16), 0)                        # and a new phrase has begun
-        self.assertEqual(h.breath([t + 400 * (t > 700) for t in line], [], 16), 0)           # a hole of its own counts
-        self.assertEqual(h.breath(sorted(line + [t + 10 for t in line]), [], 32), 0)         # a chord is one attack
+        line, lh = [k * 100 for k in range(16)], list(range(-6000, 1500, 500))              # 0 .. 1500; two left-hand attacks a second
+        self.assertEqual(h.breath(line[:15], lh, 16), 0)
+        self.assertEqual(h.breath(line, lh, 16), 2250)
+        self.assertEqual(h.breath(line, lh, 0), 0)
+        self.assertEqual(h.breath(line, lh + [1500, 1800], 16), 2250)                        # too soon to end the rest
+        self.assertEqual(h.breath(line, lh + [1500, 1800, 1850], 16), 0)                     # this one ends it
+        self.assertEqual(h.breath(line + [1850], lh + [1500, 1850], 16), 0)                  # and a new phrase has begun
+        self.assertEqual(h.breath([t + 400 * (t > 700) for t in line], lh, 16), 0)           # a hole of its own counts
+        self.assertEqual(h.breath(sorted(line + [t + 10 for t in line]), lh, 32), 0)         # a chord is one attack
+        self.assertEqual(h.breath(line, list(range(-6000, 1500, 1000)), 16), 0)              # held chords: nothing is known
         self.assertEqual(h.breath([], [], 16), 0)
 
     def test_generate_breathes_without_looking_ahead(self):
-        prompt, left = [[0, 200, 60, 60, 0]], [[t, t + 300, 61, 60, 0] for t in (4000, 9000, 9500, 14000)]
+        prompt, left = [[t, t + 300, 60, 60, 0] for t in range(0, 4000, 500)], [[t, t + 300, 61, 60, 0] for t in range(4000, 19000, 500)]
         a = h.generate(Fake(), prompt, left, 0, 19000, seed=3, phrase=8)
         on = sorted({n[0] for n in a})
         on = [t for k, t in enumerate(on) if not k or t - on[k - 1] > 30]
         for k in range(8, len(on)):
             run = on[k - 8:k + 1]
-            if all(y - x <= 350 for x, y in zip(run, run[1:])):                              # nine without a rest: a chord let it on
-                self.assertTrue(any(run[0] < n[0] <= run[-1] for n in left), run)
-        self.assertGreater(sum(y - x > 350 for x, y in zip(on, on[1:])), 5)
-        b = h.generate(Fake(), prompt, left[:1] + [[9300, 9500, 65, 60, 0]], 0, 19000, seed=3, phrase=8)
+            self.assertFalse(all(y - x < 350 for x, y in zip(run, run[1:])), run)            # never nine without a rest
+        self.assertGreater(sum(y - x >= 350 for x, y in zip(on, on[1:])), 5)
+        b = h.generate(Fake(), prompt, [n for n in left if n[0] < 9000] + [[9300, 9500, 65, 60, 0]], 0, 19000, seed=3, phrase=8)
         self.assertEqual([n for n in a if n[0] < 9000], [n for n in b if n[0] < 9000])
         self.assertEqual(h.generate(Fake(), prompt, left, 0, 9000, seed=3), h.generate(Fake(), prompt, left, 0, 9000, seed=3, phrase=0))
 
