@@ -1,33 +1,90 @@
 # 왼손 연주 → 오른손 솔로 실시간 실행기 사용법
 
-이슈 #1852. `scripts/live_solo.py play`. 연구용이며 품질 승인 전(`quality_claimed: false`).
+이슈 #1852. `scripts/live_solo.py play`. 연구용이며 품질 승인 전(`quality_claimed: false`). 연주를 시작할 때 볼 문서는 이것 하나.
+
+**확인 필요** 표시: 저장소 기록에 근거가 없는 FL Studio 메뉴 이름이나 동작.
+
+## 준비
+
+1. 맥의 `Audio MIDI 설정 → 윈도우 → MIDI 스튜디오 보기 → IAC Driver`에서 "기기가 온라인 상태임" 선택, 버스 두 개(`AI In`, `버스 2`)
+2. FL Studio `Options → MIDI settings`
+   - Input: IAC `버스 2` Enable, Port 7. `AI In`은 Input에서 켜지 않음(FL Studio가 자기 출력을 다시 받아 반복될 위험)
+   - Output: IAC `AI In` Port 5. FL Studio 자판으로 칠 때만 필요
+3. 솔로 악기 채널: 플러그인 톱니바퀴 → MIDI → Input port 7
+4. FL Studio 자판으로 칠 때는 MIDI Out 채널 추가, Port 5
+5. 솔로 악기 채널을 선택하고 직접 쳐서 소리 확인. 이때 소리가 없으면 실행기가 아닌 FL Studio나 스피커 쪽 문제
+6. 저전력 모드 해제, GPU를 쓰는 학습·채점 종료 권장. 실행 중이면 `play.sh`가 경고 문구 표시
 
 ## 실행
 
 ```
-bash /Users/ohhalim/git_box/two_hand/play.sh        # MIDI 건반 연결 시
-bash /Users/ohhalim/git_box/two_hand/play.sh fl     # 건반 없이 FL Studio 자판 사용
+bash ~/git_box/two_hand/play.sh               # 연결된 MIDI 건반
+bash ~/git_box/two_hand/play.sh "USB MIDI"    # 이름에 이 글자가 있는 건반
+bash ~/git_box/two_hand/play.sh fl            # 건반 없이 FL Studio 자판
 ```
 
-| 방식 | 입력 | 출력 | FL Studio 설정 |
-|---|---|---|---|
-| 기본 | IAC가 아닌 유일한 MIDI 건반 | IAC `AI In` | Input에서 `AI In` 활성화, 솔로 채널에 같은 포트 번호 |
-| `fl` | IAC `AI In`(FL의 MIDI Out 채널, Port 5) | IAC 버스 2(Serum #2, Port 7) | `docs/phase1/TYPING_KEYBOARD_FL.md`의 저장된 프로젝트 그대로 |
+끝에 숫자를 붙이면 연주 시간(분). 기본 30, 첫 음을 기다린 시간 포함.
 
-- `준비 완료` 문구 뒤 연주. 끝내기 Ctrl+C, 기본 30분
+| 방식 | 입력 | 출력 | 채널 랙에서 선택할 채널 |
+|---|---|---|---|
+| MIDI 건반 | IAC, FL Studio, `Transport` 포트를 뺀 입력. 여럿이면 번호로 선택 | IAC `버스 2` | 왼손 소리를 낼 악기 |
+| `fl` | IAC `AI In` | IAC `버스 2` | MIDI Out |
+
+- MIDI 건반: 건반을 먼저 연결한 뒤 실행. FL Studio의 Input에서도 건반을 켜야 왼손 소리가 남
+- MIDI 건반: 선택된 채널이 다른 포트의 음도 함께 받는 동작 관측됨(`docs/phase1/TYPING_KEYBOARD_FL.md`). 솔로가 왼손 악기에서도 겹쳐 울릴 가능성
+- `fl`: FL Studio 창이 앞에 있을 때만 자판 입력. 자판을 건반으로 쓰는 단추와 옥타브를 낮추는 방법은 **확인 필요**
+- `fl`: MIDI Out 채널은 음을 밖으로 보내는 채널이라 친 코드의 소리는 따로 연결 필요. 자판 입력 하나를 MIDI Out과 악기 채널이 함께 받게 하는 방법은 **확인 필요**
 - 왼손 음역(가운데 도 아래) 권장. 들어온 모든 음을 왼손으로 취급
-- 실행 전 저전력 모드 해제, 학습·채점 종료 권장. 실행 중이면 경고 문구 표시
-- 사용 모델은 `/Users/ohhalim/git_box/two_hand/best.txt`에 적힌 파일
-- 모델 파일과 같은 폴더에 `temp.txt`가 있으면 그 온도 문자열로 연주. 모델을 바꾸거나 되돌리면 설정도 함께 바뀜
+- 사용 모델은 `~/git_box/two_hand/best.txt`에 적힌 파일. 같은 폴더에 `temp.txt`가 있으면 그 온도 문자열로 연주하며, 모델을 바꾸거나 되돌리면 설정도 함께 바뀜
+
+## 정상일 때의 모습
+
+| 때 | 화면 | 소리 |
+|---|---|---|
+| 실행 직후 | `입력: … \| 출력: … \| 모델 준비 중` | 없음 |
+| 모델 준비 뒤(시간 미측정) | `준비 완료. …` | 왼손을 칠 때까지 없음 |
+| 첫 왼손 음 | `왼손 입력을 받았습니다.` | 솔로 시작 |
+| `fl`에서 솔로가 나온 뒤 | `솔로가 FL Studio를 거쳐 되돌아와 걸러 내고 있습니다. …` 한 번 | 변화 없음 |
+| 왼손 없이 10초 | `10초 동안 왼손 입력이 없습니다. …` 한 번 | 없음 |
+
+## 표시와 끝내기
+
+- 마음에 드는 솔로 직후 터미널 창에서 Enter. 직전 12초를 학습 구간으로 저장. FL Studio 자판으로 치는 중이면 터미널 창으로 옮긴 뒤 Enter
+- 표시한 구간의 학습: `docs/PERSONALIZE.md`
+- 끝내기: 터미널 창에서 Ctrl+C 한 번. 울리던 음을 최대 5초 안에 끝내고 기록 저장. 그사이 다시 눌러도 기록 유지
+- 터미널 창을 닫거나 프로세스를 종료(SIGTERM)해도 같은 순서로 끝남. 강제 종료(SIGKILL)와 전원 차단은 예외이며, 울리던 음이 FL Studio에 남을 가능성. 이때 모든 소리를 끄는 메뉴는 **확인 필요**
+- 연주 기록: `~/git_box/live_solo_sessions/<시각>.json`. 개인 자료이므로 저장소에 넣지 않음
+
+## 문제가 있을 때
+
+1. `준비 완료`가 나오지 않음
+   - `MIDI 건반을 찾지 못했습니다`: 전원과 USB 연결 확인. 실행 중에 연결한 건반은 다시 실행해야 인식
+   - `IAC 버스가 꺼져 있거나 없습니다`, `… IAC 버스를 찾지 못했습니다`: 준비 1번 확인
+   - `…에 맞는 입력이 없거나 둘 이상입니다`: 문구에 나온 이름 가운데 하나만 가리키는 글자 지정
+2. `왼손 입력을 받았습니다`가 나왔는데 솔로 소리가 없음: 준비 2번과 3번의 포트 7 확인. Input 목록에 없으면 `Rescan devices`
+3. `10초 동안 왼손 입력이 없습니다`
+   - MIDI 건반: 화면의 `입력:`에 적힌 이름이 지금 치는 건반인지 확인
+   - `fl`: FL Studio 창이 앞에 있는지, MIDI Out이 선택됐는지, Output `AI In`이 Port 5인지 확인
+4. `주의: 되돌아온 솔로가 왼손으로 들어오는 것 같습니다`: 솔로가 세기가 바뀐 채 돌아와 거르지 못한 상태. MIDI Out 채널의 세기 관련 설정 확인(**확인 필요**), 또는 MIDI 건반 방식 사용
+5. 건반을 누르고 소리가 늦음: FL Studio 오디오 버퍼 축소. 4,096샘플이면 약 93 ms. 메뉴 이름 **확인 필요**
+
+## 되돌아온 솔로 거르기
+
+`fl` 방식에서는 솔로가 선택된 MIDI Out 채널을 거쳐 입력으로 되돌아옴.
+
+- 보낸 지 400 ms 안에 같은 음높이, 같은 세기로 들어온 음을 한 번만 제거. 뗀 신호는 제거한 음의 것만 제거
+- 음높이나 세기가 다른 음은 기다림 없이 통과
+- 남는 한계: 솔로와 같은 음높이, 같은 세기의 음을 그 솔로가 되돌아오기 전에 치면 친 음이 제거되고 되돌아온 음이 대신 통과(되돌아오는 시간만큼 늦음). 되돌아오는 길이 없는데 IAC 입력을 쓰면 그 음은 사라짐
+- MIDI 건반 방식은 되돌아오는 길이 없어 거르지 않음
 
 ## 왼손 소리 지연 (HOLD)
 
-온도 문자열의 아홉째 값(ms). 두 손을 같은 만큼 늦게 울려 오른손 계산 시간 확보. 0이면 기존 동작 그대로.
+온도 문자열의 아홉째 값(ms). 두 손을 같은 만큼 늦게 울려 오른손 계산 시간 확보. 0이면 기존 동작 그대로이며 아래 설정 불필요. 화면에 `왼손 소리 지연 … ms` 또는 `왼손 소리는 FL Studio 안에서 … ms`가 나올 때만 해당. 실행기는 FL Studio 설정이 맞는지 알 수 없어 문구만 표시.
 
-`play.sh`는 온도 문자열을 넘기지 않음. 모델 폴더의 `temp.txt`, 없으면 `live_solo.py`의 기본값 사용(현재 사용 모델은 `temp.txt` 없음, HOLD 0). 직접 지정하는 명령(30 ms):
+`play.sh`는 온도 문자열을 넘기지 않음. 모델 폴더의 `temp.txt`, 없으면 `live_solo.py`의 기본값(HOLD 0) 사용. 직접 지정하는 명령(30 ms):
 
 ```
-O=/Users/ohhalim/git_box; cd $O/wt_rc_1780
+O=~/git_box; cd $O/wt_rc_1780
 $O/t3_aria/.venv/bin/python -u -W ignore scripts/live_solo.py play $O/t3_aria/aria "$(cat $O/two_hand/best.txt)" auto auto 8 30 0.9/0.6/0/70/0/0/0/60/30
 ```
 
@@ -38,27 +95,26 @@ FL Studio 자판이면 `auto auto` 대신 `"AI In" "버스 2"`.
 HOLD가 0보다 크면 가상 포트 `live solo left` 생성. 받은 왼손 음과 서스테인 페달(CC 64)을 HOLD ms 뒤 같은 순서로 전달.
 
 1. `준비 완료` 문구 확인. 포트는 실행 중에만 존재
-2. FL Studio Options → MIDI settings의 Input에서 `live solo left` 활성화, 솔로와 다른 포트 번호 지정
-3. 같은 목록에서 건반은 비활성화. 켜 두면 왼손이 바로 한 번, HOLD ms 뒤 한 번 울림
-4. 왼손 악기의 MIDI 입력 포트를 2의 번호로 지정(Serum #2의 입력 포트 7과 같은 방식)
+2. FL Studio `Options → MIDI settings`의 Input에서 `live solo left` Enable, 솔로와 다른 포트 번호 지정. 목록에 없으면 `Rescan devices`
+3. 같은 목록에서 건반은 비활성화
+4. 왼손 악기의 입력 포트를 2의 번호로 지정(플러그인 톱니바퀴 → MIDI → Input port)
 
-- 미확인: 재실행 뒤 FL Studio가 포트 설정을 기억하는지, 목록에 없을 때 다시 찾는 메뉴 이름
-- 선택된 채널이 다른 포트의 음도 함께 받는 동작 관측됨(`docs/phase1/TYPING_KEYBOARD_FL.md`). 왼손 악기 채널 선택 상태에서 솔로가 겹쳐 울리는지 미확인
+| Input 상태 | 들리는 결과 |
+|---|---|
+| 건반만 켬(설정 전) | 왼손은 바로, 오른손은 HOLD ms 늦게 |
+| 둘 다 켬 | 왼손이 HOLD ms 간격으로 두 번 |
+| 둘 다 끔 | 왼손 소리 없음 |
+
+- 미확인: 재실행 뒤 FL Studio가 포트를 다시 켜는지
 
 ### FL Studio 자판 (`fl`)
 
-왼손이 이미 FL Studio 안에서 울리므로 FL Studio 안에서 HOLD ms만큼 지연. `live solo left` 포트는 만들지 않음(되돌아온 음이 HOLD 간격으로 끝없이 반복될 위험).
+왼손 악기의 소리를 FL Studio 안에서 HOLD ms만큼 지연. 하지 않으면 오른손이 왼손보다 HOLD ms 늦음. `live solo left` 포트는 만들지 않음(되돌아온 음이 HOLD 간격으로 끝없이 반복될 위험).
 
-- 방법 후보: 왼손 악기의 믹서 트랙에 원음 없이 지연음만 내는 지연 효과(반복 0회, HOLD ms) 삽입. 사용할 효과 이름, 조절 항목, ms 단위 지정 가능 여부 미확인
-
-## 취향 반영
-
-- 마음에 드는 솔로 직후 Enter. 직전 12초를 학습 구간으로 저장
-- 표시한 구간을 학습 자료로 변환: `live_solo.py liked /Users/ohhalim/git_box/live_solo_sessions <출력 json>`
-- 변환한 자료로 `two_hand.py train` 추가 학습
+- 방법 후보: 왼손 악기의 믹서 트랙에 원음 없이 지연음만 내는 지연 효과(반복 0회, HOLD ms) 삽입. 효과 이름, 조절 항목, ms 단위 지정 가능 여부 **확인 필요**
 
 ## 확인 상태
 
-- 단위 시험 통과: 되돌아온 AI 음 제거(30 ms), 표시 구간 변환, 포트 선택
+- 대역 모델과 가짜 포트로 통과: 포트 선택과 오류 문구, 첫 왼손 음까지 대기, 93 ms 뒤 되돌아온 솔로 제거, 세기가 바뀐 솔로 경고, Ctrl+C·SIGHUP·SIGTERM 뒤 남는 음 0과 기록 저장, 표시 구간 변환
 - 왼손 지연 출력: 대역 모델과 가상 포트로 확인(HOLD 30, 60, 90 ms). 순서 유지, 누락 0, 종료 뒤 남는 음 0. HOLD 대비 추가 지연 9회 중앙값 0.3~1.5 ms, 최대 1~62 ms(다른 작업의 부하가 큰 상태)
-- 미확인: 실제 건반, FL Studio 경로, 학습이 없는 상태의 정식 지연, 실제 모델 실행 중 왼손 지연 편차
+- 미확인: 실제 건반, FL Studio 경로, FL Studio가 솔로를 같은 세기로 되돌리는지와 그 시간, 학습이 없는 상태의 정식 지연, 실제 모델 실행 중 왼손 지연 편차

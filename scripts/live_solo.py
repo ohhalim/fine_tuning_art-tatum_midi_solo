@@ -4,8 +4,8 @@
   gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every] [temp]    offline windows on MLX, same procedure as two_hand.gen
   sim   <aria repo> <merged> <data json> <out json> [bits] [every] [temp]     held-out left hands fed in real time
   play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "auto" picks
-                     the keyboard and the IAC bus, "virtual" makes a port; with HOLD (see temps) the left hand sounds
-                     from the port "live solo left"
+                     the keyboard (it asks when there are several) and the IAC bus "버스 2", "virtual" makes a port; with
+                     HOLD (see temps) the left hand sounds from the port "live solo left"
 
   liked <sessions folder> <out json>                                          marked stretches as training data for two_hand.py train
 
@@ -18,6 +18,7 @@ import collections
 import json
 import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -499,17 +500,20 @@ class Live:
 
 class Inbox(queue.Queue):
     """What the player does. A key going down reaches the planned notes before it reaches the model."""
-    live = None
+    live = first = None                                    # first: time of the first key
 
     def put(self, a):
         if a[0] == "on":
             self.live.key_down(a[1])
         super().put(a)
+        if a[0] == "on" and self.first is None:
+            self.first = a[1]
 
 
-def run(plan, feed, seconds, send, look=LOOK, played=None):
+def run(plan, feed, seconds, send, look=LOOK, played=None, wait=False):
     """feed(inbox, clock, stop) runs in its own thread; send(kind, note) is called at the right time from another.
-    `played`: a list of the caller that fills up with (time sounded, note), readable while playing."""
+    `played`: a list of the caller that fills up with (time sounded, note), readable while playing.
+    `wait`: nothing is planned before the first left-hand key, and for the model the music begins there."""
     t0 = time.perf_counter()
 
     def clock():
@@ -539,6 +543,10 @@ def run(plan, feed, seconds, send, look=LOOK, played=None):
     for x in ts:
         x.start()
     try:
+        while wait and inbox.first is None and clock() < seconds * 1000:
+            time.sleep(0.002)
+        if wait and inbox.first is not None:
+            plan.t0 = plan.low = inbox.first // 10 * 10
         while clock() < seconds * 1000:
             if not live.turn():
                 time.sleep(0.003)
@@ -716,23 +724,34 @@ def liked(folder, out_json):
 
 
 class Echo:
-    """FL Studio sends the solo back through the selected MIDI Out channel; each sent message cancels one equal one soon after."""
+    """FL Studio sends the solo back through the selected MIDI Out channel, up to an audio buffer later (4096 samples: 93 ms).
+    A key is taken for a returned note only if it has the pitch and the velocity of a note sent at most `ms` ago that has not
+    come back yet, and a release only if it belongs to such a note and that note's own release has been sent.
+    What remains: a real key with the pitch and the velocity of a solo note that is still on its way back is dropped, and the
+    returned note passes in its place. If nothing comes back (another program on the bus), that key is lost."""
 
-    def __init__(self, ms=30):
-        self.ms, self.sent, self.lock, self.dropped = ms, [], threading.Lock(), 0
+    def __init__(self, ms=400):
+        self.ms, self.sent, self.open, self.lock = ms, [], [], threading.Lock()     # open: returned notes not yet released
+        self.dropped = self.near = 0                       # near: keys with the pitch of such a note but another velocity
 
-    def out(self, kind, pitch, now):
+    def out(self, kind, x, now, velocity=0):
         with self.lock:
-            self.sent = [x for x in self.sent if now - x[2] <= self.ms] + [(kind, pitch, now)]
+            self.sent = [m for m in self.sent if now - m[3] <= self.ms] + [(kind, x, velocity, now)]
 
-    def back(self, kind, pitch, now):
+    def back(self, kind, x, now, velocity=0):
         with self.lock:
-            for x in self.sent:
-                if x[:2] == (kind, pitch) and 0 <= now - x[2] <= self.ms:
-                    self.sent.remove(x)
-                    self.dropped += 1
-                    return True
-        return False
+            if kind == "off" and x not in self.open:
+                return False
+            same = [m for m in self.sent if m[:2] == (kind, x) and 0 <= now - m[3] <= self.ms]
+            hit = next((m for m in same if kind != "on" or m[2] == velocity), None)
+            if hit is None:
+                self.near += kind == "on" and bool(same)
+                return False
+            self.sent.remove(hit)
+            if kind != "pedal":
+                (self.open.append if kind == "on" else self.open.remove)(x)
+            self.dropped += 1
+            return True
 
 
 def event(msg):
@@ -754,7 +773,7 @@ class Sounding:
         with self.lock:
             if self.port.closed:
                 return
-            self.echo.out(kind, x, time.perf_counter() * 1000)
+            self.echo.out(kind, x, time.perf_counter() * 1000, getattr(msg, "velocity", 0))
             self.port.send(msg)
             (self.down.add if kind == "on" or (kind == "pedal" and x) else self.down.discard)(key)
 
@@ -802,18 +821,51 @@ class Later(Sounding):
 
 
 def choose_ports(ins, outs, in_port="auto", out_port="auto"):
-    """auto: the only keyboard that is not an IAC bus, and the IAC bus "AI In" that FL Studio already listens to."""
+    """auto: the keyboard, asked for when there are several, and the IAC bus "버스 2" that FL Studio listens to. Else a part of
+    the port's name. A port that cannot be found ends the program with what to do about it."""
     from rt_play import display_name, pick_port
+
+    def shown(names):
+        return ", ".join(map(display_name, names)) or "없음"
+
+    def is_iac(name):
+        return display_name(name).upper().startswith("IAC")
+
+    def find(names, name, what, likely=()):
+        for some in (likely, names):
+            try:
+                return pick_port(some, name)
+            except ValueError:
+                pass
+        if name in ("AI In", "버스 2"):
+            why = f'"{name}" IAC 버스를 찾지 못했습니다.' if any(map(is_iac, names)) else "IAC 버스가 꺼져 있거나 없습니다."
+            raise SystemExit(f'{why} 맥의 Audio MIDI 설정 → 윈도우 → MIDI 스튜디오 보기 → IAC Driver에서 "기기가 온라인 상태임"을 켜고 '
+                             f'버스 이름이 "AI In"과 "버스 2"인지 확인하세요. 연결된 {what}: {shown(names)}')
+        raise SystemExit(f'"{name}"에 맞는 {what}이 없거나 둘 이상입니다. 아래 이름의 일부를 지정하세요. 연결된 {what}: {shown(names)}')
+    # a keyboard may show a second input for its transport buttons
+    keys = [n for n in ins if not is_iac(n) and not any(x in display_name(n).lower() for x in ("live solo", "fl studio", "transport"))]
     if in_port == "auto":
-        keys = [n for n in ins if not display_name(n).upper().startswith("IAC") and "live solo" not in n]
-        if len(keys) != 1:
-            raise SystemExit("건반을 하나로 정할 수 없습니다. 연결된 입력: " + (", ".join(map(display_name, ins)) or "없음"))
-        in_port = keys[0]
+        if not keys:
+            raise SystemExit("MIDI 건반을 찾지 못했습니다. 건반의 전원과 USB 연결을 확인하고 다시 실행하세요. "
+                             f"건반 없이 FL Studio 자판으로 치려면 play.sh fl. 연결된 입력: {shown(ins)}")
+        if len(keys) > 1 and not sys.stdin.isatty():
+            raise SystemExit(f"건반으로 쓸 수 있는 입력이 여러 개입니다. 쓸 건반 이름의 일부를 지정하세요: {shown(keys)}")
+        pick = 1 if len(keys) == 1 else 0
+        if not pick:
+            print("건반으로 쓸 수 있는 입력이 여러 개입니다.", *(f"  {i}. {display_name(n)}" for i, n in enumerate(keys, 1)), sep="\n", flush=True)
+        while not 1 <= pick <= len(keys):
+            x = input("왼손으로 칠 건반의 번호를 넣고 Enter: ").strip()
+            pick = int(x) if x.isdecimal() else 0
+        in_port = keys[pick - 1]
     elif in_port != "virtual":
-        in_port = pick_port(ins, in_port)
+        in_port = find(ins, in_port, "입력", keys)
     if out_port != "virtual":
-        out_port = pick_port(outs, "AI In" if out_port == "auto" else out_port)
+        out_port = find(outs, "버스 2" if out_port == "auto" else out_port, "출력")
     return in_port, out_port
+
+
+HINT_S = 10                       # a hint when no key was heard for so long
+LEAK = 8                          # as many keys with the pitch of a solo note on its way back are no coincidence
 
 
 def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
@@ -830,7 +882,12 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     left = Later(mido.open_output("live solo left", virtual=True), echo, hold) if hold > 0 and not iac else None
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    right = []
+    right, said = [], set()
+
+    def once(text):
+        if text not in said:
+            said.add(text)
+            print(text, flush=True)
 
     def save(log):
         write_session(path, weights=weights, temp=temp, left=list(heard), right=[[t, *n] for t, n in list(right)], marks=marks,
@@ -847,8 +904,11 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
 
         def cb(msg):
             came, e = time.perf_counter(), event(msg)
-            # with `left` and a real keyboard nothing comes back, and the filter could take a real release and leave a note hanging
-            if e is None or (e[0] == "pedal" and not left) or ((in_port == "virtual" or not left) and echo.back(*e, came * 1000)):
+            if e is None or (e[0] == "pedal" and not left):
+                return
+            # from a real keyboard nothing comes back, and the filter could only take real keys
+            if (iac or in_port == "virtual") and echo.back(*e, came * 1000, getattr(msg, "velocity", 0)):
+                once("솔로가 FL Studio를 거쳐 되돌아와 걸러 내고 있습니다. 따로 할 일은 없습니다.")
                 return
             if left:
                 left.put(msg, came)
@@ -856,8 +916,15 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
                 a = (e[0], clock(), msg.note, msg.velocity)
                 heard.append(a)
                 inbox.put(a)
+                if e[0] == "on":
+                    once("왼손 입력을 받았습니다.")
+            if echo.near >= LEAK and echo.near > echo.dropped:
+                once("주의: 되돌아온 솔로가 왼손으로 들어오는 것 같습니다. docs/LIVE_SOLO.md의 \"문제가 있을 때\"를 보세요.")
         port = mido.open_input("live solo in", virtual=True, callback=cb) if in_port == "virtual" else mido.open_input(in_port, callback=cb)
         threading.Thread(target=listen, daemon=True).start()
+        if not stop.wait(HINT_S) and not heard:
+            once(f"{HINT_S}초 동안 왼손 입력이 없습니다. " + ("FL Studio 창이 앞에 있는지, 채널 랙에서 MIDI Out이 선택됐는지 확인하세요." if iac else
+                 f'"{display_name(in_port)}"이(가) 지금 치는 건반인지 확인하세요.'))
         stop.wait()
         port.close()
         if left:
@@ -872,14 +939,27 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     elif hold > 0:
         print(f"왼손 소리는 FL Studio 안에서 {hold} ms 늦춰야 두 손이 맞습니다(docs/LIVE_SOLO.md).", flush=True)
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
+    stops, log = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP), {"react_ms": [], "late": None}
+
+    def ignore():
+        for x in stops:
+            signal.signal(x, signal.SIG_IGN)
+
+    def end(*_):                                             # Ctrl+C, kill, or the terminal window closed
+        ignore()                                             # a second one must not cut the end below short
+        raise KeyboardInterrupt
+    before = [signal.signal(x, end) for x in stops]
     try:
-        played, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right)
-    finally:                                                 # also after a second Ctrl+C
+        _, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right, wait=True)
+    finally:
+        ignore()
         out.close()
         if left:
             left.close()
-    save(log)
-    print("notes", len(played), "react", stats(log["react_ms"]), "late", log["late"], path)
+        save(log)
+        for x, f in zip(stops, before):
+            signal.signal(x, f)
+    print("notes", len(right), "react", stats(log["react_ms"]), "late", log["late"], path)
 
 
 if __name__ == "__main__":
