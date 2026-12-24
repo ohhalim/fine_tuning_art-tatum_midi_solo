@@ -332,6 +332,13 @@ class LiveSoloTest(unittest.TestCase):
         plan.put([[t, t + 200, 48, 60, 0] for t in range(0, 6000, 400)])
         self.assertAlmostEqual(plan.warm(), 0.7)
 
+    def test_setting_lies_next_to_the_weights(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(s.setting(t + "/merged.safetensors"), s.TEMP)
+            with open(t + "/temp.txt", "w") as f:
+                f.write("0.7-0.9/0.6/0/70\n")
+            self.assertEqual(s.setting(t + "/merged.safetensors"), "0.7-0.9/0.6/0/70")
+
     def test_guidance_changes_which_note_not_whether(self):
         import torch
         own = torch.log_softmax(torch.tensor([1.0, 0.5, 0.0, -0.5, 2.0]), 0)

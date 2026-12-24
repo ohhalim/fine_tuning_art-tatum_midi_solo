@@ -86,6 +86,16 @@ def guide_of(temp):
     return float(t[9]) if len(t) > 9 else 0.0
 
 
+def setting(weights):
+    """The temperature string a model is played with: temp.txt in the folder of its weights, else TEMP. It stays with the
+    weights, so choosing another model or going back to the last one brings the right string along."""
+    try:
+        with open(os.path.join(os.path.dirname(weights), "temp.txt")) as f:
+            return f.read().strip() or TEMP
+    except OSError:
+        return TEMP
+
+
 class MlxModel:
     """Same surface as two_hand.Model for generation: vocab, id, lh, rh, reset, feed, cut. With `guide`, a second row of
     the batch reads the same tokens with the left hand in another key, see `guided`."""
@@ -783,9 +793,10 @@ def choose_ports(ins, outs, in_port="auto", out_port="auto"):
     return in_port, out_port
 
 
-def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=TEMP):
+def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     import mido
     from rt_play import display_name
+    temp = temp or setting(weights)
     in_port, out_port = choose_ports(mido.get_input_names(), mido.get_output_names(), in_port, out_port)
     print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
     m = MlxModel(repo, weights, bits, guide=guide_of(temp))
