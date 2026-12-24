@@ -32,6 +32,9 @@ $P -W ignore -m unittest tests.test_live_solo tests.test_two_hand tests.test_dis
 ~/git_box/fine_tuning_art-tatum_midi_solo/.venv/bin/python -W ignore -m unittest tests.test_solo_judge
 ```
 
+전체 시험은 `PYTHON=$P scripts/run_tests.sh`. PR마다 GitHub Actions가 같은 명령을 GPU 없이 실행하며, 실패하면 병합하지 않음.
+`internal_scheduler`는 실제 시각을 재는 시험이라 Actions에서 제외. 관련 코드를 바꾸면 로컬에서 단독 실행.
+
 버그는 실패하는 시험으로 먼저 재현한 뒤 수정.
 
 ## 실험
