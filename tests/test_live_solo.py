@@ -26,6 +26,26 @@ except ImportError:
 from test_two_hand import Fake
 
 
+class Pairs(Fake):
+    """Answers every left-hand note with two right-hand notes at its onset; the next right-hand note is due 250 ms later."""
+
+    def feed(self, tokens):
+        super().feed(tokens)
+        at, on, two, hand = 0, None, False, None               # last event, last right-hand onset, whether it has two notes
+        for t in self.seq:
+            if t == "<T>":
+                at, on, two = 0, None, False
+            elif t[0] in h.INST:
+                hand = t[0]
+            elif t[0] == "onset":
+                two, on, at = (two, on, t[1]) if hand == h.INST[0] else (on == t[1], t[1], t[1])
+        due, lp = at if on != at or not two else at + 250, torch.full((len(self.vocab),), -12.0)
+        lp[[i for i in self.rh if self.vocab[i] not in self.seq[-3:]] if due < h.SEG else self.id["<T>"]] = 0.0    # a chord does not repeat its pitch
+        for v in range(at, h.SEG, 10):                         # nearly always `due`, else 250 ms later
+            lp[self.id[("onset", v)]] = 0.0 if v == due else -4.0 if v == at + 250 else -14.0
+        return lp
+
+
 class Port:
     """A MIDI output that keeps what it is sent, and hands it to `back` as FL Studio's selected MIDI Out channel does."""
 
@@ -239,6 +259,36 @@ class LiveSoloTest(unittest.TestCase):
                 self.assertTrue(all(o[0] >= o[1] + hold for o in out))
                 late[i] += sum(o[0] - o[1] - hold for o in out)
         self.assertLess(late[1], late[0] / 2)
+
+    def pairs(self, cost):
+        """Sounded right-hand notes by their place, over two-note left-hand chords, and what the model believes was played."""
+        acts = sorted([(k, t + d, p, 70) for t in range(300, 9000, 600) for k, d, p in (("on", 0, 45), ("on", 7, 50), ("off", 300, 45), ("off", 300, 50))],
+                      key=lambda a: a[1])
+        p, places = s.Plan(Pairs(), seed=1, temp="1/1/0/0/0/0/0/60/30"), {}
+        out, _ = s.run_virtual(p, acts, 9, s.call_cost(cost))
+        self.assertLessEqual(max(x[0] - x[1] - 30 for x in out), s.LATE_MS)
+        for x in out:
+            places.setdefault(x[1], []).append(x[0])
+        self.assertEqual(sorted((x[1], x[3]) for x in out if x[1] < 8000), sorted((e[0][0], e[0][2]) for e in p.ev if e[0][4] and e[0][0] < 8000))
+        return {t: v for t, v in places.items() if t < 8000}
+
+    def test_a_chord_answers_the_left_hand_as_a_chord(self):
+        """The second note is computed about 30 ms after the first, when the place of the chord lies before the usual floor. It is
+        missing only where the key went down during a call that is not stopped."""
+        got = self.pairs("9.5,12.8,35,37")
+        answers = [v for t, v in got.items() if t % 600 == 300]
+        self.assertEqual(len(answers), 13)
+        self.assertGreaterEqual(sum(len(v) == 2 and v[1] - v[0] <= s.CHORD_MS for v in answers), 10)
+
+    def test_a_chord_note_that_comes_too_late_is_dropped(self):
+        """On a slower machine the second note is ready more than LATE_MS after its place: it neither sounds nor stays in the
+        context, and no other note takes its place shortly after."""
+        got = self.pairs("14,19,50,50")
+        answers = [v for t, v in got.items() if t % 600 == 300]
+        self.assertGreaterEqual(len(answers), 10)
+        self.assertTrue(all(len(v) == 1 for v in answers))
+        on = sorted(got)
+        self.assertFalse([(a, b) for a, b in zip(on, on[1:]) if b - a < 100])
 
     def test_floor_is_respected_after_a_pause(self):
         p = s.Plan(Fake(), seed=3)

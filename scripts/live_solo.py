@@ -30,6 +30,7 @@ CAP, KEEP_MS = 950, 9000          # tokens before the context is rebuilt, and ho
 TEMP = "0.9/0.6/0/70"             # TWO_HAND_OVERFIT.md, sections 16 and 30
 CHORD_MS = 30                     # left-hand notes this close are one chord and are written at its first onset
 HELD_MS = 500                     # assumed length of a left-hand note that is still down
+LATE_MS = 50                      # a right-hand note that would sound later than this after its place is not played
 
 
 # ---------- weights and model
@@ -202,6 +203,7 @@ class Plan:
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
         self.stop = lambda: False                      # true while a left-hand note waits to be written
         self.chord = None                              # see step
+        self.open = None                               # last right-hand note while it is not known whether its chord goes on
         self.ev = []                                   # [note, tokens fed before it, segment before it]
         self.next = None                               # (time, token) already drawn but beyond the horizon; token None: silence until then
         self.rebuild([], 0)
@@ -245,7 +247,8 @@ class Plan:
 
     def step(self, until, floor=0, emit=None, chord=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
-        `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later.
+        `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later. When it answers
+        False the note comes too late: it is dropped, and with it the rest of the chord it belongs to.
         `chord`: more notes of the left-hand chord just begun may come until then (two_hand.next_event)."""
         m, S = Gate(self.m, self.stop), h.SEG
         self.low, self.chord = max(self.low, floor), chord
@@ -280,7 +283,7 @@ class Plan:
                 prev = self.ev[-1][0][0] if self.ev else seg0
                 tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
                                          self.gen, self.warm(self.temp), 4, self.warm(self.otemp), None if self.chord is None else self.chord - seg0)
-                s = None if s is None else s + seg0
+                s, self.open = None if s is None else s + seg0, None
         if s is None or tok is None:                # nothing in the rest of this segment
             if seg0 + S > until:
                 self.next = (seg0 + S, None)
@@ -300,10 +303,12 @@ class Plan:
                 self.low = s + 10
             return True
         n = [s, s + 200, tok[1], tok[2], 1]
+        if emit and emit(n) is False:
+            m.cut(mark)
+            self.logp, self.low = keep, s + CHORD_MS + 10
+            return True
         self.ev.append([n, mark, self.seg])
-        self.low = s
-        if emit:
-            emit(n)
+        self.low, self.open = s, n
         # lengths are drawn at 1: with less randomness the notes get short, and short notes make the model play faster and faster
         d = m.vocab[h.draw(m.torch, self.m.feed([("onset", (s - self.t0) % S)]), self.durs, self.gen)][1]    # may sound already: not to be stopped
         n[1] = n[0] + d
@@ -356,7 +361,7 @@ class Live:
             if first is None or not h.joins(True, first, t, last, self.plan.join):
                 return
             for n in self.future:
-                if 0 <= n[0] - first <= 10:
+                if 0 <= n[0] - first <= CHORD_MS:          # the whole chord, also when it is a little rolled
                     n[0], n[1] = t, n[1] - (n[0] - t)
                     self.moved.append(n)
 
@@ -402,8 +407,11 @@ class Live:
                     # the right hand answers what has arrived of the chord; its later notes wait until that is done
                     self.quiet = True
                     self.plan.step(heard + self.plan.snap, heard, self.add, heard + CHORD_MS + 10)
-                    self.quiet = False
                     self.log["react_ms"].append(self.clock() - heard)
+                    # the rest of its own chord comes before the later notes are read: after them it would be too late
+                    while (n := self.plan.open) and self.plan.step(n[0] + CHORD_MS, n[0], self.add, heard + CHORD_MS + 10):
+                        pass
+                    self.quiet = False
                 got = [n for n in got if n[0] != heard]
             if got:
                 self.write(got, start)
@@ -417,7 +425,11 @@ class Live:
         floor = max(now + 10, start + self.lead(reacting))
         if self.plan.snap:
             # only the answer above may use all of SNAP: a second note right after it that is placed that far back sounds late
-            floor = max(now - (self.plan.hold or self.plan.snap), heard or 0)
+            floor, n = max(now - (self.plan.hold or self.plan.snap), heard or 0), self.plan.open
+            if n and now - n[0] - self.plan.hold < LATE_MS:
+                # but its chord may go on. 30 ms of computing after the first note the floor had passed it, the second note was
+                # not allowed, and the model went on as after a single note, with more and closer attacks
+                floor = min(floor, n[0])
         n = self.plan.step(now + self.look, floor, self.add)
         if n is not None:
             self.cost[reacting].append(self.clock() - start)
@@ -461,10 +473,13 @@ class Live:
         return n is not None
 
     def add(self, n):
+        """A planned note goes to the player. False: it would sound more than LATE_MS after its place and is refused."""
         if n is None:
             return
-        self.log["notes"] += 1
         late = self.clock() - n[0] - self.plan.hold
+        if self.plan.snap and late >= LATE_MS:
+            return False
+        self.log["notes"] += 1
         if late > 0:
             self.log["late"] += 1
             self.log["late_ms"].append(late)
