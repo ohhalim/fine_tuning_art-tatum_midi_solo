@@ -39,6 +39,7 @@ LATE_MS = 50                      # a right-hand note that would sound later tha
 ROLL_MS = 40         # but the notes of a chord may follow its first one by this much: in recorded solos the slowest tenth spreads 36 ms or more
 SILENT = 8000                     # `play` ends the solo after this long without a left hand. Recorded pianists play on for longer 0.8 times an hour, for 3 s
                                   # 4.8 times; a solo cut short is worse than one that goes on for a few bars, so two slow bars (60 a minute) are let through
+AGAIN = 50                        # ms: no hand strikes one key twice so fast (none in 490 recorded windows within 30 ms)
 LOUD = 1.15                       # `play`: see Loud
 BREATH, LONGER = 400, 2000        # it ends at the first gap this long, or this much later: at once would be inside a phrase two times in three
 
@@ -387,7 +388,7 @@ class Plan:
             self.seg += 1
             self.low = max(self.low, seg0 + S)
             return True
-        again = any(e[0][4] and e[0][2] == tok[1] and e[0][0] == s for e in self.ev[-10:])
+        again = any(e[0][4] and e[0][2] == tok[1] and abs(s - e[0][0]) <= AGAIN for e in self.ev[-10:])
         if self.chords != [1, 1] and not again and tok[0] == h.INST[1]:
             more = self.more(s)
             if more < 1 and float(m.torch.rand(1, generator=self.gen)) >= more:

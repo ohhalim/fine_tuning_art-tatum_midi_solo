@@ -153,6 +153,28 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(all(n[4] == 1 for n in out))
         self.expect(p)
 
+    def test_no_key_is_struck_twice_at_once(self):
+        class Fast(Fake):
+            def feed(self, tokens):                                             # the next onset 0 to 60 ms after the last one
+                lp = super().feed(tokens)
+                if isinstance(tokens[-1], tuple) and tokens[-1][0] in h.INST:
+                    prev = next((t[1] for t in reversed(self.seq[:-1]) if t[0] == "onset" or t == "<T>"), 0)
+                    for v in range(0, h.SEG, 10):
+                        lp[self.id[("onset", v)]] = 0.0 if 0 <= v - (prev if isinstance(prev, int) else 0) <= 60 else -20.0
+                return lp
+
+        def twice(again):
+            out = []
+            with mock.patch.object(s, "AGAIN", again):
+                for seed in range(100):                                          # each writes two to four notes
+                    p, ns = s.Plan(Fast(), seed=seed), []
+                    while (n := p.step(1500)) is not None:
+                        ns.append(n)
+                    out += [b[0] - a[0] for i, a in enumerate(ns) for b in ns[i + 1:] if a[2] == b[2] and b[0] - a[0] <= 50]
+            return out
+        self.assertGreater(len(twice(0)), 5)                                    # as it was: only the very same time was ruled out
+        self.assertEqual(twice(s.AGAIN), [])
+
     def test_left_note_replaces_only_the_later_plan(self):
         p = s.Plan(Fake(), seed=2)
         out = []
@@ -360,7 +382,7 @@ class LiveSoloTest(unittest.TestCase):
         missing only where the key went down during a call that is not stopped."""
         got = self.pairs("9.5,12.8,35,37")
         answers = [v for t, v in got.items() if t % 600 == 300]
-        self.assertEqual(len(answers), 13)
+        self.assertGreaterEqual(len(answers), 12)               # of 13; the solo note at 250 ms may have had the key of the answer at 300
         self.assertGreaterEqual(sum(len(v) == 2 and v[1] - v[0] <= s.CHORD_MS for v in answers), 10)
 
     def test_a_chord_that_joins_the_left_hand_stays_a_chord(self):
