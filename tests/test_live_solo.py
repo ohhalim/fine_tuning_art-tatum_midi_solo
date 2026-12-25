@@ -264,6 +264,14 @@ class LiveSoloTest(unittest.TestCase):
                 late[i] += sum(o[0] - o[1] - hold for o in out)
         self.assertLess(late[1], late[0] / 2)
 
+    def ended(self, old, *over):
+        """What is heard of `old` when the solo may end from a on in each (a, b): at the first gap of BREATH, LONGER later at the latest."""
+        for a, b in over:
+            places = [x[1] for x in old]
+            gap = [x[0] for i, x in enumerate(old) if a <= x[0] < b and x[1] - max(places[:i], default=-9999) >= s.BREATH]
+            old = [x for x in old if not min([a + s.LONGER, *gap]) <= x[0] < b]
+        return old
+
     def test_the_solo_ends_when_the_left_hand_is_silent(self):
         """Keys until 5.3 s, the last one or the pedal perhaps longer, and again from 20 s on."""
         def play(silent, up, *pedal):
@@ -274,8 +282,24 @@ class LiveSoloTest(unittest.TestCase):
         for end, up, *pedal in ((5300, 5300), (5300, 5300, (6000, 127)), (9000, 9000), (9000, 5300, (5100, 127), (5200, 90), (9000, 0)), (20000, 5300, (5100, 127))):
             (old, seq, log), (new, seq2, log2) = play(0, up, *pedal), play(3000, up, *pedal)      # a pedal that goes down too late holds nothing
             self.assertGreater(max(x[0] for x in old if x[0] < 20000), 19500)
-            self.assertEqual(new, [x for x in old if not end + 3000 <= x[0] < 20000])
+            self.assertEqual(new, self.ended(old, (end + 3000, 20000)))
+            self.assertLess(max((x[0] for x in new if x[0] < 20000), default=0), min(20000, end + 5000))
             self.assertEqual((seq, log), (seq2, log2))         # the model plans the same solo, so what comes after the pause is the same too
+
+    def test_the_solo_ends_at_a_breath(self):
+        def play(gaps):
+            """Right-hand notes (place) after a left hand that ended at 0."""
+            live = s.Live(s.Plan(Fake(), silent=1000), lambda: 0, queue.Queue())
+            t, on = 0, []
+            for g in gaps:
+                t += g
+                live.future.append([t, t + 50, 80, 60, 1])
+                on += [n[0] for n in live.due(t)]
+            return on
+        self.assertEqual(play([200] * 4 + [150] * 9 + [500] + [100] * 5), [200, 400, 600, 800, *range(950, 2151, 150)])      # the first gap after 1 s, and nothing after it
+        self.assertEqual(play([600, 700, 100]), [600])                                                                       # 1.3 s: the gap has been already
+        self.assertEqual(max(play([200] * 40)), 2800)                                                                        # no gap: 2 s more
+        self.assertEqual(play([500] * 2), [500])
 
     def test_only_the_pause_is_silent(self):
         for seed in range(4):
@@ -291,7 +315,7 @@ class LiveSoloTest(unittest.TestCase):
                 got.append((s.run_virtual(p, sorted(acts, key=lambda a: a[1]), 14, s.call_cost("5.2,5.4,7.5,15.3"))[0], p.m.seq[:p.m.n]))
             self.assertGreater(len(got[0][0]), 20)
             self.assertEqual(got[0], got[1])
-            self.assertEqual(got[2], ([x for x in got[0][0] if not any(a <= x[0] < b for a, b in over)], got[0][1]))
+            self.assertEqual(got[2], (self.ended(got[0][0], *over), got[0][1]))
         self.assertEqual([s.silent_of(t) for t in ("1/1", "1/1/0/0/0/0/0/0/0/0/0/1/1/2500")] + [s.silent_of("1/1", 3000)], [0, 2500, 3000])
 
     def pairs(self, cost):
@@ -679,7 +703,7 @@ class LiveSoloTest(unittest.TestCase):
     def test_play_ends_the_solo_and_begins_again(self):
         for temp, pedals in (("1/1/0/70/0/0/0/60/30", []), ("1/1/0/70", [(0.05, pedal(127)), (1.45, pedal(0))])):      # without a port for the left hand too
             acts = sorted([(0.1, on(48)), (0.2, off(48)), (1.5, on(50)), (1.6, off(50)), *pedals], key=lambda a: a[0])
-            with mock.patch.object(s, "SILENT", 300):
+            with mock.patch.multiple(s, SILENT=300, LONGER=0):
                 ports, _, text, came = self.play(temp, "Keys", acts)
             self.assertIn("왼손이 0.3초 쉬면", text)
             solo = [(t - came[0][0] + acts[0][0], m.type) for t, m in ports["IAC 2"].got]
