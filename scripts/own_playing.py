@@ -293,8 +293,15 @@ def same(notes):
     return hashlib.sha1(json.dumps(sorted([n[2], n[3]] for n in notes)).encode()).hexdigest()[:12]
 
 
+def same_left(a, b, notes=12, ms=20):
+    """Was the right hand played over one and the same left hand (record_takes.py)? One of the two may have ended earlier."""
+    x, y = ([n for n in r["notes"] if not n[4]][:notes] for r in (a, b))
+    return len(x) == len(y) == notes and all(m[2] == n[2] and abs((m[0] - x[0][0]) - (n[0] - y[0][0])) <= ms for m, n in zip(x, y))
+
+
 def place(recs, sides):
     """Gives every recording a title and a side, both as they were when it, or a file of its name, has been read before.
+    Recordings over one left hand stay on one side: a model that has learned one of them knows half of the other.
     "own" in front: two_hand.load_songs keeps every title that begins like a held-out song out of training."""
     titles = {i: t for t, v in sides.items() for i in v["ids"]}
     for r in recs:
@@ -307,10 +314,14 @@ def place(recs, sides):
                 r["title"] += f" {r['id'][:6]}"
             taken.add(r["title"])
     test = {r["title"] for r in recs if sides.get(r["title"], {}).get("side") == "test"}
+    mates = {r["title"]: {q["title"] for q in recs if q is r or same_left(q, r)} for r in recs}
+    test |= {t for t in mates if t not in sides and mates[t] & test}
     # to test on, rather one whose hands are known and with the five windows personalize.move asks for; which of these is left to the id
-    new = sorted((r["hands"] == "split", windows(r["notes"]) < 5, r["id"], r["title"]) for r in recs if r["title"] not in sides)
-    if len(recs) >= 3:
-        test |= {t for *_, t in new[:max(0, max(1, len(recs) // EVERY) - len(test))]}
+    new = sorted((r["hands"] == "split", len(mates[r["title"]]), windows(r["notes"]) < 5, r["id"], r["title"]) for r in recs
+                 if not mates[r["title"]] & set(sides) and len(mates[r["title"]]) < len(recs))
+    for *_, t in new:
+        if len(recs) >= 3 and len(test) < max(1, len(recs) // EVERY):
+            test |= mates[t]
     for r in recs:
         r["side"] = "test" if r["title"] in test else "train"
     now = {t: {**v, "ids": list(v["ids"])} for t, v in sides.items()}
@@ -381,7 +392,8 @@ def read(*args):
     if x["test"]:
         print("확인용(학습에 쓰지 않음):", ", ".join(r["title"] for r in x["test"]))
     else:
-        print(f"확인용 녹음 없음. 통째로 빼 둘 녹음이 있어야 과적합을 알 수 있으므로 이대로는 학습 불가. {max(1, 3 - len(recs))}개 더 녹음한 뒤 함께 다시 읽기")
+        print(f"확인용 녹음 없음. 통째로 빼 둘 녹음이 있어야 과적합을 알 수 있으므로 이대로는 학습 불가. {max(1, 3 - len(recs))}개 더 녹음한 뒤 함께 다시 읽기"
+              + ". 지금 녹음은 모두 같은 왼손 위에서 친 것이므로 다른 왼손 반주로" * (len(recs) >= 3))
     if size["train"] < NEED:
         print(f"학습 분량 부족: 창 {size['train']}개, personalize.py의 최소 {NEED}개(창 하나는 음 약 340개)")
     gone = [t for t in sides if t not in {r["title"] for r in recs}]

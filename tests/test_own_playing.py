@@ -275,11 +275,35 @@ class OwnPlayingTest(unittest.TestCase):
         self.assertEqual({t: self.json()["sides"][t]["side"] for t in now}, now)
 
     def test_known_hands_and_enough_music_are_preferred_for_testing(self):
-        notes = [[i * 100, i * 100 + 90, 60, 60, i % 2] for i in range(3000)]
+        def notes(r):                                                                                      # every recording has a left hand of its own
+            return [[i * 100, i * 100 + 90, 60 + r * (i % 2 == 0), 60, i % 2] for i in range(300 if r in (2, 3) else 3000)]
         for k in range(6):                                                                                 # wherever its id sorts
-            recs = [{"name": str(i), "id": f"{(i + k) % 6}", "hands": "split" if i in (0, 1) else "names", "notes": notes[:300] if i in (2, 3) else notes} for i in range(6)]
+            recs = [{"name": str(i), "id": f"{(i + k) % 6}", "hands": "split" if i in (0, 1) else "names", "notes": notes(i)} for i in range(6)]
             o.place(recs, {})
             self.assertIn([r["name"] for r in recs if r["side"] == "test"], (["4"], ["5"]))
+
+    def test_takes_over_one_left_hand_stay_together(self):
+        def sides():
+            return {x["title"][4:]: k for k in ("train", "test") for x in self.json()[k]}
+        self.take("a1", 1)
+        self.take("a2", 1, right=play(300))                                                                # another solo over the same left hand
+        self.take("a3", 1, left=play(1, low=True)[:100], right=play(400, seconds=50))                      # ended earlier
+        self.assertIn("다른 왼손 반주로", self.read())                                                      # nothing independent to test on
+        self.assertEqual(set(sides().values()), {"train"})
+        self.take("b1", 2)
+        self.read()
+        now = sides()
+        self.assertEqual(now, {"a1": "train", "a2": "train", "a3": "train", "b1": "test"})
+        self.take("b2", 2, right=play(500))
+        self.take("a4", 1, right=play(600))
+        self.read()
+        self.assertEqual(sides(), {**now, "b2": "test", "a4": "train"})
+        shutil.rmtree(f"{self.d}/out")                                                                     # all new at once: groups move whole
+        self.read()
+        now = sides()
+        self.assertEqual(len({now[x] for x in ("a1", "a2", "a3", "a4")}), 1)
+        self.assertEqual(now["b1"], now["b2"])
+        self.assertEqual(set(now.values()), {"train", "test"})
 
     def test_a_copy_counts_once(self):
         """The same take exported again as two files, quantized, must not end up on both sides."""
