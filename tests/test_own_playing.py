@@ -384,11 +384,11 @@ class OwnPlayingTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "표시한 구간 부족"):
                 p.collect(c)
             for i in range(2):
-                self.take(f"take{i}", i, left=play(i, low=True, seconds=500), right=play(i + 100, seconds=500, start=40))
+                self.take(f"take{i}", i, left=play(i, low=True, seconds=300), right=play(i + 100, seconds=300, start=40))
             self.read()
             with self.assertRaisesRegex(SystemExit, "확인용 연주 없음"):
                 p.collect(c)
-            self.take("take2", 2, left=play(2, low=True, seconds=500), right=play(102, seconds=500, start=40))
+            self.take("take2", 2, left=play(2, low=True, seconds=300), right=play(102, seconds=300, start=40))
             self.read()
             with contextlib.redirect_stdout(io.StringIO()):
                 run = p.collect(c)
@@ -398,8 +398,7 @@ class OwnPlayingTest(unittest.TestCase):
             own = self.json()
             self.assertEqual((set(plan["train"]), set(plan["test"])), tuple({x["title"] for x in own[k]} for k in ("train", "test")))
             self.assertEqual({x["title"] for x in data if x.get("artist") == "me"}, set(plan["train"]))
-            self.assertAlmostEqual(plan["share"], p.OWN_SHARE, delta=0.06)
-            self.assertTrue(plan["last"])
+            self.assertAlmostEqual(plan["share"], p.SHARE, delta=0.06)
             self.assertGreater(len(test["liked"]), 5)
             self.assertTrue(all(len(h.to_tokens(x["notes"], x["notes"][0][0])) <= h.MAX_TOK and sum(n[4] for n in x["notes"]) >= 10 for x in test["liked"]))
             whole = {tuple(n) for x in own["test"] for n in x["notes"]}

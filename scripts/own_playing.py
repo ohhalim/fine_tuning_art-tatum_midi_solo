@@ -39,7 +39,7 @@ GRID = 0.5                  # share of onsets on a grid beyond chance. real at m
 TOGETHER = 0.5              # share of 5 s stretches with both hands. real .93-1.0
 APART = 60                  # s between the first notes of the hands. real 0-2.4
 EVERY = 6                   # one recording in six is kept for testing, from three recordings on
-NEED = 18                   # training windows personalize.need asks for with recordings, about 8 minutes
+NEED = 8                    # training windows personalize.py asks for
 
 
 class Refused(Exception):

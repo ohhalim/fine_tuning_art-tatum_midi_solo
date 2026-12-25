@@ -40,7 +40,9 @@ ROOT, ARIA, LOCK = f"{BOX}/two_hand", f"{BOX}/t3_aria", f"{BOX}/.gpu_lock"
 BASE = f"{ARIA}/ckpt/model-gen.safetensors"
 UPDATES, LR, SHARE = 300, 1e-4, 0.3          # share: part of the training windows drawn from marked stretches
 SAVE = 50                                    # new material overfits (plain1: 2.874, 2.856, 2.942), so the best adapter on the way is used
-OWN_SHARE = 0.7                              # with recordings of the player: solos over that player's left hand moved further than at .3 (section 85)
+# A marked stretch (16 s, about 200 notes, 600 tokens) fits in one training window of 1,023 tokens, so a draw always shows
+# all of it, in one of 12 keys. With fewer windows than this the same notes in the same key come back.
+NEED = math.ceil(UPDATES * SHARE / 12)
 EVERY = 5                                    # every fifth stretch is kept out of training to measure the move toward them
 SPAN = s.LIKED_MS + 4000                     # ms of music one mark covers
 SHORT = 10000                                # late_entry may silence 10 s; a shorter stretch can leave train() without a loss
@@ -173,12 +175,6 @@ def pieces(x):
     return [y for y in out if sum(n[4] for n in y["notes"]) >= 10]
 
 
-def need(share):
-    """Training windows without which the same notes come back in the same key. A marked stretch (16 s, about 200 notes, 600 tokens)
-    fits in one window of 1,023 tokens, so a draw always shows all of it, in one of 12 keys."""
-    return math.ceil(UPDATES * share / 12)
-
-
 def mixed(songs, liked, share=SHARE):
     """Songs and repeated stretches such that `share` of the windows shows a stretch (train draws by number of notes)."""
     a = sum(len(x["notes"]) for x in songs if not j.held(x))
@@ -199,22 +195,20 @@ def collect(c, trial=False):
     played = own["train"] + [y for x in own["test"] for y in pieces(x)]
     liked, new = liked + played, new + [x for x in played if x["title"] not in known["train"] | known["test"]]
     train, test = [x for x in liked if x["title"] not in held], [x for x in liked if x["title"] in held]
-    n, recorded = sum(size(x) for x in new if x["title"] not in held), any(x["title"] not in held for x in own["train"])
-    share = OWN_SHARE if recorded else SHARE
-    if n < need(share):
-        raise SystemExit(f"{'녹음' if recorded else '표시한 구간'} 부족: {'지난 개인화 뒤 ' if prev else ''}새 학습 구간 {n}개, 필요 {need(share)}개. " + (
-            f"두 손 녹음 {math.ceil((need(share) - n) / 2.2)}분쯤을 더해 personalize.sh read로 다시 읽기" if recorded else
-            f"연주하며 Enter로 {math.ceil((need(share) - n) * EVERY / (EVERY - 1))}곳쯤 더 표시한 뒤 다시 실행({SPAN // 1000}초 안의 표시는 하나로 셈)"))
+    n = sum(size(x) for x in new if x["title"] not in held)
+    if n < NEED:
+        raise SystemExit(f"표시한 구간 부족: {'지난 개인화 뒤 ' if prev else ''}새 학습 구간 {n}개, 필요 {NEED}개. 연주하며 Enter로 "
+                         f"{math.ceil((NEED - n) * EVERY / (EVERY - 1))}곳쯤 더 표시한 뒤 다시 실행({SPAN // 1000}초 안의 표시는 하나로 셈)")
     if not test:
         raise SystemExit("확인용 연주 없음. 과적합을 볼 수 없어 학습하지 않음. 녹음을 3개 이상 모아 personalize.sh read로 다시 읽기")
     # the first model of the line is the teacher and its measures are the reference: small losses must not add up over several rounds
     anchor = (prev.get("anchor") or log["heldout"]["0"]) if prev else None
     plan = {"old": old, "adapter": lora, "teacher": prev["teacher"] if prev else lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE,
-            "lr": LR, "share": share, "last": recorded, "anchor": anchor, "temp": s.setting(old), "keys": log.get("keys", int("guide" in log)),      # distill.py follow always changes keys
+            "lr": LR, "share": SHARE, "anchor": anchor, "temp": s.setting(old), "keys": log.get("keys", int("guide" in log)),      # distill.py follow always changes keys
             "train": [x["title"] for x in train], "test": [x["title"] for x in test]}
     run = f"{c.root}/personal/{hashlib.sha1(json.dumps([plan, train, test]).encode()).hexdigest()[:10]}"
     if not os.path.exists(f"{run}/plan.json"):
-        songs, plan["share"] = mixed(read(data), train, share)
+        songs, plan["share"] = mixed(read(data), train)
         rest = stretches(c.sessions, marked=False)
         save(f"{run}/data.json", songs)
         save(f"{run}/test.json", {"liked": test, "rest": rest[::math.ceil(len(rest) / 40) or 1]})
@@ -345,15 +339,13 @@ def lean(v):
 def chosen(run):
     """The saved adapter that is best on the marked stretches kept out of training, among those that can still do what the first
     model of the line could: its number of updates, its measures, those at the start, both limits, and whether there was one.
-    The lowest error on held-out songs, the rule before, prefers a model that has forgotten the guide: learning it cost .05.
-    After recordings of the player ("last" in the plan) the latest of them: the error of the recording kept out rises again after
-    50 to 100 updates while the solos go on moving toward the player (section 85)."""
+    The lowest error on held-out songs, the rule before, prefers a model that has forgotten the guide: learning it cost .05."""
     held = {int(k): v for k, v in read(f"{run}/train.json")["heldout"].items()}
     first = read(f"{run}/plan.json").get("anchor") or held[0]
     top, low = first["true_lh"]["rh"] + CE_TOL, lean(first) - LEAN_TOL
     saved = [k for k in held if k]
     kept = [k for k in saved if held[k]["true_lh"]["rh"] <= top and lean(held[k]) >= low]
-    n = max(kept or saved) if read(f"{run}/plan.json").get("last") else min(kept or saved, key=lambda k: held[k]["marked"])
+    n = min(kept or saved, key=lambda k: held[k]["marked"])
     return n, held[n], held[0], top, low, bool(kept)
 
 
