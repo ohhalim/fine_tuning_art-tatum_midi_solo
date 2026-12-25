@@ -299,8 +299,15 @@ def same_left(a, b, notes=12, ms=20):
     return len(x) == len(y) == notes and all(m[2] == n[2] and abs((m[0] - x[0][0]) - (n[0] - y[0][0])) <= ms for m, n in zip(x, y))
 
 
-def place(recs, sides):
-    """Gives every recording a title and a side, both as they were when it, or a file of its name, has been read before.
+def again(r, old):
+    """Is it the recording that had this name before, cut or partly played again, and not another one? A second folder starts at
+    take01 again. Of the runs of eight notes two performances of one tune by one pianist shared .37 at most, others .01."""
+    runs, seen = h.grams(r["notes"]), set(h.grams(old["notes"]))
+    return same_left(r, old) or 2 * sum(g in seen for g in runs) >= len(runs)
+
+
+def place(recs, sides, old={}):
+    """Gives every recording a title and a side, both as they were when it, or what had its name (`old`), has been read before.
     Recordings over one left hand stay on one side: a model that has learned one of them knows half of the other.
     "own" in front: two_hand.load_songs keeps every title that begins like a held-out song out of training."""
     titles = {i: t for t, v in sides.items() for i in v["ids"]}
@@ -309,9 +316,9 @@ def place(recs, sides):
     taken = {r["title"] for r in recs}
     for r in recs:
         if not r["title"]:
-            r["title"] = f"own {r['name']}"
-            if r["title"] in taken:
-                r["title"] += f" {r['id'][:6]}"
+            name = f"own {r['name']}"
+            mine = [t for t in old if t.startswith(name) and t not in taken and again(r, old[t])]
+            r["title"] = mine[0] if mine else name if name not in taken | set(sides) else f"{name} {r['id'][:6]}"
             taken.add(r["title"])
     test = {r["title"] for r in recs if sides.get(r["title"], {}).get("side") == "test"}
     mates = {r["title"]: {q["title"] for q in recs if q is r or same_left(q, r)} for r in recs}
@@ -337,17 +344,19 @@ def windows(notes):
 
 
 def before(out):
-    """What an earlier reading left in `out`. Nothing else may be written over, least of all a recording or the song files."""
+    """What an earlier reading left in `out`, "sides" and the recordings by title. Nothing else may be written over, least of all a
+    recording or the song files."""
     if not out.endswith(".json"):
         sys.exit(f"마지막 인자는 결과를 저장할 .json 파일: {out}")
     repo = in_repo(out)
     if repo:
         sys.exit(f"개인 자료이므로 git 저장소 안({repo})에는 저장하지 않음. 저장소 밖 경로 지정")
     if not os.path.exists(out):
-        return {}
+        return {}, {}
     try:
         with open(out) as f:
-            return json.load(f)["sides"]
+            d = json.load(f)
+        return d["sides"], {x["title"]: x for x in d["train"] + d["test"]}
     except (ValueError, KeyError, TypeError):
         sys.exit(f"이 도구가 만든 파일이 아니라 덮어쓰지 않음: {out}")
 
@@ -356,7 +365,7 @@ def read(*args):
     if len(args) < 2:
         sys.exit("사용: own_playing.py read <폴더 또는 .mid 파일들> <결과.json>")
     out, recs, bad = args[-1], [], 0
-    sides = before(out)
+    sides, old = before(out)
     for name, files in recordings(args[:-1]):
         print(f"\n{name}  ({', '.join(os.path.basename(p) for _, p in files)})")
         try:
@@ -381,7 +390,7 @@ def read(*args):
     recs = list(kept.values())
     if not recs:
         sys.exit(f"\n사용할 수 있는 녹음 없음(사용 불가 {bad}개). 저장하지 않음")
-    now = place(recs, sides)
+    now = place(recs, sides, old)
     x = {k: [{"title": r["title"], "artist": "me", "notes": r["notes"], "hands": r["hands"]} for r in recs if r["side"] == k] for k in ("train", "test")}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out + ".part", "w") as f:
@@ -392,7 +401,7 @@ def read(*args):
     if x["test"]:
         print("확인용(학습에 쓰지 않음):", ", ".join(r["title"] for r in x["test"]))
     else:
-        print(f"확인용 녹음 없음. 통째로 빼 둘 녹음이 있어야 과적합을 알 수 있으므로 이대로는 학습 불가. {max(1, 3 - len(recs))}개 더 녹음한 뒤 함께 다시 읽기"
+        print(f"확인용 녹음 없음. 통째로 빼 둘 녹음이 있어야 과적합을 알 수 있으므로 이 녹음만으로는 학습 불가. {max(1, 3 - len(recs))}개 더 녹음한 뒤 함께 다시 읽기"
               + ". 지금 녹음은 모두 같은 왼손 위에서 친 것이므로 다른 왼손 반주로" * (len(recs) >= 3))
     if size["train"] < NEED:
         print(f"학습 분량 부족: 창 {size['train']}개, personalize.py의 최소 {NEED}개(창 하나는 음 약 340개)")
