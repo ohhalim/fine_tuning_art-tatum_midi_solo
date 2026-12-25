@@ -273,6 +273,29 @@ class TwoHandTest(unittest.TestCase):
         self.assertEqual(h.breath(line, list(range(-6000, 1500, 1000)), 16), 0)              # held chords: nothing is known
         self.assertEqual(h.breath([], [], 16), 0)
 
+    def test_rest_by_chance(self):
+        lh, ends = list(range(-6000, 90000, 400)), []
+        for seed in range(400):
+            on, t = [], 0                                          # attacks every 100 ms, as long as nothing holds them back
+            while t < 6000:
+                on.append(t)
+                free = h.rest(on, [x for x in lh if x <= t], 1.0, seed)
+                self.assertEqual(free, h.rest(on, [x for x in lh if x <= t], 1.0, seed))                 # the same answer when asked again
+                self.assertTrue(free == 0 or 350 <= free - t <= 1190)
+                if free:
+                    ends.append((len(on), free - t))
+                    break
+                t += 100
+        n = [e[0] for e in ends]
+        self.assertGreater(len(n), 300)
+        self.assertGreaterEqual(min(n), 3)
+        self.assertLess(max(sum(k <= x < k + 5 for x in n) for k in range(12, 30)) / len(n), 0.3)         # no length stands out
+        self.assertTrue(400 < sorted(e[1] for e in ends)[len(ends) // 2] < 480)
+        on = [100 * i for i in range(40)]
+        self.assertEqual({h.rest(on[:k], lh[:15], 0.0, 1) for k in range(1, 40)}, {0})
+        self.assertEqual({h.rest(on[:k], list(range(-6000, 4000, 1000)), 5.0, 1) for k in range(1, 40)}, {0})      # held chords: nothing is known
+        self.assertEqual({h.rest(on[:3], lh[:15], 5.0, k) for k in range(50)}, {0})                       # never after three
+
     def test_generate_breathes_without_looking_ahead(self):
         prompt, left = [[t, t + 300, 60, 60, 0] for t in range(0, 4000, 500)], [[t, t + 300, 61, 60, 0] for t in range(4000, 19000, 500)]
         a = h.generate(Fake(), prompt, left, 0, 19000, seed=3, phrase=8)

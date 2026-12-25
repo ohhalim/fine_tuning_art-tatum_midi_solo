@@ -490,6 +490,33 @@ def breath(right, left, limit, gap=350, rest=750):
     return last + rest
 
 
+# chance that a player rests after the n-th attack in a row, less what the model rests by itself (from n on), and how long rests are: tenth,
+# quarter, half, ... of the recorded ones, ms (TWO_HAND_OVERFIT.md, 101)
+RESTS = ((21, 0.02), (13, 0.04), (9, 0.05), (6, 0.07), (4, 0.08))
+REST_MS = ((0.0, 350), (0.1, 374), (0.25, 416), (0.5, 517), (0.75, 724), (0.9, 1050), (1.0, 1400))
+
+
+def rest(right, left, chance, seed, gap=350, short=0.85):
+    """Like `breath`, but no attack is certain to be the last of its phrase: `breath` ended two phrases in three at the same
+    length, recorded solos end one in ten there. The dice are thrown once for an attack, however often it is asked for. The
+    lengths are `short` times the recorded ones, since the first note after a rest comes some time later."""
+    n, last = 0, None
+    for t in right:
+        if last is not None and t - last <= 30:
+            continue
+        n = 1 if last is None or t - last > gap else n + 1
+        last = t
+    p = next((p for k, p in RESTS if n >= k), 0) * chance
+    if not p or heat((1.0, 0.0), reversed(left), last) < 0.5:
+        return 0
+    dice = random.Random(f"{seed}/{last}")
+    if dice.random() >= p:
+        return 0
+    u = dice.random()
+    (a, x), (b, y) = next((i, j) for i, j in zip(REST_MS, REST_MS[1:]) if u <= j[0])
+    return last + max(gap, int(short * (x + (y - x) * (u - a) / (b - a))) // 10 * 10)
+
+
 def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, otemp=None, chord=None):
     """Next event given that nothing happened before `lo` (ms inside the segment). Token and onset are drawn together;
     an onset before `lo` rejects the token, whose weight is then multiplied by its chance of coming later, so the draw

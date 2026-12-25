@@ -17,8 +17,10 @@ from __future__ import annotations
 import collections
 import fcntl
 import json
+import math
 import os
 import queue
+import random
 import signal
 import subprocess
 import sys
@@ -37,6 +39,7 @@ LATE_MS = 50                      # a right-hand note that would sound later tha
 ROLL_MS = 40         # but the notes of a chord may follow its first one by this much: in recorded solos the slowest tenth spreads 36 ms or more
 SILENT = 8000                     # `play` ends the solo after this long without a left hand. Recorded pianists play on for longer 0.8 times an hour, for 3 s
                                   # 4.8 times; a solo cut short is worse than one that goes on for a few bars, so two slow bars (60 a minute) are let through
+LOUD = 1.15                       # `play`: see Loud
 BREATH, LONGER = 400, 2000        # it ends at the first gap this long, or this much later: at once would be inside a phrase two times in three
 
 
@@ -95,8 +98,11 @@ def guide_of(temp):
 
 
 def phrase_of(temp):
-    """Eleventh value of the temperature string: attacks after which the right hand breathes (two_hand.breath), 0 = never."""
+    """Eleventh value of the temperature string: attacks after which the right hand breathes (two_hand.breath), 0 = never. A
+    pair "0-1" (live only): it rests by chance instead (two_hand.rest), the second number times as often as recorded players."""
     t = str(temp).split("/")
+    if len(t) > 10 and "-" in t[10]:
+        return tuple(float(v) for v in t[10].split("-"))
     return int(t[10]) if len(t) > 10 else 0
 
 
@@ -115,6 +121,35 @@ def silent_of(temp, absent=0):
     Live.over. When absent, `play` takes SILENT and everything else 0."""
     t = str(temp).split("/")
     return int(t[13]) if len(t) > 13 else absent
+
+
+def loud_of(temp, absent=0.0):
+    """Fifteenth value of the temperature string (live only): see Loud, 0 = notes are sent as loud as the model writes them.
+    When absent, `play` takes LOUD and everything else 0."""
+    t = str(temp).split("/")
+    return float(t[14]) if len(t) > 14 else absent
+
+
+class Loud:
+    """How loud a note is sent. The model knows eight degrees of loudness, ten apart, and two attacks in five are as loud as the
+    one before; of recorded ones 3 in 100. Here a note lies anywhere within its degree, and `wide` times as far from what was
+    before: from the mean of the last 2 s, and that one from the mean of all. The model keeps its own numbers, so the notes
+    are the same (TWO_HAND_OVERFIT.md, 100)."""
+
+    def __init__(self, wide, seed=0):
+        self.wide, self.dice = wide, random.Random(seed)
+        self.at, self.near, self.far = None, [0.0, 0.0], [0.0, 0]       # sums and weights of the two means
+
+    def __call__(self, t, v):
+        if not self.wide:
+            return v
+        x = v + self.dice.uniform(-5, 5)
+        fade = 1.0 if self.at is None else math.exp(-max(0, t - self.at) / 2000)
+        self.at = t if self.at is None else max(t, self.at)
+        self.near = [self.near[0] * fade + x, self.near[1] * fade + 1]
+        self.far = [self.far[0] + x, self.far[1] + 1]
+        near, far = self.near[0] / self.near[1], self.far[0] / self.far[1]
+        return min(127, max(1, round(far + self.wide * (near - far) + self.wide * (x - near))))
 
 
 def setting(weights):
@@ -216,7 +251,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth and thirteenth: see `chords_of`; fourteenth: see `silent_of`.
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth and thirteenth: see `chords_of`; fourteenth: see `silent_of`; fifteenth: see `loud_of`.
     The first two may be pairs like "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
     t = [tuple(float(v) for v in a.split("-")) if "-" in a else float(a) for a in str(x).split("/")]
     return t[0], t[1] if len(t) > 1 else max(t[0]) if isinstance(t[0], tuple) else t[0], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
@@ -247,7 +282,7 @@ class Plan:
     def __init__(self, model, seed=0, temp="1.0", silent=0):
         self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
         self.phrase, self.chords, self.silent = phrase_of(temp), chords_of(temp), silent_of(temp, silent)
-        self.gen = model.torch.Generator().manual_seed(seed)
+        self.gen, self.seed = model.torch.Generator().manual_seed(seed), seed
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
@@ -327,7 +362,8 @@ class Plan:
         """One draw of `step`: a note, None at the horizon, True when another draw is needed."""
         if self.phrase:
             on = [(e[0][0], e[0][4]) for e in self.ev]
-            self.low = max(self.low, h.breath([t for t, r in on if r], [t for t, r in on if not r], self.phrase))
+            right, left = [t for t, r in on if r], [t for t, r in on if not r]
+            self.low = max(self.low, h.rest(right, left, self.phrase[1], self.seed) if isinstance(self.phrase, tuple) else h.breath(right, left, self.phrase))
         if self.low >= until or (self.next and self.next[0] > until):
             return None                             # what comes next is known and lies beyond the horizon
         mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
@@ -1097,8 +1133,10 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
         if left:
             left.close()
 
+    loud = Loud(loud_of(temp, LOUD), time.time())
+
     def send(kind, n):
-        out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=n[3] if kind == "on" else 0))
+        out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=loud(n[0], n[3]) if kind == "on" else 0))
     if left:
         sys.setswitchinterval(0.001)                         # the model's thread gives way to the left hand within 1 ms, not 5
         print(f'왼손 소리 지연 {hold} ms. FL Studio에서 왼손 악기의 입력은 건반이 아니라 "live solo left" 포트로 바꾸세요. '

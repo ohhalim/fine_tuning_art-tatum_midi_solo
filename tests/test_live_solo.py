@@ -272,6 +272,30 @@ class LiveSoloTest(unittest.TestCase):
             old = [x for x in old if not min([a + s.LONGER, *gap]) <= x[0] < b]
         return old
 
+    def test_loudness_is_not_in_steps(self):
+        rng = random.Random(1)
+        v = [rng.choice(range(40, 90, 10)) for _ in range(600)]
+        for wide in (1.0, 1.15):
+            loud = s.Loud(wide, 1)
+            x = [loud(200 * i, a) for i, a in enumerate(v)]
+            sd = lambda q: (sum((a - sum(q) / len(q)) ** 2 for a in q) / len(q)) ** 0.5
+            self.assertLess(sum(a == b for a, b in zip(x, x[1:])) / len(x), 0.06)
+            self.assertAlmostEqual(sum(x) / len(x), sum(v) / len(v), delta=1.5)
+            self.assertAlmostEqual(sd(x) / sd(v), wide, delta=0.05)
+        loud = s.Loud(3, 1)
+        self.assertTrue(all(1 <= loud(100 * i, 30 + 70 * (i % 2)) <= 127 for i in range(200)))
+        self.assertEqual([s.Loud(0)(i, a) for i, a in enumerate(v)], v)
+        self.assertEqual([s.loud_of("1/1"), s.loud_of("1/1", 1.15), s.loud_of("1/1/0/0/0/0/0/0/0/0/0/1/1/0/1.3")], [0, 1.15, 1.3])
+        self.assertEqual([s.phrase_of(x) for x in ("1", "1/1/0/0/0/0/0/0/0/0/16", "1/1/0/0/0/0/0/0/0/0/0-1")], [0, 16, (0, 1)])
+
+    def test_the_same_notes_however_loud(self):
+        """What `play` sends differs from the plan in loudness only."""
+        acts = [(0.1, on(48)), (0.4, off(48)), (0.6, on(50)), (0.9, off(50))]
+        ports, _, _, _ = self.play("1/1/0/70/0/0/0/60/30/0/0/1/1/0", "Keys", acts)
+        sent = [m.velocity for _, m in ports["IAC 2"].got if m.type == "note_on"]
+        self.assertGreater(len(sent), 3)
+        self.assertGreater(sum(v % 10 != 0 for v in sent), 0)
+
     def test_the_solo_ends_when_the_left_hand_is_silent(self):
         """Keys until 5.3 s, the last one or the pedal perhaps longer, and again from 20 s on."""
         def play(silent, up, *pedal):
