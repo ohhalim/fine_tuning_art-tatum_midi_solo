@@ -37,6 +37,7 @@ LATE_MS = 50                      # a right-hand note that would sound later tha
 ROLL_MS = 40         # but the notes of a chord may follow its first one by this much: in recorded solos the slowest tenth spreads 36 ms or more
 SILENT = 8000                     # `play` ends the solo after this long without a left hand. Recorded pianists play on for longer 0.8 times an hour, for 3 s
                                   # 4.8 times; a solo cut short is worse than one that goes on for a few bars, so two slow bars (60 a minute) are let through
+BREATH, LONGER = 400, 2000        # it ends at the first gap this long, or this much later: at once would be inside a phrase two times in three
 
 
 # ---------- weights and model
@@ -400,6 +401,7 @@ class Live:
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens = {}, []
         self.keys, self.pedal, self.ring, self.gone = set(), False, False, 0       # see hand and over
+        self.heard = -BREATH                               # place of the last right-hand attack that sounded
         self.waiting = False                               # a left-hand note is in the inbox
         self.chord = -1000                                 # onset of the chord being played
         self.quiet = False                                 # the first answer to a chord is not stopped by the rest of it
@@ -447,11 +449,12 @@ class Live:
             if self.ring and not self.pedal:
                 self.ring, self.gone = False, t
 
-    def over(self, now):
-        """The left hand has been silent for `silent` ms: no note begins until it returns. The model is not told and plans on,
-        so that the solo after the pause is the one it would have been. Beginning a new music there, or going on as if no pause
-        had been, gave worse melodies (TWO_HAND_OVERFIT.md, 94)."""
-        return bool(self.plan.silent) and not self.keys and not self.ring and now - self.gone >= self.plan.silent
+    def over(self, now, at):
+        """The left hand has been silent for `silent` ms and the phrase of the right hand is over: the note at `at` does not
+        sound. The model is not told and plans on, so that the solo after the pause is the one it would have been. Beginning a
+        new music there, or going on as if no pause had been, gave worse melodies (TWO_HAND_OVERFIT.md, 94)."""
+        rest = now - self.gone - self.plan.silent
+        return bool(self.plan.silent) and not self.keys and not self.ring and rest >= 0 and (rest >= LONGER or at - self.heard >= BREATH)
 
     def take(self):
         """Everything the player did since the last look, as left-hand notes; lengths of finished notes are learned."""
@@ -600,7 +603,12 @@ class Live:
             self.future = [n for n in self.future if n[0] + self.plan.hold > now]
             if out:
                 self.last = max(n[0] for n in out)
-        return [] if self.over(now) else out
+        sound = []
+        for n in out:
+            if not self.over(now, n[0]):
+                self.heard = max(self.heard, n[0])
+                sound.append(n)
+        return sound
 
 
 class Inbox(queue.Queue):
