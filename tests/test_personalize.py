@@ -24,6 +24,7 @@ except ImportError:
     torch = None
 LAYERS = ("0_att_proj_linear", "1_mixed_qkv")
 NAMES = {k: "model.encode_layers." + k.replace("_", ".", 1) + ".weight" for k in LAYERS}
+JUDGED = p.judged                                                                  # setUp puts a stand-in in its place
 
 
 def session(path, marks, seconds=400, hold=30):
@@ -35,8 +36,9 @@ def session(path, marks, seconds=400, hold=30):
 class Tiny(p.Dry):
     """Stand-ins whose weights are real, two small layers, so that the next round can check the link again."""
 
-    def __init__(self, c, stop=None, ce=2.86):
-        self.c, self.stop, self.held, self.calls = c, stop, {0: 2.87, 150: ce, 300: ce + 0.02}, []
+    def __init__(self, c, stop=None, ce=2.86, lean=0.40):
+        self.c, self.stop, self.calls = c, stop, []
+        self.held = {0: (2.87, 0.40, 1.90), 150: (ce, lean, 1.80), 300: (ce + 0.02, lean, 1.85)}
 
     def did(self, name):
         self.calls.append(name)
@@ -89,9 +91,9 @@ class PersonalizeTest(unittest.TestCase):
         notes = [[i * 120, i * 120 + 100, 48 if i % 3 == 0 else 72 + i % 7, 60, int(i % 3 > 0)] for i in range(9000)]
         p.save(self.c.songs, [{"title": "Tune", "held": False, "notes": notes}, {"title": h.HELD[0], "held": True, "notes": notes[:900]}])
         p.save(f"{d}/m0/train.json", {"songs": 1, "live_lengths": 1, "heldout": {"0": {"true_lh": {"rh": 2.9}}}})
-        self.ok = True
-        self.patch(p, "judged", lambda c, run, who, seeds: {"pass": self.ok, "windows": 0, "sets": {"gen": {
-            "share_inside": dict.fromkeys(("harmony", "melody", "beat", "loop"), 0.9), "taste_share": 0, "median": {"copied": 0}}}})
+        self.ok, self.late = True, 0.0
+        self.patch(p, "judged", lambda c, run, who, weights, plays: {"refused": self.late, **{k: {"pass": self.ok, "windows": 0, "empty": 0, "sets": {"gen": {
+            "share_inside": dict.fromkeys(("harmony", "melody", "beat", "loop"), 0.9), "taste_share": 0, "median": {"copied": 0}}}} for k, _ in plays}})
 
     def patch(self, *a):
         m = mock.patch.object(*a)
@@ -135,14 +137,28 @@ class PersonalizeTest(unittest.TestCase):
             p.in_use(self.c)
         self.assertEqual(p.in_use(self.c)[4], self.c.songs)
 
+    def test_model_that_learned_the_guide_brings_its_songs_and_changes_of_key(self):
+        """The log of distill.py follow names its file and has neither the number of songs nor `keys`."""
+        p.save(f"{self.d}/plain3.json", p.read(self.c.songs))
+        p.save(f"{self.d}/m0/train.json", {"guide": 0.5, "files": f"{self.d}/plain3.json", "heldout": {"0": {"kl": 0.04}}})
+        self.marks(9)
+        with contextlib.redirect_stdout(io.StringIO()):
+            plan = p.read(p.collect(self.c) + "/plan.json")
+        self.assertEqual((plan["data"], plan["keys"], plan["teacher"]), (f"{self.d}/plain3.json", 1, f"{self.d}/m0/lora_10.pt"))
+
+    def test_models_taught_another_way_of_hearing_are_refused(self):
+        p.save(f"{self.d}/m0/train.json", {"songs": 1, "lag": 150})
+        with self.assertRaisesRegex(SystemExit, "미지원"):
+            p.in_use(self.c)
+
     # ---------- training data
 
     def test_too_few_marks_stop_before_anything_is_made(self):
-        for k in (0, 8):                                                            # the fifth is held out, seven are left
+        for k in (0, 1, 2, 8):                                                      # of eight the fifth is held out, seven are left
             if k:
                 self.marks(k)
             r = Tiny(self.c)
-            with self.assertRaisesRegex(SystemExit, "표시한 구간 부족"):
+            with self.assertRaisesRegex(SystemExit, f"표시한 구간 부족: 새 학습 구간 {min(k, 7)}개, 필요 8개"):
                 self.go(r)
             self.assertEqual(r.calls, [])
             self.assertFalse(os.path.exists(f"{self.d}/personal"))
@@ -201,13 +217,17 @@ class PersonalizeTest(unittest.TestCase):
             p.undo(self.c)
         self.assertEqual(self.c.current(), new)
 
-    def test_new_model_is_played_like_the_one_it_comes_from(self):
-        with open(os.path.join(os.path.dirname(self.old), "temp.txt"), "w") as f:
-            f.write("0.7-0.9/0.6/0/70/0/0/0/60/30/0.5\n")
+    def test_new_model_is_played_like_the_one_it_comes_from_and_undo_brings_the_setting_back(self):
+        temp = "0.7-0.9/0.6-0.9/0/70/0/0/0/60/30/0/16/0.2-1/0.65-1"
+        p.put(os.path.dirname(self.old) + "/temp.txt", temp + "\n")
         self.marks(12)
         self.go(Tiny(self.c))
         self.assertNotEqual(self.c.current(), self.old)
-        self.assertEqual(s.setting(self.c.current()), "0.7-0.9/0.6/0/70/0/0/0/60/30/0.5")
+        self.assertEqual(s.setting(self.c.current()), temp)
+        p.put(os.path.dirname(self.c.current()) + "/temp.txt", "0.8\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.undo(self.c)
+        self.assertEqual((self.c.current(), s.setting(self.c.current())), (self.old, temp))
 
     def test_second_round_keeps_the_sides_the_songs_and_the_first_error(self):
         self.marks(12)
@@ -218,7 +238,9 @@ class PersonalizeTest(unittest.TestCase):
         second = p.read(os.path.dirname(self.c.current()) + "/plan.json")
         self.assertLess(set(first["train"]), set(second["train"]))
         self.assertLess(set(first["test"]), set(second["test"]))
-        self.assertEqual((second["data"], second["anchor"]), (self.c.songs, 2.87))
+        self.assertEqual((second["data"], second["anchor"]["true_lh"]["rh"]), (self.c.songs, 2.87))
+        self.assertEqual((first["teacher"], second["teacher"]), (f"{self.d}/m0/lora_10.pt",) * 2)      # held to the first model, not to the last
+        self.assertNotEqual(second["adapter"], second["teacher"])
         self.marks(12, "c")
         now = self.c.current()
         self.go(Tiny(self.c, ce=2.925))
@@ -234,6 +256,24 @@ class PersonalizeTest(unittest.TestCase):
         self.assertIn("조건 미달", self.go(Tiny(self.c)))
         self.assertEqual(self.c.current(), self.old)
         self.assertFalse(os.path.exists(self.c.previous))
+
+    def test_model_that_stops_following_the_left_hand_is_not_used(self):
+        self.marks(12)
+        r = Tiny(self.c, ce=2.80, lean=0.35)                                        # a lower error, as when the guide is forgotten
+        self.assertIn("조건 미달", self.go(r))
+        self.assertEqual((r.calls, self.c.current()), (["train", "ce"], self.old))
+        self.marks(13)
+        r.held[300] = (2.90, 0.39, 1.95)                                            # worse on the marked music, but it still follows
+        self.go(r)
+        self.assertEqual(os.path.basename(self.c.current()), "merged_300.safetensors")
+
+    def test_held_chords_count_as_much_as_performed_left_hands(self):
+        def report(harmony, songs=True):
+            inside = {"harmony": harmony, "melody": 0.8, "beat": 0.5, "loop": 0.6}
+            return {"songs": {"pass": songs}, "chords": {"pass": False, "empty": 0, "sets": {"gen": {"share_inside": inside}}}}
+        self.assertTrue(p.passed(report(0.83)))
+        self.assertFalse(p.passed(report(0.59)))
+        self.assertFalse(p.passed(report(0.83, songs=False)))
 
     def test_best_changed_by_somebody_else_is_left_alone(self):
         self.marks(12)
@@ -259,6 +299,42 @@ class PersonalizeTest(unittest.TestCase):
             self.assertEqual(r.calls, rest)
             self.assertNotEqual(self.c.current(), self.old)
             p.put(self.c.best, self.old + "\n")
+
+    def test_model_in_use_is_played_for_comparison_only_without_a_player_and_once(self):
+        self.marks(12)
+        r = Tiny(self.c)
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.personalize(self.c, r, trial=True)
+        self.assertEqual((r.calls.count("gen"), self.c.current()), (4, self.old))    # two kinds of left hand, new and old
+        r.calls = []
+        out = self.go(r)                                                            # the player's run finds what the old one has played
+        self.assertEqual(r.calls.count("gen"), 2)
+        self.assertIn("기존 코드 왼손", out)
+
+    def test_scores_taken_while_the_machine_was_busy_are_thrown_away(self):
+        self.marks(12)
+        r, self.late = Tiny(self.c), 0.05
+        with self.assertRaisesRegex(SystemExit, "다른 작업의 방해"):
+            self.go(r)
+        self.assertEqual(self.c.current(), self.old)
+        r.calls, self.late = [], 0.0
+        self.assertIn("새 모델로 교체", self.go(r))
+        self.assertEqual(r.calls, ["gen", "gen"])                                   # played again, not trained again
+
+    def test_what_was_played_belongs_to_a_model_and_its_setting(self):
+        a = p.played(self.c, self.old)
+        self.assertEqual(p.played(self.c, self.old), a)
+        p.put(os.path.dirname(self.old) + "/temp.txt", "0.8\n")
+        self.assertNotEqual(p.played(self.c, self.old), a)
+
+    def test_windows_of_all_seeds_are_judged_together_and_late_notes_counted(self):
+        plays = (("songs", 1), ("songs", 2), ("chords", 1))
+        for kind, seed in plays:
+            p.save(f"{p.played(self.c, self.old)}/{kind}_s{seed}.json", [{"planned": 98, "refused": 2}])
+        with mock.patch.object(p.j, "score", lambda rows, judge, data, out: p.save(out, {"windows": len(p.read(rows))})):
+            got = JUDGED(self.c, f"{self.d}/r", "new", self.old, plays)
+        self.assertEqual((got["songs"], got["chords"]), ({"windows": 2}, {"windows": 1}))
+        self.assertAlmostEqual(got["refused"], 0.02)
 
     # ---------- the lock
 
@@ -318,6 +394,48 @@ class PersonalizeTest(unittest.TestCase):
         child = open(self.d + "/log").read().split()[0]
         self.assertTrue(subprocess.run(["ps", "-p", child], capture_output=True).returncode)
 
+    # ---------- training
+
+    def test_marked_music_is_learned_and_the_songs_hold_the_model_to_its_teacher(self):
+        """The real loop with one number for a model. `losses` gives (distance from the teacher, error of the teacher, error)."""
+        self.marks(12)
+        with contextlib.redirect_stdout(io.StringIO()):
+            run = p.collect(self.c)
+        plan = {**p.read(f"{run}/plan.json"), "updates": 8, "save": 4, "share": 0.5, "adapter": "now.pt"}
+        p.save(f"{run}/plan.json", plan)
+        made, asked, used = [], [], []
+
+        class Losses(tuple):
+            def __getitem__(self, i):
+                used.append(i)
+                return tuple.__getitem__(self, i)
+
+        class Follower:
+            def __init__(self, repo, ckpt, lora, guide):
+                self.torch, self.m, self.params = torch, mock.Mock(), [torch.nn.Parameter(torch.tensor(1.0))]
+                self.m.torch, self.m.ce = torch, lambda tokens: torch.full((len(tokens) - 3,), 2.0)
+                made.append((lora, guide, self.m))
+
+            def losses(self, tokens):
+                x = self.params[0].expand(len(tokens) - 3)
+                return Losses((x * 0, None, x))
+
+        def window(pool, rng, keys):
+            asked.append({x.get("artist") for x in pool} == {"me"})
+            return ["x"] * 6, 1
+        with mock.patch.object(p.distill, "Follower", Follower), mock.patch.object(p.distill, "window", window), \
+                mock.patch.object(p, "wear") as wear, contextlib.redirect_stdout(io.StringIO()):
+            p.train(run)
+        (lora, guide, m), = made
+        self.assertEqual((lora, guide), (plan["teacher"], 0.0))
+        wear.assert_called_once_with(m, "now.pt")
+        self.assertTrue(asked[0])                                                    # see the rounding errors in train
+        self.assertEqual((len(asked), set(asked)), (8, {True, False}))
+        self.assertEqual(used, [2 if x else 0 for x in asked])
+        held = p.read(f"{run}/train.json")["heldout"]
+        self.assertEqual((list(held), held["8"]["marked"], held["8"]["true_lh"]["rh"]), (["0", "4", "8"], 2.0, 2.0))
+        self.assertEqual([x.args[0] for x in m.save.call_args_list], [f"{run}/lora_4.pt", f"{run}/lora_8.pt"])
+
     # ---------- measuring the move
 
     def test_stretch_error_is_the_right_hand_of_the_whole_stretch(self):
@@ -346,7 +464,8 @@ class PersonalizeTest(unittest.TestCase):
         x = {"title": "x", "notes": [[0, 100, 40, 60, 0], [100, 200, 70, 60, 1]]}
         p.save(f"{run}/plan.json", {"adapter": "old.pt"})
         p.save(f"{run}/test.json", {"liked": [x, x], "rest": [x]})
-        p.save(f"{run}/train.json", {"heldout": {k: {"true_lh": {"rh": v}} for k, v in (("0", 1.0), ("50", 2.0), ("100", 1.5), ("150", 1.6))}})
+        p.save(f"{run}/train.json", {"heldout": {k: {"true_lh": {"rh": 2.0}, "lh_plus6": {"rh": 2.4}, "marked": v}
+                                                 for k, v in (("0", 1.0), ("50", 2.0), ("100", 1.5), ("150", 1.6))}})
         torch.save({"lora": {}, "vec": {"out": torch.tensor(2.5)}}, f"{run}/lora_100.pt")
         with mock.patch.object(p.h, "Model", M):
             p.ce(run)
@@ -355,15 +474,14 @@ class PersonalizeTest(unittest.TestCase):
     def test_real_steps_fit_the_scripts_they_call(self):
         calls, r = [], p.Real()
         with mock.patch.object(p, "step", lambda log, *a: calls.append(a)):
-            r.train("run", {"updates": 300, "adapter": "a.pt", "lr": 1e-4, "live": 1, "drift": 0, "lag": 0, "save": 50, "keys": 1})
+            r.train("run", {})
             r.merge("run", "a.pt", "out")
             r.gen("run", "w", "songs", "out", 2)
             r.ce("run")
-        got = [inspect.signature(f).bind(*a[2:]).arguments for f, a in zip((h.train, s.merge, s.gen, p.ce), calls)]
-        self.assertEqual([a[:2] for a in calls], [("scripts/two_hand.py", "train"), ("scripts/live_solo.py", "merge"), ("scripts/live_solo.py", "gen"), ("scripts/personalize.py", "ce")])
-        self.assertEqual({k: got[0][k] for k in ("updates", "init", "lr", "artists", "live", "lag", "every", "keys")},
-                         {"updates": 300, "init": "a.pt", "lr": 1e-4, "artists": "-", "live": 1, "lag": 0, "every": 50, "keys": 1})
+        got = [inspect.signature(f).bind(*a[2:]).arguments for f, a in zip((p.train, s.merge, s.sim, p.ce), calls)]
+        self.assertEqual([a[:2] for a in calls], [("scripts/personalize.py", "train"), ("scripts/live_solo.py", "merge"), ("scripts/live_solo.py", "sim"), ("scripts/personalize.py", "ce")])
         self.assertEqual((got[1]["ckpt"], got[1]["lora"], got[2]["weights"], got[2]["temp"], got[2]["seed"]), (p.BASE, "a.pt", "w", s.TEMP, 2))
+        self.assertEqual((got[2]["every"], got[2]["ms"]), (1, "-"))                  # every window, and no virtual clock
 
     def test_move_needs_more_than_a_general_gain(self):
         def e(liked, rest):

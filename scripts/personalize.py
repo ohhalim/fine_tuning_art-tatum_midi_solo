@@ -1,13 +1,13 @@
 """Personalization loop: stretches the player marked with Enter are trained in, and the new model replaces the one in use
 only if it is not worse (docs/PERSONALIZE.md).
 
-  personalize.py          collect, train, merge, compare with the model in use, replace best.txt when every condition holds
+  personalize.py          collect, train, merge, play held-out left hands in real time, replace best.txt when every condition holds
   personalize.py undo     back to the model before the last replacement; once more brings the replacement back
   personalize.py trial    the whole loop on the GPU without a player: the model in use plays over left hands of training
                           songs and the judge's `liked` rule presses Enter; best.txt is never replaced
   personalize.py dry      the same in a temporary folder with stand-ins for training and generation, on the CPU
-  personalize.py ce <run folder>     (called by the loop)
-DATA=<name or path> names the training data of the model in use when it is not data.json.
+  personalize.py train | ce <run folder>     (called by the loop)
+DATA=<name or path> names the training data of the model in use when its log does not and it is not data.json.
 
 Every step leaves a file in <root>/personal/<key>/ and is skipped when that file is there; the key depends on the model in
 use, the settings and the stretches, so running the command again after an interruption continues the same attempt.
@@ -20,6 +20,7 @@ import io
 import json
 import math
 import os
+import random
 import re
 import signal
 import subprocess
@@ -29,6 +30,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE]
+import distill  # noqa: E402
 import live_solo as s  # noqa: E402
 import solo_judge as j  # noqa: E402
 import two_hand as h  # noqa: E402
@@ -45,6 +47,9 @@ EVERY = 5                                    # every fifth stretch is kept out o
 SPAN = s.LIKED_MS + 4000                     # ms of music one mark covers
 SHORT = 10000                                # late_entry may silence 10 s; a shorter stretch can leave train() without a loss
 CE_TOL = 0.05                                # between barry1 (+0.037 over its best, passed the judge) and plain1 overfitted (+0.068)
+LEAN_TOL = 0.03                              # see lean: training on held chords took .14 (section 49); saved adapters of one run differ by up to .026
+MINUTES = 13                                 # 30 windows in real time (section 77)
+LATE = 0.01                                  # share of attacks ready too late to be played (section 77); W had .0007
 
 
 def read(path):
@@ -97,6 +102,7 @@ class Place:
         self.root, self.sessions, self.lock, self.base = root, sessions, lock, base
         self.best, self.previous = f"{root}/best.txt", f"{root}/personal/previous.json"
         self.songs, self.judge = f"{fixed}/data.json", f"{fixed}/judge.json"          # held-out windows and judge of every score so far
+        self.chords = f"{fixed}/blocks_user.json"                                     # the same songs over chords as a player holds them
 
     def current(self):
         with open(self.best) as f:
@@ -108,9 +114,11 @@ def in_use(c):
     old = c.current()
     lora = adapter_of(old, c.base)
     log, plan = read(os.path.join(os.path.dirname(lora), "train.json")) or {}, read(os.path.join(os.path.dirname(lora), "plan.json"))
+    if log.get("lag") or log.get("drift"):
+        raise SystemExit("왼손을 늦게 듣거나 박 이탈을 배운 모델의 개인화는 미지원")
     if plan:
         return old, lora, log, plan, plan["data"]
-    data = os.environ.get("DATA", "data")
+    data = os.environ.get("DATA") or log.get("files", "data")                 # distill.py follow notes its file, not the number of songs
     data = data if os.path.isabs(data) else os.path.join(os.path.dirname(c.songs), data + ".json")
     n = sum(not j.held(x) for x in read(data) or [])
     if n != log.get("songs", n) or not n:
@@ -177,10 +185,10 @@ def collect(c, trial=False):
     if n < NEED:
         raise SystemExit(f"표시한 구간 부족: {'지난 개인화 뒤 ' if prev else ''}새 학습 구간 {n}개, 필요 {NEED}개. 연주하며 Enter로 "
                          f"{math.ceil((NEED - n) * EVERY / (EVERY - 1))}곳쯤 더 표시한 뒤 다시 실행({SPAN // 1000}초 안의 표시는 하나로 셈)")
-    # held-out error of the first model of the line: small losses must not add up over several rounds
-    anchor = (prev.get("anchor") or log["heldout"]["0"]["true_lh"]["rh"]) if prev else None
-    plan = {"old": old, "adapter": lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE, "lr": LR, "share": SHARE, "anchor": anchor,
-            "temp": s.setting(old), "live": log.get("live_lengths", 1), "drift": log.get("drift", 0), "lag": log.get("lag", 0), "keys": log.get("keys", 0),
+    # the first model of the line is the teacher and its measures are the reference: small losses must not add up over several rounds
+    anchor = (prev.get("anchor") or log["heldout"]["0"]) if prev else None
+    plan = {"old": old, "adapter": lora, "teacher": prev["teacher"] if prev else lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE,
+            "lr": LR, "share": SHARE, "anchor": anchor, "temp": s.setting(old), "keys": log.get("keys", int("guide" in log)),      # distill.py follow always changes keys
             "train": [x["title"] for x in train], "test": [x["title"] for x in test]}
     run = f"{c.root}/personal/{hashlib.sha1(json.dumps([plan, train, test]).encode()).hexdigest()[:10]}"
     if not os.path.exists(f"{run}/plan.json"):
@@ -263,11 +271,10 @@ def step(log, *args):
 
 
 class Real:
-    seeds, windows = (1, 2, 3), 100
+    plays, windows = (("songs", 1), ("songs", 2), ("songs", 3), ("chords", 1), ("chords", 2)), 60
 
     def train(self, run, p):
-        step(f"{run}/train.log", "scripts/two_hand.py", "train", f"{ARIA}/aria", BASE, f"{run}/data.json", run, p["updates"], p["adapter"], p["lr"], "-",
-             p["live"], 0, p["drift"], p["lag"], p["save"], p["keys"])
+        step(f"{run}/train.log", "scripts/personalize.py", "train", run)
 
     def ce(self, run):
         step(f"{run}/ce.log", "scripts/personalize.py", "ce", run)
@@ -276,17 +283,21 @@ class Real:
         step(f"{run}/merge.log", "scripts/live_solo.py", "merge", BASE, lora, f"{ARIA}/aria", out)
 
     def gen(self, run, weights, songs, out, seed):
-        step(f"{run}/gen.log", "scripts/live_solo.py", "gen", f"{ARIA}/aria", weights, songs, out, 8, "lh", 1, s.setting(weights), seed)
+        """In real time, as when playing. A clock that counts calls was too kind (sections 68-70). A solo made in advance has no
+        clock at all and leaves out five values of the setting: KEEP, SNAP, HOLD and both chances of further chord notes."""
+        step(f"{run}/gen.log", "scripts/live_solo.py", "sim", f"{ARIA}/aria", weights, songs, out, 8, 1, s.setting(weights), "-", seed)
 
 
 class Dry:
     """Stand-ins: files of the same shape without a model. The generated right hand is the real one."""
-    seeds, windows, held = (1,), 150, {0: 2.87, 150: 2.86, 300: 2.88}
+    plays, windows = (("songs", 1), ("chords", 1)), 150
+    held = {0: (2.87, 0.40, 1.90), 150: (2.86, 0.40, 1.80), 300: (2.88, 0.40, 1.85)}       # error on held-out songs, lean, error on marked music
 
     def train(self, run, p):
         for u in list(self.held)[1:]:
             put(f"{run}/lora_{u}.pt", "stand-in")
-        save(f"{run}/train.json", {"heldout": {str(u): {"true_lh": {"rh": v}} for u, v in self.held.items()}})
+        save(f"{run}/train.json", {"heldout": {str(u): {"true_lh": {"rh": a}, "lh_plus6": {"rh": a + b}, "marked": m}
+                                               for u, (a, b, m) in self.held.items()}})
 
     def ce(self, run):
         n = {k: len(v) for k, v in read(f"{run}/test.json").items()}
@@ -304,16 +315,79 @@ class Dry:
         save(out, rows)
 
 
+def lean(v):
+    """How much the right hand goes by the left: the rise of its error when the left hand is moved six semitones."""
+    return v["lh_plus6"]["rh"] - v["true_lh"]["rh"]
+
+
 def chosen(run):
-    """The number of updates with the lowest right-hand error on the held-out songs, that error, and the error at the start."""
-    held = {int(k): v["true_lh"]["rh"] for k, v in read(f"{run}/train.json")["heldout"].items()}
-    n = min((k for k in held if k), key=held.get)
-    return n, held[n], held[0]
+    """The saved adapter that is best on the marked stretches kept out of training, among those that can still do what the first
+    model of the line could: its number of updates, its measures, those at the start, both limits, and whether there was one.
+    The lowest error on held-out songs, the rule before, prefers a model that has forgotten the guide: learning it cost .05."""
+    held = {int(k): v for k, v in read(f"{run}/train.json")["heldout"].items()}
+    first = read(f"{run}/plan.json").get("anchor") or held[0]
+    top, low = first["true_lh"]["rh"] + CE_TOL, lean(first) - LEAN_TOL
+    saved = [k for k in held if k]
+    kept = [k for k in saved if held[k]["true_lh"]["rh"] <= top and lean(held[k]) >= low]
+    n = min(kept or saved, key=lambda k: held[k]["marked"])
+    return n, held[n], held[0], top, low, bool(kept)
 
 
 def stretch_ce(m, songs):
     """Right-hand cross-entropy of every stretch, read once from its start."""
     return [h.heldout_ce(m, [{**x, "held": True}], 1)["true_lh"]["rh"] for x in songs]
+
+
+def wear(m, path):
+    """Another adapter on the same model."""
+    sd = m.torch.load(path)
+    m.lora.load_state_dict(sd["lora"])
+    m.vec.load_state_dict(sd["vec"])
+
+
+def train(run):
+    """The marked stretches are learned as music. On the songs the model is held to the answers of the first model of its line
+    (distill.Follower without a guide): learning the songs themselves once more would pull it back to where it was before it
+    learned to follow the left hand."""
+    p, test = read(f"{run}/plan.json"), read(f"{run}/test.json")["liked"]
+    songs, rng = h.load_songs(f"{run}/data.json"), random.Random(h.SEED)
+    held = [{**x, "notes": x["notes"].tolist()} for x in songs if x["held"] and x.get("artist", j.TARGET) == j.TARGET]
+    pools = [[x for x in songs if not x["held"] and (x.get("artist") == "me") == mine] for mine in (False, True)]
+    f = distill.Follower(f"{ARIA}/aria", BASE, p["teacher"], 0.0)
+    m, torch, log = f.m, f.torch, {"init": p["adapter"], "teacher": p["teacher"], "keys": p["keys"], "loss": [], "heldout": {}}
+    if p["adapter"] != p["teacher"]:
+        wear(m, p["adapter"])
+    opt = torch.optim.Adam(f.params, lr=p["lr"])
+
+    def look(u):
+        e = stretch_ce(m, test)
+        log["heldout"][str(u)] = {**h.heldout_ce(m, held), "marked": sum(e) / max(1, len(e))}
+        print(u, json.dumps(log["heldout"][str(u)]), flush=True)
+        save(f"{run}/train.json", log)
+    look(0)
+    t = time.time()
+    for u in range(1, p["updates"] + 1):
+        fall = 0.5 * (1 + math.cos(math.pi * u / p["updates"]))
+        opt.param_groups[0]["lr"] = p["lr"] * min(1.0, u / 20) * (distill.LR_END + (1 - distill.LR_END) * fall)
+        # marked music first: at the start the model equals its teacher, and Adam would make full steps of rounding errors (section 71)
+        mine = u == 1 or rng.random() < p["share"]
+        toks, skip = distill.window(pools[mine], rng, bool(p["keys"]))
+        cost = f.losses(toks)[2 if mine else 0][skip:]
+        if len(cost):
+            loss = cost.mean()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            norm = torch.nn.utils.clip_grad_norm_(f.params, 1.0)
+            if not math.isfinite(loss.item()) or not math.isfinite(norm.item()):
+                raise RuntimeError(f"non-finite at {u}")
+            opt.step()
+            log["loss"].append([int(mine), round(loss.item(), 4)])
+        if u % 10 == 0:
+            torch.mps.empty_cache()
+        if u % p["save"] == 0 or u == p["updates"]:
+            print(f"{(time.time() - t) / u:.2f} s/update", flush=True)
+            m.save(f"{run}/lora_{u}.pt")
+            look(u)
 
 
 def ce(run):
@@ -323,9 +397,7 @@ def ce(run):
     m = h.Model(f"{ARIA}/aria", BASE, p["adapter"])
     for who in ("old", "new"):
         if who == "new":
-            sd = m.torch.load(f"{run}/lora_{chosen(run)[0]}.pt")
-            m.lora.load_state_dict(sd["lora"])
-            m.vec.load_state_dict(sd["vec"])
+            wear(m, f"{run}/lora_{chosen(run)[0]}.pt")
         for k, songs in sets.items():
             out.setdefault(k, {})[who] = stretch_ce(m, songs)
     save(f"{run}/ce.json", out)
@@ -345,13 +417,36 @@ def move(e):
     return {**out, "moved": a["mean"] + 2 * a["err"] < 0 and a["mean"] - b["mean"] + 2 * math.hypot(a["err"], b["err"]) < 0}
 
 
-def judged(c, run, who, seeds):
-    """The judge's report on the windows of all seeds together."""
-    rows = [x for k in seeds for x in read(f"{run}/{who}_s{k}.json")]
-    save(f"{run}/{who}.json", rows)
-    with contextlib.redirect_stdout(io.StringIO()):
-        j.score(f"{run}/{who}.json", c.judge, f"{run}/data.json", f"{run}/{who}_score.json")      # copies are counted against the marked stretches too
-    return read(f"{run}/{who}_score.json")
+def played(c, weights):
+    """Folder of what a model has played for the judge, used again by later attempts. The name changes with the setting and
+    with the code that plays."""
+    code = b""
+    for x in (s, h):
+        with open(x.__file__, "rb") as f:
+            code += f.read()
+    return f"{c.root}/personal/played/{hashlib.sha1(f'{weights} {s.setting(weights)} '.encode() + code).hexdigest()[:10]}"
+
+
+def judged(c, run, who, weights, plays):
+    """The judge's report for each kind of left hand on the windows of all seeds together, and the share of right-hand attacks
+    that were ready too late to be played."""
+    out, late, notes = {}, 0, 0
+    for kind in dict.fromkeys(k for k, _ in plays):
+        rows = [x for k, seed in plays if k == kind for x in read(f"{played(c, weights)}/{kind}_s{seed}.json")]
+        late, notes = late + sum(x.get("refused", 0) for x in rows), notes + sum(x.get("planned", 0) for x in rows)
+        save(f"{run}/{who}_{kind}.json", rows)
+        with contextlib.redirect_stdout(io.StringIO()):
+            j.score(f"{run}/{who}_{kind}.json", c.judge, f"{run}/data.json", f"{run}/{who}_{kind}_score.json")      # copies are counted against the marked stretches too
+        out[kind] = read(f"{run}/{who}_{kind}_score.json")
+    return {**out, "refused": late / max(1, late + notes)}
+
+
+def passed(v):
+    """Held chords are too few to judge the beat by (section 48), so over them only harmony and melody count. They are here
+    because the model without the guide fails on them, harmony .59 against .83 with the guide learned (sections 52 and 75),
+    while over performed left hands it passes with .74."""
+    g = v["chords"]["sets"]["gen"]["share_inside"]
+    return v["songs"]["pass"] and v["chords"]["empty"] == 0 and min(g["harmony"], g["melody"]) >= j.NEED
 
 
 # ---------- the loop
@@ -386,29 +481,36 @@ def personalize(c, r, trial=False):
         if str(p["updates"]) not in (read(f"{run}/train.json") or {}).get("heldout", {}):        # written after the last adapter
             print(f"학습 {p['updates']}회", flush=True)
             r.train(run, p)
-        n, now, start = chosen(run)
-        merged, limit = f"{run}/merged_{n}.safetensors", (p["anchor"] or start) + CE_TOL
+        n, now, start, top, low, kept = chosen(run)
+        merged = f"{run}/merged_{n}.safetensors"
         if not read(f"{run}/ce.json"):
             print("표시한 구간의 오차 측정", flush=True)
             r.ce(run)
-        rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start, "ce_new": now, "ce_limit": limit, "ce_ok": now <= limit,
-               "move": move(read(f"{run}/ce.json")), "judge": {}}
-        if rep["ce_ok"]:                                                         # a model that fails here is not worth 30 min
+        rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start["true_lh"]["rh"], "ce_new": now["true_lh"]["rh"], "ce_limit": top,
+               "lean_old": lean(start), "lean_new": lean(now), "lean_limit": low, "kept": kept, "move": move(read(f"{run}/ce.json")), "judge": {}}
+        if kept:                                                                 # a model that fails here is not worth an hour
             if not os.path.exists(merged):
                 print("가중치 합치기", flush=True)
                 r.merge(run, f"{run}/lora_{n}.pt", merged + ".part")
                 os.replace(merged + ".part", merged)
             put(f"{run}/temp.txt", p["temp"] + "\n")                                # played the same way as the model it comes from
             for who, w in (("new", merged), ("old", p["old"])):
-                for k in r.seeds:
-                    out = f"{run}/{who}_s{k}.json"
-                    if not os.path.exists(out):
-                        print(f"제외 곡 솔로 생성: {who}, 난수 {k}", flush=True)
-                        r.gen(run, w, c.songs, out + ".part", k)
-                        os.replace(out + ".part", out)
-    if rep["ce_ok"]:
-        rep["judge"] = {who: judged(c, run, who, r.seeds) for who in ("old", "new")}
-    rep["pass"] = rep["ce_ok"] and rep["judge"]["new"]["pass"]
+                folder = played(c, w)
+                todo = [(kind, k) for kind, k in r.plays if not os.path.exists(f"{folder}/{kind}_s{k}.json")]
+                if who == "old" and todo and not trial:
+                    break                                                       # for comparison only, the decision does without: not worth another hour
+                if todo:
+                    print(f"실제 시간 연주 {len(todo)}회, 약 {len(todo) * MINUTES}분. 끝날 때까지 맥에서 다른 작업 금지", flush=True)
+                    os.makedirs(folder, exist_ok=True)
+                for kind, k in todo:
+                    print(f"제외 곡 솔로 연주: {who}, {kind}, 난수 {k}", flush=True)
+                    r.gen(run, w, getattr(c, kind), f"{folder}/{kind}_s{k}.part", k)
+                    os.replace(f"{folder}/{kind}_s{k}.part", f"{folder}/{kind}_s{k}.json")
+                rep["judge"][who] = judged(c, run, who, w, r.plays)
+                if rep["judge"][who]["refused"] > LATE:                         # the new model is no slower than the old one: something else was running
+                    os.rename(folder, f"{folder}.{time.time_ns()}")
+                    raise SystemExit(f"늦어서 뺀 음 {rep['judge'][who]['refused']:.1%}. 다른 작업의 방해로 보고 이번 채점을 버림. 다른 작업이 없을 때 같은 명령으로 다시 실행")
+    rep["pass"] = kept and passed(rep["judge"]["new"])
     rep["result"] = "시험 실행이라 교체하지 않음" if trial else "조건 미달, 기존 모델 유지" if not rep["pass"] else \
         "새 모델로 교체. 되돌리기: personalize.sh undo" if adopt(c, p["old"], merged) else "통과했으나 그사이 best.txt가 바뀌어 교체하지 않음"
     save(f"{run}/report.json", rep)
@@ -417,16 +519,18 @@ def personalize(c, r, trial=False):
 
 def show(run):
     r = read(f"{run}/report.json")
-    print(f"\n기존 {r['old']}\n새   {r['new']} (제외 곡 오차가 가장 낮은 {r['updates']}회 저장본)")
-    print(f"제외 곡 오른손 오차: {r['ce_old']:.3f} -> {r['ce_new']:.3f} (허용 {r['ce_limit']:.3f} 이하) {'통과' if r['ce_ok'] else '미달'}")
+    print(f"\n기존 {r['old']}\n새   {r['new']} ({r['updates']}회 저장본)")
+    print(f"제외 곡 오른손 오차: {r['ce_old']:.3f} -> {r['ce_new']:.3f} (허용 {r['ce_limit']:.3f} 이하), 왼손 의존도: "
+          f"{r['lean_old']:.3f} -> {r['lean_new']:.3f} (허용 {r['lean_limit']:.3f} 이상) {'통과' if r['kept'] else '미달'}")
     if r["judge"]:
-        print("채점             화성  선율  박    반복  | 취향  학습 자료의 8음 반복")
+        print("실제 시간 채점             화성  선율  박    반복  | 취향  학습 자료의 8음 반복")
         for who, name in (("old", "기존"), ("new", "새  ")):
-            v = r["judge"][who]
-            g, ok = v["sets"]["gen"], "통과" if v["pass"] else "미달"
-            print(f"{name} {v['windows']}구간 {ok} ", "  ".join(f"{g['share_inside'][f]:.2f}" for f in ("harmony", "melody", "beat", "loop")),
-                  f" | {g['taste_share']:.2f}  {g['median']['copied']:.3f}")
-        print(f"(기준: 네 지표 각 {j.NEED:.2f} 이상)")
+            for kind, hand in (("songs", "실제 왼손"), ("chords", "코드 왼손")) if who in r["judge"] else ():
+                v = r["judge"][who][kind]
+                g = v["sets"]["gen"]
+                print(f"{name} {hand} {v['windows']}구간 ", "  ".join(f"{g['share_inside'][f]:.2f}" for f in ("harmony", "melody", "beat", "loop")),
+                      f" | {g['taste_share']:.2f}  {g['median']['copied']:.3f}")
+        print(f"(기준: 실제 왼손 네 지표, 코드 왼손 화성·선율 각 {j.NEED:.2f} 이상) {'통과' if r['pass'] else '미달'}")
     print("학습에 쓰지 않은 구간의 오른손 오차 변화(음수가 가까워짐)")
     for k, name in (("liked", "표시한 구간"), ("rest", "같은 연주의 표시하지 않은 구간")):
         m = r["move"][k]
@@ -466,7 +570,7 @@ def trial(c, r, adopting=False):
     if not os.path.exists(f"{folder}/rows.json"):
         save(f"{folder}/songs.json", songs)
         with gpu(c.lock):
-            print(f"가상 연주 생성 {len(pick)}구간", flush=True)
+            print(f"가상 연주 {len(pick)}구간, 실제 시간. 끝날 때까지 맥에서 다른 작업 금지", flush=True)
             r.gen(folder, old, f"{folder}/songs.json", f"{folder}/rows.part", 9)
         os.replace(f"{folder}/rows.part", f"{folder}/rows.json")
     c.sessions = f"{folder}/sessions"
@@ -490,7 +594,7 @@ def main(mode="run", *a):
         if signal.getsignal(x) != signal.SIG_IGN:                        # nohup
             signal.signal(x, lambda *_: sys.exit("중단됨. 같은 명령으로 이어서 실행"))
     try:
-        {"run": lambda: personalize(Place(), Real()), "undo": lambda: undo(Place()), "trial": lambda: trial(Place(), Real()), "dry": dry, "ce": ce}[mode](*a)
+        {"run": lambda: personalize(Place(), Real()), "undo": lambda: undo(Place()), "trial": lambda: trial(Place(), Real()), "dry": dry, "train": train, "ce": ce}[mode](*a)
     except KeyboardInterrupt:
         sys.exit("중단됨. 같은 명령으로 이어서 실행")
 
