@@ -130,15 +130,16 @@ def window(notes, rng, max_tok=MAX_TOK, start=None):
     """Consecutive notes from a random start that fit in max_tok tokens, all with the same time origin."""
     notes = order(notes)
     i = rng.randrange(max(1, len(notes) - 200)) if start is None else start
+    t0 = notes[i][0] // 10 * 10          # notes of one 10 ms step are ordered by hand and pitch: the first may be the latest of them
     out, seg, used = [], 0, 3
     for n in notes[i:]:
-        s = (n[0] - notes[i][0]) // 10 * 10 // SEG
+        s = (n[0] - t0) // SEG
         used += 3 + s - seg
         if used > max_tok:
             break
         out.append(n)
         seg = s
-    return out, notes[i][0]
+    return out, t0
 
 
 def shift(notes, k, hands=(0, 1)):
