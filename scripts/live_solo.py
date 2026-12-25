@@ -370,14 +370,11 @@ class Plan:
         self.logp = self.m.feed([("dur", d)])
         return n
 
-    def trim(self, now, down=()):
-        """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did. Of the left-hand
-        notes still `down`, those struck before that are written as struck there: without them the chord that sounds would be
-        gone from the context until the next one, for as long as a pedal point is held."""
+    def trim(self, now):
+        """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did."""
         if self.m.n < CAP:
             return False
-        cut = (now - KEEP_MS) // 10 * 10
-        notes = [[cut, now, *n[2:]] for n in down if n[0] < now - KEEP_MS] + [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
+        notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
         low = self.low
         self.rebuild(notes, min([n[0] for n in notes] + [now]) // 10 * 10)
         self.low = max(self.low, low)
@@ -486,7 +483,7 @@ class Live:
         now, reacting = self.clock(), heard is not None
         if not reacting:
             t = time.perf_counter()
-            if self.plan.trim(now, self.down.values()):
+            if self.plan.trim(now):
                 self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
         # the part of a reaction already spent on hearing the left hand is not waited for again
         floor = max(now + 10, start + self.lead(reacting))
@@ -533,7 +530,7 @@ class Live:
             self.log["react_ms"].append(self.clock() - t + lag)
             return True
         t = time.perf_counter()
-        if self.plan.trim(start, self.down.values()):
+        if self.plan.trim(start):
             self.log["trim_ms"].append((time.perf_counter() - t) * 1000)
         n = self.plan.step(start + lag, start + 10)
         self.add(n)
