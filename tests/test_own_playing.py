@@ -247,7 +247,7 @@ class OwnPlayingTest(unittest.TestCase):
             text = self.read()
             x = self.json()
             self.assertEqual((len(x["train"]), len(x["test"])), (n - test, test))
-            self.assertEqual("확인용 녹음 없음" in text, not test)
+            self.assertEqual("이 녹음만으로는 학습 불가" in text, not test)                                  # marked stretches can be tested on instead
             self.assertFalse({y["title"] for y in x["train"]} & {y["title"] for y in x["test"]})
 
     def test_a_recording_stays_on_its_side(self):
@@ -273,6 +273,20 @@ class OwnPlayingTest(unittest.TestCase):
         self.take("take20", 20)                                                                            # only a new one is read
         self.assertIn("전에 읽었으나 이번에 없는 녹음 13개", self.read())
         self.assertEqual({t: self.json()["sides"][t]["side"] for t in now}, now)
+
+    def test_a_second_folder_with_the_same_names_holds_other_recordings(self):
+        for i in (1, 2, 3):
+            write(f"{self.d}/a/take0{i}.mid", track(play(i, low=True), name="LH"), track(play(i + 100), name="RH"))
+            write(f"{self.d}/b/take0{i}.mid", track(play(i + 10, low=True), name="LH"), track(play(i + 110), name="RH"))
+        self.read(f"{self.d}/a")
+        self.assertIn("전에 읽었으나 이번에 없는 녹음 3개", self.read(f"{self.d}/b"))
+        self.assertNotIn("전에 읽었으나", self.read(f"{self.d}/a", f"{self.d}/b"))
+        now = {x["title"]: k for k in ("train", "test") for x in self.json()[k]}
+        self.assertEqual(len(now), 6)
+        for i in (1, 2, 3):                                                                                # their ends played again
+            write(f"{self.d}/b/take0{i}.mid", track(play(i + 10, low=True), name="LH"), track(play(i + 110)[:-7], name="RH"))
+        self.read(f"{self.d}/a", f"{self.d}/b")
+        self.assertEqual({x["title"]: k for k in ("train", "test") for x in self.json()[k]}, now)
 
     def test_known_hands_and_enough_music_are_preferred_for_testing(self):
         def notes(r):                                                                                      # every recording has a left hand of its own
@@ -416,20 +430,25 @@ class OwnPlayingTest(unittest.TestCase):
             self.read()
             with contextlib.redirect_stdout(io.StringIO()):
                 run = p.collect(c)
-            with self.assertRaisesRegex(SystemExit, "표시한 구간 부족"):                                   # a trial has a made-up player
-                p.collect(c, trial=True)
             plan, data, test = (p.read(f"{run}/{x}.json") for x in ("plan", "data", "test"))
             own = self.json()
             self.assertEqual((set(plan["train"]), set(plan["test"])), tuple({x["title"] for x in own[k]} for k in ("train", "test")))
             self.assertEqual({x["title"] for x in data if x.get("artist") == "me"}, set(plan["train"]))
             self.assertAlmostEqual(plan["share"], p.SHARE, delta=0.06)
-            self.assertGreater(len(test["liked"]), 5)
-            self.assertTrue(all(len(h.to_tokens(x["notes"], x["notes"][0][0])) <= h.MAX_TOK and sum(n[4] for n in x["notes"]) >= 10 for x in test["liked"]))
+            self.assertEqual(test["liked"], [])
+            self.assertGreater(len(test["own"]), 5)
+            self.assertTrue(all(len(h.to_tokens(x["notes"], x["notes"][0][0])) <= h.MAX_TOK and sum(n[4] for n in x["notes"]) >= 10 for x in test["own"]))
             whole = {tuple(n) for x in own["test"] for n in x["notes"]}
-            self.assertLessEqual({tuple(n) for x in test["liked"] for n in x["notes"]}, whole)
+            self.assertLessEqual({tuple(n) for x in test["own"] for n in x["notes"]}, whole)
             prev[0] = plan                                                                                 # nothing new to learn since
             with self.assertRaisesRegex(SystemExit, "지난 개인화 뒤 새 학습 구간 0개"):
                 p.collect(c)
+            shutil.rmtree(f"{self.d}/midi")                                                                # other recordings under the same names
+            for i in range(3):
+                self.take(f"take{i}", i + 10, left=play(i + 10, low=True, seconds=300), right=play(i + 110, seconds=300, start=40))
+            self.read()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(p.collect(c))
 
 
 if __name__ == "__main__":

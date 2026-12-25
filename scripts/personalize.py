@@ -5,7 +5,8 @@ only if it is not worse (docs/PERSONALIZE.md).
   personalize.py undo     back to the model before the last replacement; once more brings the replacement back
   personalize.py trial    the whole loop on the GPU without a player: the model in use plays over left hands of training
                           songs and the judge's `liked` rule presses Enter; best.txt is never replaced
-  personalize.py dry      the same in a temporary folder with stand-ins for training and generation, on the CPU
+  personalize.py trial own    the same with songs of the training part as the player's recordings of both hands, no marks
+  personalize.py dry      both trials in a temporary folder with stand-ins for training and generation, on the CPU
   personalize.py train | ce <run folder>     (called by the loop)
 DATA=<name or path> names the training data of the model in use when its log does not and it is not data.json.
 
@@ -49,6 +50,9 @@ SHORT = 10000                                # late_entry may silence 10 s; a sh
 CE_TOL = 0.05                                # between barry1 (+0.037 over its best, passed the judge) and plain1 overfitted (+0.068)
 LEAN_TOL = 0.03                              # see lean: training on held chords took .14 (section 49); saved adapters of one run differ by up to .026
 MINUTES = 13                                 # 30 windows in real time (section 77)
+RECORDED = 30                                # minutes of songs that stand in for the player's recordings in `trial own`, docs/PERSONALIZE.md
+COPY = 0.10                                  # share of a solo's 8-note runs that are also in the player's own training music, see passed
+CHANGED = "통과했으나 그사이 best.txt가 바뀌어 교체하지 않음"      # not final: the same command replaces the model once the old one is in use again
 LATE = 0.01                                  # share of attacks ready too late to be played (section 77); W had .0007
 
 
@@ -167,12 +171,12 @@ def size(x):
 
 def pieces(x):
     """A recording kept for testing as stretches of one training window each, because stretch_ce reads one window from the start
-    of a stretch. Those with hardly any right hand have no error to measure."""
+    of a stretch. Those with hardly any right hand have no error to measure, and heldout_ce divides by the left hand's notes too."""
     ns, out = h.order(x["notes"]), []
     while ns:
         out.append({**x, "notes": h.window(ns, None, start=0)[0]})
         ns = ns[len(out[-1]["notes"]):]
-    return [y for y in out if sum(n[4] for n in y["notes"]) >= 10]
+    return [y for y in out if 10 <= sum(n[4] for n in y["notes"]) < len(y["notes"])]
 
 
 def mixed(songs, liked, share=SHARE):
@@ -190,7 +194,7 @@ def collect(c, trial=False):
     liked = stretches(c.sessions)
     known = {k: set(prev[k]) if prev else set() for k in ("train", "test")}      # a stretch stays on its side for good
     new = [x for x in liked if x["title"] not in known["train"] | known["test"]]
-    own = (not trial and read(c.own)) or {"train": [], "test": []}
+    own = read(c.own) or {"train": [], "test": []}
     held = known["test"] | {x["title"] for x in new[EVERY - 1::EVERY]} | {x["title"] for x in own["test"]} - known["train"]
     played = own["train"] + [y for x in own["test"] for y in pieces(x)]
     liked, new = liked + played, new + [x for x in played if x["title"] not in known["train"] | known["test"]]
@@ -198,9 +202,9 @@ def collect(c, trial=False):
     n = sum(size(x) for x in new if x["title"] not in held)
     if n < NEED:
         raise SystemExit(f"표시한 구간 부족: {'지난 개인화 뒤 ' if prev else ''}새 학습 구간 {n}개, 필요 {NEED}개. 연주하며 Enter로 "
-                         f"{math.ceil((NEED - n) * EVERY / (EVERY - 1))}곳쯤 더 표시한 뒤 다시 실행({SPAN // 1000}초 안의 표시는 하나로 셈)")
+                         f"{math.ceil((NEED - n) * EVERY / (EVERY - 1))}곳쯤 더 표시하거나({SPAN // 1000}초 안의 표시는 하나로 셈) 두 손 녹음을 더해 personalize.sh read로 읽은 뒤 다시 실행")
     if not test:
-        raise SystemExit("확인용 연주 없음. 과적합을 볼 수 없어 학습하지 않음. 녹음을 3개 이상 모아 personalize.sh read로 다시 읽기")
+        raise SystemExit("확인용 연주 없음. 과적합을 볼 수 없어 학습하지 않음. 서로 다른 왼손의 녹음을 3개 이상 모아 personalize.sh read로 다시 읽기")
     # the first model of the line is the teacher and its measures are the reference: small losses must not add up over several rounds
     anchor = (prev.get("anchor") or log["heldout"]["0"]) if prev else None
     plan = {"old": old, "adapter": lora, "teacher": prev["teacher"] if prev else lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE,
@@ -209,9 +213,10 @@ def collect(c, trial=False):
     run = f"{c.root}/personal/{hashlib.sha1(json.dumps([plan, train, test]).encode()).hexdigest()[:10]}"
     if not os.path.exists(f"{run}/plan.json"):
         songs, plan["share"] = mixed(read(data), train)
-        rest = stretches(c.sessions, marked=False)
+        rest, mine = stretches(c.sessions, marked=False), {x["title"] for x in played}
         save(f"{run}/data.json", songs)
-        save(f"{run}/test.json", {"liked": test, "rest": rest[::math.ceil(len(rest) / 40) or 1]})
+        save(f"{run}/test.json", {"liked": [x for x in test if x["title"] not in mine], "own": [x for x in test if x["title"] in mine],
+                                     "rest": rest[::math.ceil(len(rest) / 40) or 1]})
         save(f"{run}/plan.json", plan)
     print(f"표시한 구간과 녹음 {len({x['title'] for x in liked})}개: 학습 {len(train)}, 확인용 {len({x['title'] for x in test})} | 학습 창의 {read(f'{run}/plan.json')['share']:.0%} | {run}", flush=True)
     return run
@@ -317,7 +322,7 @@ class Dry:
 
     def ce(self, run):
         n = {k: len(v) for k, v in read(f"{run}/test.json").items()}
-        save(f"{run}/ce.json", {k: {"old": [1.9] * n[k], "new": [1.9 - d] * n[k]} for k, d in (("liked", 0.1), ("rest", 0.02))})
+        save(f"{run}/ce.json", {k: {"old": [1.9] * n[k], "new": [1.9 - d] * n[k]} for k, d in (("liked", 0.1), ("own", 0.1), ("rest", 0.02))})
 
     def merge(self, run, lora, out):
         put(out, "stand-in")
@@ -365,7 +370,8 @@ def train(run):
     """The marked stretches are learned as music. On the songs the model is held to the answers of the first model of its line
     (distill.Follower without a guide): learning the songs themselves once more would pull it back to where it was before it
     learned to follow the left hand."""
-    p, test = read(f"{run}/plan.json"), read(f"{run}/test.json")["liked"]
+    p, t = read(f"{run}/plan.json"), read(f"{run}/test.json")
+    test = t["liked"] + t.get("own", [])
     songs, rng = h.load_songs(f"{run}/data.json"), random.Random(h.SEED)
     held = [{**x, "notes": x["notes"].tolist()} for x in songs if x["held"] and x.get("artist", j.TARGET) == j.TARGET]
     pools = [[x for x in songs if not x["held"] and (x.get("artist") == "me") == mine] for mine in (False, True)]
@@ -444,25 +450,30 @@ def played(c, weights):
 
 
 def judged(c, run, who, weights, plays):
-    """The judge's report for each kind of left hand on the windows of all seeds together, and the share of right-hand attacks
-    that were ready too late to be played."""
+    """The judge's report for each kind of left hand on the windows of all seeds together, the mean share of a solo's runs of
+    eight top notes (h.grams: the same in every key) that the player's training music has too, and the share of right-hand
+    attacks that were ready too late to be played."""
     out, late, notes = {}, 0, 0
+    own = {g for x in read(f"{run}/data.json") if x.get("artist") == "me" for g in h.grams(j.top_line(j.hands(x["notes"])[0]))}
     for kind in dict.fromkeys(k for k, _ in plays):
         rows = [x for k, seed in plays if k == kind for x in read(f"{played(c, weights)}/{kind}_s{seed}.json")]
         late, notes = late + sum(x.get("refused", 0) for x in rows), notes + sum(x.get("planned", 0) for x in rows)
         save(f"{run}/{who}_{kind}.json", rows)
         with contextlib.redirect_stdout(io.StringIO()):
             j.score(f"{run}/{who}_{kind}.json", c.judge, f"{run}/data.json", f"{run}/{who}_{kind}_score.json")      # copies are counted against the marked stretches too
-        out[kind] = read(f"{run}/{who}_{kind}_score.json")
+        runs = [h.grams(j.top_line(x["gen"])) for x in rows]
+        out[kind] = {**read(f"{run}/{who}_{kind}_score.json"), "own_copied": sum(sum(g in own for g in x) / max(1, len(x)) for x in runs) / max(1, len(runs))}
     return {**out, "refused": late / max(1, late + notes)}
 
 
 def passed(v):
     """Held chords are too few to judge the beat by (section 48), so over them only harmony and melody count. They are here
     because the model without the guide fails on them, harmony .59 against .83 with the guide learned (sections 52 and 75),
-    while over performed left hands it passes with .74."""
+    while over performed left hands it passes with .74. COPY is the limit of section 85. Against half an hour of recordings the
+    untrained model has .00-.03, the pianists themselves on other songs .00-.08, solos pasted from the recordings 1.0. The
+    pianists' share grows with the recordings, to .10-.16 for one of them from one hour on."""
     g = v["chords"]["sets"]["gen"]["share_inside"]
-    return v["songs"]["pass"] and v["chords"]["empty"] == 0 and min(g["harmony"], g["melody"]) >= j.NEED
+    return v["songs"]["pass"] and v["chords"]["empty"] == 0 and min(g["harmony"], g["melody"]) >= j.NEED and max(v[k]["own_copied"] for k in ("songs", "chords")) <= COPY
 
 
 # ---------- the loop
@@ -489,8 +500,8 @@ def undo(c):
 
 def personalize(c, r, trial=False):
     run = collect(c, trial)
-    if read(f"{run}/report.json"):
-        print("이미 끝난 시도. 표시가 늘거나 사용 모델이 바뀌면 새로 학습")
+    if (read(f"{run}/report.json") or {"result": CHANGED})["result"] != CHANGED:
+        print("이미 끝난 시도이며 지금은 기존 모델 사용 중. 표시나 녹음이 늘거나 사용 모델이 바뀌면 새로 학습. 아래는 그때의 결과")
         return show(run)
     p = read(f"{run}/plan.json")
     with gpu(c.lock):
@@ -500,7 +511,7 @@ def personalize(c, r, trial=False):
         n, now, start, top, low, kept = chosen(run)
         merged = f"{run}/merged_{n}.safetensors"
         if not read(f"{run}/ce.json"):
-            print("표시한 구간의 오차 측정", flush=True)
+            print("확인용 연주의 오차 측정", flush=True)
             r.ce(run)
         rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start["true_lh"]["rh"], "ce_new": now["true_lh"]["rh"], "ce_limit": top,
                "lean_old": lean(start), "lean_new": lean(now), "lean_limit": low, "kept": kept, "move": move(read(f"{run}/ce.json")), "judge": {}}
@@ -528,7 +539,7 @@ def personalize(c, r, trial=False):
                     raise SystemExit(f"늦어서 뺀 음 {rep['judge'][who]['refused']:.1%}. 다른 작업의 방해로 보고 이번 채점을 버림. 다른 작업이 없을 때 같은 명령으로 다시 실행")
     rep["pass"] = kept and passed(rep["judge"]["new"])
     rep["result"] = "시험 실행이라 교체하지 않음" if trial else "조건 미달, 기존 모델 유지" if not rep["pass"] else \
-        "새 모델로 교체. 되돌리기: personalize.sh undo" if adopt(c, p["old"], merged) else "통과했으나 그사이 best.txt가 바뀌어 교체하지 않음"
+        "새 모델로 교체. 되돌리기: personalize.sh undo" if adopt(c, p["old"], merged) else CHANGED
     save(f"{run}/report.json", rep)
     show(run)
 
@@ -539,19 +550,21 @@ def show(run):
     print(f"제외 곡 오른손 오차: {r['ce_old']:.3f} -> {r['ce_new']:.3f} (허용 {r['ce_limit']:.3f} 이하), 왼손 의존도: "
           f"{r['lean_old']:.3f} -> {r['lean_new']:.3f} (허용 {r['lean_limit']:.3f} 이상) {'통과' if r['kept'] else '미달'}")
     if r["judge"]:
-        print("실제 시간 채점             화성  선율  박    반복  | 취향  학습 자료의 8음 반복")
+        print("실제 시간 채점             화성  선율  박    반복  | 취향  내 표시·녹음과 같은 8음")
         for who, name in (("old", "기존"), ("new", "새  ")):
             for kind, hand in (("songs", "실제 왼손"), ("chords", "코드 왼손")) if who in r["judge"] else ():
                 v = r["judge"][who][kind]
                 g = v["sets"]["gen"]
                 print(f"{name} {hand} {v['windows']}구간 ", "  ".join(f"{g['share_inside'][f]:.2f}" for f in ("harmony", "melody", "beat", "loop")),
-                      f" | {g['taste_share']:.2f}  {g['median']['copied']:.3f}")
-        print(f"(기준: 실제 왼손 네 지표, 코드 왼손 화성·선율 각 {j.NEED:.2f} 이상) {'통과' if r['pass'] else '미달'}")
+                      f" | {g['taste_share']:.2f}  " + (f"{v['own_copied']:.3f}" if "own_copied" in v else "-"))
+        print(f"(기준: 실제 왼손 네 지표, 코드 왼손 화성·선율 각 {j.NEED:.2f} 이상, 같은 8음 각 {COPY:.2f} 이하) {'통과' if r['pass'] else '미달'}")
     print("학습에 쓰지 않은 구간의 오른손 오차 변화(음수가 가까워짐)")
-    for k, name in (("liked", "표시한 구간"), ("rest", "같은 연주의 표시하지 않은 구간")):
-        m = r["move"][k]
-        print(f"  {name} {m['n']}개" + (f": {m['mean']:+.3f}" if m["n"] else "") + (f" ± {m['err']:.3f}" if m["n"] > 1 else ""))
-    print("  표시한 쪽으로 이동:", {None: "표본 부족(각 5개 필요)", True: "확인", False: "확인되지 않음"}[r["move"]["moved"]])
+    for k, name in (("own", "직접 친 녹음"), ("liked", "표시한 구간"), ("rest", "같은 연주의 표시하지 않은 구간")):
+        m = r["move"].get(k)
+        if m and m["n"]:
+            print(f"  {name} {m['n']}개: {m['mean']:+.3f}" + (f" ± {m['err']:.3f}" if m["n"] > 1 else ""))
+    if r["move"]["liked"]["n"]:
+        print("  표시한 쪽으로 이동:", {None: "표본 부족(각 5개 필요)", True: "확인", False: "확인되지 않음"}[r["move"]["moved"]])
     print("결과:", r["result"], flush=True)
 
 
@@ -570,16 +583,41 @@ def sessions_from(rows, folder, per=6):
         save(f"{folder}/{i // per:03d}.json", {"left": sorted(left, key=lambda a: (a[1], a[0] == "on")), "right": right, "marks": marks})
 
 
-def trial(c, r, adopting=False):
+def recorded(songs, folder, out):
+    """The first whole songs, RECORDED minutes of them, as if somebody had recorded them hand by hand with record_takes.py, read
+    by own_playing.py, which says the rest in `folder`/read.log."""
+    import mido
+    import own_playing
+    import record_takes
+    ms = 0
+    for i, x in enumerate((x for x in songs if x["notes"][-1][0] - x["notes"][0][0] >= 180000), 1):
+        t0 = min(n[0] for n in x["notes"])
+        ms += x["notes"][-1][0] - t0
+        for k, hand in enumerate(("left", "right")):
+            ev = sorted(a for n in x["notes"] if n[4] == k for a in ((n[1] - t0, 0, n[2]), (n[0] - t0, n[3], n[2])))         # velocity 0 lets go
+            record_takes.write(f"{folder}/takes/take{i:02d}_{hand}.mid", [(t, mido.Message("note_on", note=p, velocity=v)) for t, v, p in ev])
+        if ms >= RECORDED * 60000:
+            break
+    with open(f"{folder}/read.log", "w") as f, contextlib.redirect_stdout(f):
+        own_playing.read(f"{folder}/takes", out)
+
+
+def trial(c, r, own=False, adopting=False):
     """The loop with a player whose taste is known: fast, long lines (solo_judge.liked). The left hands come from training
-    songs, so the held-out songs stay unseen."""
+    songs, so the held-out songs stay unseen. `own`: a player who has recorded both hands of such songs and marked nothing."""
     old, _, _, _, data = in_use(c)
-    folder = f"{c.root}/personal/trial_{hashlib.sha1(f'{old} {s.setting(old)} {r.windows}'.encode()).hexdigest()[:10]}"
+    folder = f"{c.root}/personal/trial_{'own_' * own}{hashlib.sha1(f'{old} {s.setting(old)} {r.windows}'.encode()).hexdigest()[:10]}"
+    c.sessions, c.own = f"{folder}/sessions", f"{folder}/own.json"           # never what the player has recorded
     songs, seen = [], set()
     for x in read(data):
         if not j.held(x) and x["title"] not in seen:                     # data files repeat songs
             seen.add(x["title"])
             songs.append({**x, "at": [t for t, _, _ in j.windows(x["notes"]) if t - h.PROMPT_MS >= min(n[0] for n in x["notes"])]})
+    if own:
+        if not os.path.exists(c.own):
+            os.makedirs(f"{folder}/takes", exist_ok=True)
+            recorded(songs, folder, c.own)
+        return personalize(c, r, trial=not adopting)
     at = [(i, t) for i, x in enumerate(songs) for t in x["at"]]
     pick = set(at[::max(1, len(at) // r.windows)][:r.windows])
     songs = [{**x, "at": [t for t in x["at"] if (i, t) in pick]} for i, x in enumerate(songs)]
@@ -589,19 +627,20 @@ def trial(c, r, adopting=False):
             print(f"가상 연주 {len(pick)}구간, 실제 시간. 끝날 때까지 맥에서 다른 작업 금지", flush=True)
             r.gen(folder, old, f"{folder}/songs.json", f"{folder}/rows.part", 9)
         os.replace(f"{folder}/rows.part", f"{folder}/rows.json")
-    c.sessions = f"{folder}/sessions"
     sessions_from(read(f"{folder}/rows.json"), c.sessions)
     personalize(c, r, trial=not adopting)
 
 
 def dry():
-    """All of it in a temporary folder: sessions, attempt, replacement, undo."""
+    """All of it in a temporary folder: sessions, then recordings, each with attempt, replacement, undo."""
     with tempfile.TemporaryDirectory() as t:
         c = Place(t, lock=f"{t}/lock")
         put(c.best, Place().current() + "\n")
-        trial(c, Dry(), adopting=True)
-        undo(c)
-        assert c.current() == Place().current() and not os.path.exists(c.lock)
+        for own in (False, True):
+            print("\n== 직접 친 녹음" if own else "== 연주 중 표시", flush=True)
+            trial(c, Dry(), own, adopting=True)
+            undo(c)                                                          # stops here when nothing was adopted
+            assert c.current() == Place().current() and not os.path.exists(c.lock)
     print("흐름 점검 끝. 위 숫자는 모델 없이 만든 값이며 best.txt와 연주 기록은 그대로")
 
 
@@ -610,7 +649,8 @@ def main(mode="run", *a):
         if signal.getsignal(x) != signal.SIG_IGN:                        # nohup
             signal.signal(x, lambda *_: sys.exit("중단됨. 같은 명령으로 이어서 실행"))
     try:
-        {"run": lambda: personalize(Place(), Real()), "undo": lambda: undo(Place()), "trial": lambda: trial(Place(), Real()), "dry": dry, "train": train, "ce": ce}[mode](*a)
+        {"run": lambda: personalize(Place(), Real()), "undo": lambda: undo(Place()), "dry": dry, "train": train, "ce": ce,
+         "trial": lambda own="": trial(Place(), Real(), {"": False, "own": True}[own])}[mode](*a)
     except KeyboardInterrupt:
         sys.exit("중단됨. 같은 명령으로 이어서 실행")
 

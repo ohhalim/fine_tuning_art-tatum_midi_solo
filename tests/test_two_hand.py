@@ -71,6 +71,10 @@ class TwoHandTest(unittest.TestCase):
         self.assertLessEqual(len(h.to_tokens(part, t0)), 200)
         self.assertGreater(len(h.to_tokens(part, t0)), 190)
 
+    def test_a_window_that_begins_inside_a_chord_keeps_it_together(self):
+        ns = [[1008, 1200, 40, 60, 0], [1003, 1200, 50, 60, 0], [1001, 1200, 70, 60, 1], [1500, 1700, 72, 60, 1]]
+        self.assertEqual([t[1] if t[0] == "onset" else t for t in h.to_tokens(*h.window(ns, None, start=0)) if t[0] == "onset" or t == "<T>"], [0, 0, 0, 500])
+
     @unittest.skipUnless(torch, "torch missing")
     def test_generate_keeps_real_left_and_never_looks_ahead(self):
         prompt = [[1000, 1200, 60, 60, 0], [1500, 1700, 64, 60, 1]]

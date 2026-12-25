@@ -3,6 +3,7 @@ import inspect
 import io
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -72,6 +73,13 @@ def adapter(folder, n, seed=1):
     return f"{folder}/lora_{n}.pt"
 
 
+def tune(minutes, seed):
+    """Both hands: a chord note every half second and six notes a second over it."""
+    rng = random.Random(seed)
+    return h.order([[t, t + 300, rng.randrange(40, 55), 60, 0] for t in range(0, minutes * 60000, 500)] +
+                   [[t, t + 140, rng.randrange(65, 85), 70, 1] for t in range(20, minutes * 60000, 160)])
+
+
 def merged(base, lora, out):
     w, sd = load_file(base), torch.load(lora)["lora"]
     save_file({NAMES[k]: w[NAMES[k]] + sd[k + ".B"] @ sd[k + ".A"] for k in LAYERS}, out)
@@ -93,7 +101,7 @@ class PersonalizeTest(unittest.TestCase):
         p.save(f"{d}/m0/train.json", {"songs": 1, "live_lengths": 1, "heldout": {"0": {"true_lh": {"rh": 2.9}}}})
         self.ok, self.late = True, 0.0
         self.patch(p, "judged", lambda c, run, who, weights, plays: {"refused": self.late, **{k: {"pass": self.ok, "windows": 0, "empty": 0, "sets": {"gen": {
-            "share_inside": dict.fromkeys(("harmony", "melody", "beat", "loop"), 0.9), "taste_share": 0, "median": {"copied": 0}}}} for k, _ in plays}})
+            "share_inside": dict.fromkeys(("harmony", "melody", "beat", "loop"), 0.9), "taste_share": 0}}, "own_copied": 0.0} for k, _ in plays}})
 
     def patch(self, *a):
         m = mock.patch.object(*a)
@@ -102,6 +110,11 @@ class PersonalizeTest(unittest.TestCase):
 
     def marks(self, k, name="a", seconds=400):
         session(f"{self.c.sessions}/{name}.json", [17000 * (i + 1) for i in range(k)], seconds)
+
+    def recordings(self, names, seed=0, minutes=3):
+        """own.json as own_playing.py writes it, the last one kept for testing."""
+        x = [{"title": f"own {n}", "artist": "me", "notes": tune(minutes, seed + i)} for i, n in enumerate(names)]
+        p.save(self.c.own, {"train": x[:-1], "test": x[-1:]})
 
     def go(self, r):
         out = io.StringIO()
@@ -211,7 +224,7 @@ class PersonalizeTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             p.undo(self.c)
         self.assertEqual(self.c.current(), self.old)
-        self.assertIn("이미 끝난 시도", self.go(r))                                    # an undone replacement does not come back by itself
+        self.assertIn("지금은 기존 모델 사용 중", self.go(r))                            # an undone replacement does not come back by itself
         self.assertEqual((self.c.current(), len(r.calls)), (self.old, 5))
         with contextlib.redirect_stdout(io.StringIO()):
             p.undo(self.c)
@@ -270,10 +283,56 @@ class PersonalizeTest(unittest.TestCase):
     def test_held_chords_count_as_much_as_performed_left_hands(self):
         def report(harmony, songs=True):
             inside = {"harmony": harmony, "melody": 0.8, "beat": 0.5, "loop": 0.6}
-            return {"songs": {"pass": songs}, "chords": {"pass": False, "empty": 0, "sets": {"gen": {"share_inside": inside}}}}
+            return {"songs": {"pass": songs, "own_copied": 0.05}, "chords": {"pass": False, "empty": 0, "own_copied": 0.05, "sets": {"gen": {"share_inside": inside}}}}
         self.assertTrue(p.passed(report(0.83)))
         self.assertFalse(p.passed(report(0.59)))
         self.assertFalse(p.passed(report(0.83, songs=False)))
+
+    # ---------- the player's own recordings
+
+    def test_recordings_are_no_proof_of_a_move_toward_the_marks(self):
+        """One marked stretch is learned, none is kept out: the gain on the kept recording says nothing about marks."""
+        self.marks(1)
+        self.recordings(("a", "b", "c"), minutes=5)
+        out = self.go(Tiny(self.c))
+        rep = p.read(os.path.dirname(self.c.current()) + "/report.json")
+        self.assertEqual((rep["move"]["liked"]["n"], rep["move"]["moved"]), (0, None))
+        self.assertGreater(rep["move"]["own"]["n"], 4)
+        self.assertGreater(rep["move"]["rest"]["n"], 4)
+        self.assertIn("직접 친 녹음", out)
+        self.assertNotIn("표시한 쪽으로 이동: 확인", out)
+
+    def test_a_kept_recording_may_end_with_the_right_hand_alone(self):
+        class M:
+            torch, net = torch, mock.Mock()
+
+            def ce(self, tokens):
+                return torch.ones(len(tokens) - 3)
+        x = {"title": "own a", "notes": [n for n in tune(4, 0) if n[4] or n[0] < 60000]}
+        self.assertEqual(set(p.stretch_ce(M(), p.pieces(x))), {1.0})
+
+    def test_trial_never_reads_what_the_player_recorded_and_takes_songs_as_recordings_when_asked(self):
+        """From MIDI files to the replacement."""
+        p.save(self.c.songs, [{"title": f"Tune {i}", "held": False, "notes": tune(4, i)} for i in range(5)] + [{"title": h.HELD[0], "held": True, "notes": tune(1, 9)}])
+        p.save(f"{self.d}/m0/train.json", {"songs": 5, "heldout": {"0": {"true_lh": {"rh": 2.9}}}})
+        self.marks(12)
+        self.recordings(("mine 1", "mine 2", "mine 3"), minutes=5)
+        r, place = Tiny(self.c), dict(vars(self.c))
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.trial(self.c, r, own=True, adopting=True)
+        run = os.path.dirname(self.c.current())
+        plan, test = p.read(f"{run}/plan.json"), p.read(f"{run}/test.json")
+        self.assertEqual(sorted(plan["train"] + sorted(set(plan["test"]))), [f"own take0{i}" for i in range(1, 6)])
+        self.assertEqual((test["liked"], test["rest"], r.calls), ([], [], ["train", "ce", "merge", "gen", "gen"]))
+        self.assertEqual({x["title"] for x in test["own"]}, set(plan["test"]))
+        a, b = ({(n[2], n[3], n[4]) for x in songs for n in x["notes"]} for songs in (p.read(self.c.songs)[:5], [x for x in p.read(f"{run}/data.json") if x.get("artist") == "me"] + test["own"]))
+        self.assertEqual(a, b)                                                      # the hand of every note has survived
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.undo(self.c)
+        self.c.sessions, self.c.own = place["sessions"], place["own"]
+        with mock.patch.object(r, "gen", lambda run, w, songs, out, seed: p.save(out, [])), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "새 학습 구간 0개"):                    # a virtual player without a mark
+            p.trial(self.c, r)
 
     def test_best_changed_by_somebody_else_is_left_alone(self):
         self.marks(12)
@@ -283,6 +342,10 @@ class PersonalizeTest(unittest.TestCase):
         self.assertEqual(self.c.current(), "/other/merged_1.safetensors")
         with self.assertRaisesRegex(SystemExit, "되돌릴 교체 없음"):
             p.undo(self.c)
+        p.put(self.c.best, self.old + "\n")                                           # an hour of work is not lost
+        r = Tiny(self.c)
+        self.assertIn("새 모델로 교체", self.go(r))
+        self.assertEqual(r.calls, [])
 
     def test_interrupted_steps_are_repeated_and_finished_ones_are_not(self):
         self.marks(12)
@@ -330,11 +393,26 @@ class PersonalizeTest(unittest.TestCase):
     def test_windows_of_all_seeds_are_judged_together_and_late_notes_counted(self):
         plays = (("songs", 1), ("songs", 2), ("chords", 1))
         for kind, seed in plays:
-            p.save(f"{p.played(self.c, self.old)}/{kind}_s{seed}.json", [{"planned": 98, "refused": 2}])
+            p.save(f"{p.played(self.c, self.old)}/{kind}_s{seed}.json", [{"planned": 98, "refused": 2, "gen": []}])
+        p.save(f"{self.d}/r/data.json", [])
         with mock.patch.object(p.j, "score", lambda rows, judge, data, out: p.save(out, {"windows": len(p.read(rows))})):
             got = JUDGED(self.c, f"{self.d}/r", "new", self.old, plays)
-        self.assertEqual((got["songs"], got["chords"]), ({"windows": 2}, {"windows": 1}))
+        self.assertEqual((got["songs"], got["chords"]), ({"windows": 2, "own_copied": 0}, {"windows": 1, "own_copied": 0}))
         self.assertAlmostEqual(got["refused"], 0.02)
+
+    def test_a_model_that_plays_back_the_players_own_music_is_not_used(self):
+        """Solos pasted in another key from what it was trained on fail, the same solos known from the old songs only do not."""
+        mine, other = tune(1, 1), tune(1, 2)
+        p.save(f"{self.d}/r/data.json", [{"title": "own a", "artist": "me", "notes": mine}, {"title": "Tune", "notes": other}])
+        rep = {"windows": 10, "empty": 0, "pass": True, "sets": {"gen": {"share_inside": {"harmony": 0.9, "melody": 0.9}}}}
+        for pasted, want in ((0, True), (1, True), (2, False), (10, False)):         # of ten solos, the limit is one tenth
+            rows = [{"gen": [[*n[:2], n[2] + 5, *n[3:]] for n in (mine if i < pasted else other) if n[4]]} for i in range(10)]
+            for kind in ("songs", "chords"):
+                p.save(f"{p.played(self.c, self.old)}/{kind}_s1.json", rows if kind == "chords" else rows[-1:] * 10 if pasted < 10 else rows)
+            with mock.patch.object(p.j, "score", lambda rows, judge, data, out: p.save(out, rep)):
+                got = JUDGED(self.c, f"{self.d}/r", "new", self.old, (("songs", 1), ("chords", 1)))
+            self.assertAlmostEqual(got["chords"]["own_copied"], pasted / 10, delta=0.01)
+            self.assertEqual(p.passed(got), want, pasted)
 
     # ---------- the lock
 
