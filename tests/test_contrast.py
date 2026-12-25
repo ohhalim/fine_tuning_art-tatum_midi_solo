@@ -65,6 +65,7 @@ class ContrastTest(unittest.TestCase):
         train, test = c.split(rows)
         self.assertEqual((len(train), len(test)), (36, 4))
         self.assertFalse({r["title"] for r in train} & {r["title"] for r in test})
+        self.assertEqual([len(x) for x in c.split(rows, 0)], [40, 0])
 
     def test_windows_leave_out_songs_and_pianists(self):
         notes = [[250 * i, 250 * i + 200, 72 + i % 7, 80, 1] for i in range(400)] + [[500 * i, 500 * i + 400, 48, 60, 0] for i in range(200)]

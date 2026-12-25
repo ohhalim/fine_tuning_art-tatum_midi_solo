@@ -4,7 +4,7 @@ contrast.py windows <songs.json> <out.json> [windows=400] [per song=1] [file wit
     left hands for the pairs, for `live_solo.py sim <...> <out.json> <pairs.json>`. The rows that writes hold both answers to one
     left hand: "real", the pianist's right hand, and "gen", the model's. One window per song of many pianists teaches what they
     share; many windows of one pianist teach that pianist.
-contrast.py train <aria repo> <base ckpt> <lora.pt> <pairs.json, comma separated> <song files to hold> <out dir> [updates=400] [lr=3e-5] [beta=0.1]
+contrast.py train <aria repo> <base ckpt> <lora.pt> <pairs.json, comma separated> <song files to hold> <out dir> [updates=400] [lr=3e-5] [beta=0.1] [every n-th title kept out=10, 0: none]
 
 A pair gives -log sigmoid(beta * (gain of the real one - gain of the model's - loss of the real one)): direct preference optimisation
 with the penalty of DPOP, where a gain is the rise of the log-probability of the right hand's tokens over the adapter as it was. The
@@ -132,17 +132,17 @@ def look(c, rows, held, beta):
             **h.heldout_ce(c.m, held)}
 
 
-def split(rows):
-    """Pairs with enough notes on both sides; the songs of every tenth title are kept out."""
+def split(rows, every=KEPT):
+    """Pairs with enough notes on both sides; the songs of every tenth title are kept out. One pianist has too few songs to spare any."""
     rows = [r for r in rows if min(len(r["real"]), len(r["gen"])) >= FEWEST]
-    kept = set(sorted({r["title"] for r in rows})[::KEPT])
+    kept = set(sorted({r["title"] for r in rows})[::every]) if every else set()
     return [r for r in rows if r["title"] not in kept], [r for r in rows if r["title"] in kept]
 
 
-def train(repo, ckpt, lora, pairs, songs, out, updates=400, lr=3e-5, beta=0.1):
+def train(repo, ckpt, lora, pairs, songs, out, updates=400, lr=3e-5, beta=0.1, every=KEPT):
     updates, lr, beta = int(updates), float(lr), float(beta)
     os.makedirs(out, exist_ok=True)
-    rows, test = split([r for f in pairs.split(",") for r in json.load(open(f))])
+    rows, test = split([r for f in pairs.split(",") for r in json.load(open(f))], int(every))
     sets = [h.load_songs(f) for f in songs.split(",")]
     pool, held = [s for x in sets for s in x if not s["held"]], [{**s, "notes": s["notes"].tolist()} for s in sets[0] if s["held"]]
     c, rng, order = Contrast(repo, ckpt, lora), random.Random(h.SEED), []
