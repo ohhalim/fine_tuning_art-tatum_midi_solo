@@ -359,6 +359,28 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(n is None or n[0] >= now)
         self.expect(p)
 
+    def test_a_chord_that_is_still_down_survives_the_trim(self):
+        p = s.Plan(Fake(), seed=4)
+        chord, gone = [[0, 500, q, 70, 0] for q in (48, 52, 55)], [100, 600, 40, 60, 0]
+        p.left([*chord, gone])                                 # `gone` was released long ago
+        now, fresh = 0, None
+        while p.m.n < s.CAP:
+            now += 200
+            p.step(now + 500, now)
+            if not fresh and p.m.n > s.CAP - 60:
+                fresh = [now, now + 500, 60, 60, 0]            # struck after the cut: already among the notes kept, not written twice
+                p.left([fresh])
+        now += 7
+        after = [e[0] for e in p.ev if e[0][0] >= now - s.KEEP_MS]
+        self.assertTrue(p.trim(now, [*chord, fresh]))
+        left = [e[0] for e in p.ev if not e[0][4]]
+        cut = (now - s.KEEP_MS) // 10 * 10
+        self.assertEqual(left, [[cut, now, q, 70, 0] for q in (48, 52, 55)] + [fresh])
+        self.assertEqual([e[0] for e in p.ev if e[0][4]], [n for n in after if n[4]])
+        self.assertEqual(p.t0, cut)
+        self.assertEqual(chord[0], [0, 500, 48, 70, 0])        # the note itself waits for its release
+        self.expect(p)
+
     def test_liked_stretches_become_training_songs(self):
         left = [a for t in range(0, 40000, 1000) for a in (("on", t, 48, 60), ("off", t + 400, 48, 0))]
         right = [[t + 1, t, t + 100, 72 + t // 200 % 5, 70, 1] for t in range(100, 40000, 200)]
