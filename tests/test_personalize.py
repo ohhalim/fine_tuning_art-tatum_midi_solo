@@ -450,6 +450,18 @@ class PersonalizeTest(unittest.TestCase):
         x = {"title": "x", "notes": [[0, 100, 40, 60, 0], [100, 200, 70, 60, 1], [300, 400, 72, 60, 1]]}
         self.assertEqual(p.stretch_ce(M(), [x]), [4.0])                              # pitch 2, onset 5, duration 5; left hand not counted
 
+    def test_after_recordings_the_latest_adapter_within_the_limits_is_used(self):
+        run = f"{self.d}/r"
+        def at(rh, lean, marked):
+            return {"true_lh": {"rh": rh}, "lh_plus6": {"rh": rh + lean}, "marked": marked}
+        held = {"0": at(2.9, .35, 3.2), "50": at(2.9, .35, 3.0), "100": at(2.92, .35, 3.1), "150": at(2.9, .30, 2.9), "200": at(2.96, .35, 2.8)}
+        p.save(f"{run}/train.json", {"heldout": held})
+        for last, n in ((False, 50), (True, 100)):
+            p.save(f"{run}/plan.json", {"last": last})
+            self.assertEqual((p.chosen(run)[0], p.chosen(run)[-1]), (n, True))
+        p.save(f"{run}/train.json", {"heldout": {k: held[k] for k in ("0", "150", "200")}})      # none within: the judge is spared
+        self.assertFalse(p.chosen(run)[-1])
+
     def test_error_of_old_and_chosen_adapter(self):
         """`ce` with a model whose error is the value of its extra vector."""
         class M:
