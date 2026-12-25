@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -568,9 +569,9 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(passed, [("back", "on", 93), ("key", "off", 500)])       # one note, begun 53 ms late, and released
 
     @unittest.skipUnless(mido, "mido missing")
-    def play(self, temp, in_port, acts, back=None, change=lambda msg: msg, least=3):
+    def play(self, temp, in_port, acts, back=None, change=lambda msg: msg, least=3, there=lambda name: True, broken=False):
         """`play` for two seconds with a stand-in model and ports; acts: (s, message). What is sent comes back after `back` s, as
-        `change` makes it. Returns ports, session, print, key times."""
+        `change` makes it. `there`: see live_solo.present. `broken`: the input cannot be opened. Returns ports, session, print, key times."""
         ports, hear, keys = {}, [], []
 
         def returned(msg):
@@ -585,6 +586,8 @@ class LiveSoloTest(unittest.TestCase):
 
         def open_input(name, callback, virtual=False):
             hear.append(callback)
+            if broken:
+                raise OSError("unknown port")
             return Port()
 
         def hands():
@@ -598,7 +601,7 @@ class LiveSoloTest(unittest.TestCase):
         text = io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(mido, open_output=open_output, open_input=open_input,
                 get_input_names=lambda: ["Keys", "IAC 1"], get_output_names=lambda: ["IAC 2"]), mock.patch.multiple(
-                s, MlxModel=lambda *_, **__: Fake(), SESSIONS=d), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
+                s, MlxModel=lambda *_, **__: Fake(), SESSIONS=d, present=there), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
                 time, "time", lambda: 2), contextlib.redirect_stdout(text):
             t = threading.Thread(target=hands)
             t.start()
@@ -636,7 +639,8 @@ class LiveSoloTest(unittest.TestCase):
         solo, right = ports["IAC 2"].got, session["right"]                      # right-hand notes keep their length
         start = next(t for t, m in solo if m.type == "note_on") - right[0][0] / 1000
         ends = sorted((t - start) * 1000 - 60 for t, m in solo if m.type == "note_off")
-        late = sorted(a - b for a, b in zip(ends, sorted(n[2] for n in right)))
+        want = [min([n[2]] + [x[0] - 60 for x in right if x[3] == n[3] and x[0] > n[0]]) for n in right]      # or until struck again
+        late = sorted(a - b for a, b in zip(ends, sorted(want)))
         self.assertEqual(len(ends), len(right))
         self.assertGreater(late[0], -5)
         self.assertLess(late[len(late) // 2], 10)
@@ -649,6 +653,55 @@ class LiveSoloTest(unittest.TestCase):
         self.assertIn("FL Studio 안에서 60 ms", text)
         self.assertEqual(len(session["left"]), 4)
         self.assertGreaterEqual(session["echo"], len(session["right"]))
+
+    @unittest.skipUnless(mido, "mido missing")
+    def test_a_keyboard_that_is_gone_ends_the_session(self):
+        with mock.patch.object(s, "MlxModel"), mock.patch.multiple(mido, get_input_names=lambda: ["Keys"], get_output_names=lambda: ["IAC 버스 2"]), \
+                tempfile.TemporaryDirectory() as d, mock.patch.multiple(s, SESSIONS=d, present=lambda name: False), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:           # while the model was loading
+            s.play("", "", "auto", "auto")
+        self.assertIn('"Keys" 연결이 끊겨', str(e.exception))
+        _, _, text, _ = self.play("1/1/0/70/0/0/0/60/30", "Keys", [], least=0, broken=True)
+        self.assertIn('"Keys" 입력을 열지 못해 끝냅니다(unknown port)', text)
+        self.assertNotIn("정한 시간", text)
+        with mock.patch.object(s, "HINT_S", 0.2):              # pulled out while a key is down, which `play` above wants released
+            ports, session, text, _ = self.play("1/1/0/70/0/0/0/60/30", "Keys", [(0.05, on(48))], least=0, there=mock.Mock(side_effect=[True, True, False]))
+        self.assertEqual([m.type for _, m in ports["live solo left"].got], ["note_on", "note_off"])
+        self.assertEqual(len(session["left"]), 1)
+        self.assertEqual(text.count('"Keys" 연결이 끊겨'), 1)
+        self.assertNotIn("정한 시간", text)
+
+    def test_present_asks_a_new_process(self):
+        for code, out, name, want in ((0, '["IAC 1", "Keys"]', "Keys", True), (0, '["IAC 1"]', "Keys", False), (1, "", "Keys", True)):
+            with mock.patch.object(subprocess, "run", return_value=types.SimpleNamespace(returncode=code, stdout=out)):
+                self.assertEqual(s.present(name), want)
+
+    @unittest.skipUnless(mido, "mido missing")
+    def test_a_second_session_is_refused(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(s, "SESSIONS", d), mock.patch.multiple(
+                mido, get_input_names=lambda: [], get_output_names=lambda: []):
+            first = os.open(d, os.O_RDONLY)
+            fcntl.flock(first, fcntl.LOCK_EX)
+            for words in ("이미 실행 중", "건반을 찾지 못했습니다"):               # the second time the first one has ended
+                with self.assertRaises(SystemExit) as e:
+                    s.play("", "", "auto", "auto")
+                self.assertIn(words, str(e.exception))
+                fcntl.flock(first, fcntl.LOCK_UN)
+            os.close(first)
+
+    def test_a_note_struck_again_keeps_its_length(self):
+        """Its first sounding ends when the second begins; that end, sent later, would have cut the second one short."""
+        notes, sent = [[0, 300, 72, 60, 1], [200, 700, 72, 60, 1]], []
+        live = types.SimpleNamespace(turn=lambda: False, log={}, due=lambda now: [notes.pop(0) for _ in list(notes) if notes[0][0] <= now])
+        with mock.patch.object(s, "Live", lambda *_: live):
+            s.run(types.SimpleNamespace(hold=0), lambda *_: None, 0.9, lambda kind, n: sent.append((kind, n[0])))
+        self.assertEqual(sent, [("on", 0), ("off", 0), ("on", 200), ("off", 200)])
+
+    def test_the_end_of_the_time_is_said(self):
+        for temp, silent in (("1/1/0/70", False), ("1/1/0/70/0/0/0/60/30", True)):
+            _, _, text, _ = self.play(temp, "Keys", [(0.1, on(48))])
+            self.assertEqual(text.count("정한 시간"), 1)
+            self.assertEqual("이제 왼손 소리도 나지 않습니다" in text, silent)
 
     def test_solo_waits_for_the_left_hand(self):
         with mock.patch.object(s, "HINT_S", 0.2):
@@ -729,7 +782,7 @@ class LiveSoloTest(unittest.TestCase):
     @unittest.skipUnless(mido, "mido missing")
     def test_any_way_to_stop_ends_the_notes_and_saves(self):
         """`play` in a process of its own; the solo notes last 2.8 s, so some sound when the signal comes."""
-        for signals in ([signal.SIGINT] * 4, [signal.SIGHUP, signal.SIGINT], [signal.SIGTERM]):
+        for signals in ([signal.SIGINT] * 4, [signal.SIGHUP, signal.SIGINT], [signal.SIGTERM], [signal.SIGTSTP]):
             with self.subTest([x.name for x in signals]), tempfile.TemporaryDirectory() as d:
                 p = subprocess.Popen([sys.executable, "-W", "ignore", os.path.abspath(__file__), "player", d], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -747,6 +800,7 @@ class LiveSoloTest(unittest.TestCase):
                 session, = (json.load(open(os.path.join(d, f))) for f in os.listdir(d))
                 self.assertGreaterEqual(len(session["right"]), 5)
                 self.assertIn(f"보낸 음 {len(session['right'])} 남은 음 0", rest)
+                self.assertNotIn("정한 시간", rest)
                 self.assertEqual(session["left"][0][2], 48)
 
     def test_live_loop_with_a_virtual_clock(self):
@@ -793,7 +847,7 @@ def player(folder):
     out = Out()
     with mock.patch.multiple(mido, open_output=lambda name: out, open_input=open_input, get_input_names=lambda: ["Keys"],
                              get_output_names=lambda: ["IAC 버스 2"]), mock.patch.multiple(
-            s, MlxModel=model, SESSIONS=folder), mock.patch.object(time, "time", lambda: 2):
+            s, MlxModel=model, SESSIONS=folder, present=lambda name: True), mock.patch.object(time, "time", lambda: 2):
         s.play("", "", "auto", "auto", 8, 1, "1/1/0/70")
     print("보낸 음", out.begun, "남은 음", len(out.hanging()), flush=True)
 

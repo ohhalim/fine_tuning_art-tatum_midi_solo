@@ -15,6 +15,7 @@ are thrown away and written again with the new note in the context. Nothing in t
 from __future__ import annotations
 
 import collections
+import fcntl
 import json
 import os
 import queue
@@ -586,7 +587,8 @@ class Inbox(queue.Queue):
 def run(plan, feed, seconds, send, look=LOOK, played=None, wait=False):
     """feed(inbox, clock, stop) runs in its own thread; send(kind, note) is called at the right time from another.
     `played`: a list of the caller that fills up with (time sounded, note), readable while playing.
-    `wait`: nothing is planned before the first left-hand key, and for the model the music begins there."""
+    `wait`: nothing is planned before the first left-hand key, and for the model the music begins there.
+    `feed` may set `stop` itself to end the music."""
     t0 = time.perf_counter()
 
     def clock():
@@ -604,6 +606,9 @@ def run(plan, feed, seconds, send, look=LOOK, played=None, wait=False):
                 off = [x for x in off if x is not n]
             if not stop.is_set():
                 for n in live.due(now):
+                    for old in [x for x in off if x[2] == n[2]]:     # the same key again while it sounds: the end of the first, sent
+                        send("off", old)                             # later, would cut this one short (1 in 150 notes)
+                        off = [x for x in off if x is not old]
                     send("on", n)
                     played.append((now, n))
                     off.append(n)
@@ -616,11 +621,11 @@ def run(plan, feed, seconds, send, look=LOOK, played=None, wait=False):
     for x in ts:
         x.start()
     try:
-        while wait and inbox.first is None and clock() < seconds * 1000:
+        while wait and inbox.first is None and clock() < seconds * 1000 and not stop.is_set():
             time.sleep(0.002)
         if wait and inbox.first is not None:
             plan.t0 = plan.low = inbox.first // 10 * 10
-        while clock() < seconds * 1000:
+        while clock() < seconds * 1000 and not stop.is_set():
             if not live.turn():
                 time.sleep(0.003)
     except KeyboardInterrupt:
@@ -962,20 +967,36 @@ HINT_S = 10                       # a hint when no key was heard for so long
 LEAK = 8                          # as many keys with the pitch of a solo note on its way back are no coincidence
 
 
+def present(name):
+    """Whether the input is still there. A new process looks: in this one the list may stand still, since no thread runs the loop
+    by which macOS tells of a device that has gone. A look that fails says nothing, so the input is taken to be there."""
+    p = subprocess.run([sys.executable, "-c", "import json, mido; print(json.dumps(mido.get_input_names()))"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, close_fds=False)      # so it is spawned, without a fork of the loaded model
+    return p.returncode != 0 or name in json.loads(p.stdout)
+
+
 def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     import mido
     from rt_play import display_name
     temp = temp or setting(weights)
+    os.makedirs(SESSIONS, exist_ok=True)
+    alone = os.open(SESSIONS, os.O_RDONLY)                   # two at once: two solos, and the left hand sounds twice
+    try:
+        fcntl.flock(alone, fcntl.LOCK_EX | fcntl.LOCK_NB)    # gone with this process, however that ends
+    except OSError:
+        raise SystemExit("이미 실행 중이거나 멈춰 둔 연주가 있습니다. 그 터미널 창에서 Ctrl+C로 끝내거나 창을 닫은 뒤 다시 실행하세요.")
     in_port, out_port = choose_ports(mido.get_input_names(), mido.get_output_names(), in_port, out_port)
     print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
     m = MlxModel(repo, weights, bits, guide=guide_of(temp))
+    lost = f'"{display_name(in_port)}" 연결이 끊겨 끝냅니다. 전원과 USB 연결을 확인하고 다시 실행하세요.'
+    if in_port != "virtual" and not present(in_port):
+        raise SystemExit(lost)
     heard, marks, echo, hold = [], [], Echo(), temps(temp)[8]
     out = Sounding(mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port), echo)
     # through the IAC bus the left hand already sounds inside FL Studio, which would send a second copy back here without end
     iac = in_port != "virtual" and display_name(in_port).upper().startswith("IAC")
     left = Later(mido.open_output("live solo left", virtual=True), echo, hold) if hold > 0 and not iac else None
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     right, said = [], set()
 
     def once(text):
@@ -1014,12 +1035,22 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
                     once("왼손 입력을 받았습니다.")
             if echo.near >= LEAK and echo.near > echo.dropped:
                 once("주의: 되돌아온 솔로가 왼손으로 들어오는 것 같습니다. docs/LIVE_SOLO.md의 \"문제가 있을 때\"를 보세요.")
-        port = mido.open_input("live solo in", virtual=True, callback=cb) if in_port == "virtual" else mido.open_input(in_port, callback=cb)
+        try:
+            port = mido.open_input("live solo in", virtual=True, callback=cb) if in_port == "virtual" else mido.open_input(in_port, callback=cb)
+        except Exception as e:                               # else the main thread would wait for a key until the time is over
+            once(f'"{display_name(in_port)}" 입력을 열지 못해 끝냅니다({e}). 전원과 USB 연결을 확인하고 다시 실행하세요.')
+            stop.set()
+            return
         threading.Thread(target=listen, daemon=True).start()
-        if not stop.wait(HINT_S) and not heard:
-            once(f"{HINT_S}초 동안 왼손 입력이 없습니다. " + ("FL Studio 창이 앞에 있는지, 채널 랙에서 MIDI Out이 선택됐는지 확인하세요." if iac else
-                 f'"{display_name(in_port)}"이(가) 지금 치는 건반인지 확인하세요.'))
-        stop.wait()
+        seen = 0
+        while not stop.wait(HINT_S):
+            if len(heard) == seen and in_port != "virtual" and not present(in_port):
+                once(lost)                                   # a key held down then would sound until the end
+                stop.set()
+            elif not heard:
+                once(f"{HINT_S}초 동안 왼손 입력이 없습니다. " + ("FL Studio 창이 앞에 있는지, 채널 랙에서 MIDI Out이 선택됐는지 확인하세요." if iac else
+                     f'"{display_name(in_port)}"이(가) 지금 치는 건반인지 확인하세요.'))
+            seen = len(heard)
         port.close()
         if left:
             left.close()
@@ -1033,25 +1064,29 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     elif hold > 0:
         print(f"왼손 소리는 FL Studio 안에서 {hold} ms 늦춰야 두 손이 맞습니다(docs/LIVE_SOLO.md).", flush=True)
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
-    stops, log = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP), {"react_ms": [], "late": None}
+    stops, log = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP), {"react_ms": [], "late": None}
 
     def ignore():
         for x in stops:
             signal.signal(x, signal.SIG_IGN)
 
-    def end(*_):                                             # Ctrl+C, kill, or the terminal window closed
+    def end(*_):                                             # Ctrl+C, kill, the window closed, or Ctrl+Z, which would leave notes sounding
         ignore()                                             # a second one must not cut the end below short
         raise KeyboardInterrupt
-    before = [signal.signal(x, end) for x in stops]
+    before, begun = [signal.signal(x, end) for x in stops], time.perf_counter()
     try:
         with Awake():
             _, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right, wait=True)
+        if time.perf_counter() - begun >= float(minutes) * 60:
+            print(f"정한 시간 {float(minutes):g}분이 지나 끝났습니다. " + ("이제 왼손 소리도 나지 않습니다. " if left else "") +
+                  "더 치려면 다시 실행하세요. 시간은 명령 끝에 분으로 적습니다(예: play.sh 60).", flush=True)
     finally:
         ignore()
         out.close()
         if left:
             left.close()
         save(log)
+        os.close(alone)
         for x, f in zip(stops, before):
             signal.signal(x, f)
     print("notes", len(right), "react", stats(log["react_ms"]), "late", log["late"], "refused", log.get("refused"), path)
