@@ -35,6 +35,8 @@ CHORD_MS = 30                     # left-hand notes this close are one chord and
 HELD_MS = 500                     # assumed length of a left-hand note that is still down
 LATE_MS = 50                      # a right-hand note that would sound later than this after its place is not played
 ROLL_MS = 40         # but the notes of a chord may follow its first one by this much: in recorded solos the slowest tenth spreads 36 ms or more
+SILENT = 8000                     # `play` ends the solo after this long without a left hand. Recorded pianists play on for longer 0.8 times an hour, for 3 s
+                                  # 4.8 times; a solo cut short is worse than one that goes on for a few bars, so two slow bars (60 a minute) are let through
 
 
 # ---------- weights and model
@@ -105,6 +107,13 @@ def chords_of(temp):
     t = str(temp).split("/")
     both = [tuple(float(v) for v in t[k].split("-")) if len(t) > k else (1.0,) for k in (11, 12)]
     return [a if len(a) > 1 else a[0] for a in both]
+
+
+def silent_of(temp, absent=0):
+    """Fourteenth value of the temperature string (live only): ms the left hand is silent before the solo ends, 0 = never. See
+    Live.over. When absent, `play` takes SILENT and everything else 0."""
+    t = str(temp).split("/")
+    return int(t[13]) if len(t) > 13 else absent
 
 
 def setting(weights):
@@ -206,7 +215,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth and thirteenth: see `chords_of`.
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth and thirteenth: see `chords_of`; fourteenth: see `silent_of`.
     The first two may be pairs like "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
     t = [tuple(float(v) for v in a.split("-")) if "-" in a else float(a) for a in str(x).split("/")]
     return t[0], t[1] if len(t) > 1 else max(t[0]) if isinstance(t[0], tuple) else t[0], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
@@ -234,9 +243,9 @@ class Gate:
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
-    def __init__(self, model, seed=0, temp="1.0"):
+    def __init__(self, model, seed=0, temp="1.0", silent=0):
         self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
-        self.phrase, self.chords = phrase_of(temp), chords_of(temp)
+        self.phrase, self.chords, self.silent = phrase_of(temp), chords_of(temp), silent_of(temp, silent)
         self.gen = model.torch.Generator().manual_seed(seed)
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
@@ -390,6 +399,7 @@ class Live:
         self.plan, self.clock, self.inbox, self.look = plan, clock, inbox, look
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens = {}, []
+        self.keys, self.pedal, self.ring, self.gone = set(), False, False, 0       # see hand and over
         self.waiting = False                               # a left-hand note is in the inbox
         self.chord = -1000                                 # onset of the chord being played
         self.quiet = False                                 # the first answer to a chord is not stopped by the rest of it
@@ -424,6 +434,25 @@ class Live:
                     n[0], n[1] = t, n[1] - (n[0] - t)
                     self.moved.append(n)
 
+    def hand(self, kind, t, p):
+        """What the left hand holds, known the moment it changes: `keys` are down, `ring`: the pedal holds a note whose key is
+        up, `gone`: when the last sound ended."""
+        if kind == "on":
+            self.keys.add(p)
+        elif kind == "off" and p in self.keys:
+            self.keys.discard(p)
+            self.ring, self.gone = self.ring or self.pedal, t
+        elif kind == "pedal":
+            self.pedal = p >= 64
+            if self.ring and not self.pedal:
+                self.ring, self.gone = False, t
+
+    def over(self, now):
+        """The left hand has been silent for `silent` ms: no note begins until it returns. The model is not told and plans on,
+        so that the solo after the pause is the one it would have been. Beginning a new music there, or going on as if no pause
+        had been, gave worse melodies (TWO_HAND_OVERFIT.md, 94)."""
+        return bool(self.plan.silent) and not self.keys and not self.ring and now - self.gone >= self.plan.silent
+
     def take(self):
         """Everything the player did since the last look, as left-hand notes; lengths of finished notes are learned."""
         got, self.waiting = [], False
@@ -432,6 +461,8 @@ class Live:
                 kind, t, p, v = self.inbox.get_nowait()
             except queue.Empty:
                 break
+            if kind == "pedal":
+                continue
             if kind == "on":
                 est = sorted(self.lens[-24:])[len(self.lens[-24:]) // 2] if self.lens else HELD_MS
                 on = t // 10 * 10
@@ -569,7 +600,7 @@ class Live:
             self.future = [n for n in self.future if n[0] + self.plan.hold > now]
             if out:
                 self.last = max(n[0] for n in out)
-        return out
+        return [] if self.over(now) else out
 
 
 class Inbox(queue.Queue):
@@ -577,6 +608,7 @@ class Inbox(queue.Queue):
     live = first = None                                    # first: time of the first key
 
     def put(self, a):
+        self.live.hand(*a[:3])
         if a[0] == "on":
             self.live.key_down(a[1])
         super().put(a)
@@ -1019,7 +1051,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
 
         def cb(msg):
             came, e = time.perf_counter(), event(msg)
-            if e is None or (e[0] == "pedal" and not left):
+            if e is None:
                 return
             # from a real keyboard nothing comes back, and the filter could only take real keys
             if (iac or in_port == "virtual") and echo.back(*e, came * 1000, getattr(msg, "velocity", 0)):
@@ -1027,7 +1059,9 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
                 return
             if left:
                 left.put(msg, came)
-            if e[0] != "pedal":
+            if e[0] == "pedal":
+                inbox.put(("pedal", clock(), e[1], 0))
+            else:
                 a = (e[0], clock(), msg.note, msg.velocity)
                 heard.append(a)
                 inbox.put(a)
@@ -1063,7 +1097,9 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
               "건반에서 바로 받으면 왼손이 먼저 울립니다.", flush=True)
     elif hold > 0:
         print(f"왼손 소리는 FL Studio 안에서 {hold} ms 늦춰야 두 손이 맞습니다(docs/LIVE_SOLO.md).", flush=True)
-    print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. 마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
+    silent = silent_of(temp, SILENT)
+    print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. " + (f"왼손이 {silent / 1000:g}초 쉬면 솔로도 멈추고, 다시 치면 이어집니다. " if silent else "") +
+          "마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
     stops, log = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP), {"react_ms": [], "late": None}
 
     def ignore():
@@ -1076,7 +1112,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     before, begun = [signal.signal(x, end) for x in stops], time.perf_counter()
     try:
         with Awake():
-            _, log = run(Plan(m, seed=int(time.time()), temp=temp), feed, float(minutes) * 60, send, played=right, wait=True)
+            _, log = run(Plan(m, seed=int(time.time()), temp=temp, silent=SILENT), feed, float(minutes) * 60, send, played=right, wait=True)
         if time.perf_counter() - begun >= float(minutes) * 60:
             print(f"정한 시간 {float(minutes):g}분이 지나 끝났습니다. " + ("이제 왼손 소리도 나지 않습니다. " if left else "") +
                   "더 치려면 다시 실행하세요. 시간은 명령 끝에 분으로 적습니다(예: play.sh 60).", flush=True)

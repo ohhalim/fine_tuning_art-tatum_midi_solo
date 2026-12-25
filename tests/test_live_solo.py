@@ -4,6 +4,7 @@ import io
 import json
 import os
 import queue
+import random
 import signal
 import subprocess
 import sys
@@ -262,6 +263,36 @@ class LiveSoloTest(unittest.TestCase):
                 self.assertTrue(all(o[0] >= o[1] + hold for o in out))
                 late[i] += sum(o[0] - o[1] - hold for o in out)
         self.assertLess(late[1], late[0] / 2)
+
+    def test_the_solo_ends_when_the_left_hand_is_silent(self):
+        """Keys until 5.3 s, the last one or the pedal perhaps longer, and again from 20 s on."""
+        def play(silent, up, *pedal):
+            left = [a for t in [*range(500, 5001, 500), *range(20000, 22000, 500)] for a in (("on", t, 48, 60), ("off", up if t == 5000 else t + 300, 48, 0))]
+            p = s.Plan(Pairs(), seed=1, temp="1/1/0/70/0/0/0/60/30", silent=silent)
+            out, log = s.run_virtual(p, sorted(left + [("pedal", *a, 0) for a in pedal], key=lambda a: a[1]), 24, lambda n: 7)
+            return out, p.m.seq[:p.m.n], log
+        for end, up, *pedal in ((5300, 5300), (5300, 5300, (6000, 127)), (9000, 9000), (9000, 5300, (5100, 127), (5200, 90), (9000, 0)), (20000, 5300, (5100, 127))):
+            (old, seq, log), (new, seq2, log2) = play(0, up, *pedal), play(3000, up, *pedal)      # a pedal that goes down too late holds nothing
+            self.assertGreater(max(x[0] for x in old if x[0] < 20000), 19500)
+            self.assertEqual(new, [x for x in old if not end + 3000 <= x[0] < 20000])
+            self.assertEqual((seq, log), (seq2, log2))         # the model plans the same solo, so what comes after the pause is the same too
+
+    def test_only_the_pause_is_silent(self):
+        for seed in range(4):
+            rng, acts, t, over = random.Random(seed), [], 0, []
+            while t < 14000:
+                d, gap = rng.choice((60, 300, 1500)), rng.choice((100, 700, 2000, 2999, 4000))
+                acts += [(k, t + x, p, 70) for p in rng.sample(range(40, 60), 3) for k, x in (("on", 0), ("off", d))]
+                over += [(t + d + 3000, t + d + gap)] if gap > 3000 else []
+                t += d + gap
+            got = []
+            for silent in ("", "/0", "/3000"):
+                p = s.Plan((Fake, Pairs)[seed % 2](), seed=seed, temp="0.7-0.9/0.6-0.9/0/70/0/0/0/60/30/0/16/0.2-1/0.65-1" + silent)
+                got.append((s.run_virtual(p, sorted(acts, key=lambda a: a[1]), 14, s.call_cost("5.2,5.4,7.5,15.3"))[0], p.m.seq[:p.m.n]))
+            self.assertGreater(len(got[0][0]), 20)
+            self.assertEqual(got[0], got[1])
+            self.assertEqual(got[2], ([x for x in got[0][0] if not any(a <= x[0] < b for a, b in over)], got[0][1]))
+        self.assertEqual([s.silent_of(t) for t in ("1/1", "1/1/0/0/0/0/0/0/0/0/0/1/1/2500")] + [s.silent_of("1/1", 3000)], [0, 2500, 3000])
 
     def pairs(self, cost):
         """Sounded right-hand notes by their place, over two-note left-hand chords, and what the model believes was played."""
@@ -644,6 +675,20 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(len(ends), len(right))
         self.assertGreater(late[0], -5)
         self.assertLess(late[len(late) // 2], 10)
+
+    def test_play_ends_the_solo_and_begins_again(self):
+        for temp, pedals in (("1/1/0/70/0/0/0/60/30", []), ("1/1/0/70", [(0.05, pedal(127)), (1.45, pedal(0))])):      # without a port for the left hand too
+            acts = sorted([(0.1, on(48)), (0.2, off(48)), (1.5, on(50)), (1.6, off(50)), *pedals], key=lambda a: a[0])
+            with mock.patch.object(s, "SILENT", 300):
+                ports, _, text, came = self.play(temp, "Keys", acts)
+            self.assertIn("왼손이 0.3초 쉬면", text)
+            solo = [(t - came[0][0] + acts[0][0], m.type) for t, m in ports["IAC 2"].got]
+            self.assertEqual(any(1.15 < t < 1.45 and kind == "note_on" for t, kind in solo), bool(pedals))
+            self.assertTrue(any(t > 1.5 and kind == "note_on" for t, kind in solo))
+            if not pedals:                                     # what sounded has ended by itself
+                before = [kind for t, kind in solo if t < 1.45]
+                self.assertGreater(before.count("note_on"), 1)
+                self.assertEqual(before.count("note_on"), before.count("note_off"))
 
     def test_hold_does_not_loop_through_a_bus(self):
         """FL Studio sends every note it gets to its selected MIDI Out channel, which is the input of `play`."""
