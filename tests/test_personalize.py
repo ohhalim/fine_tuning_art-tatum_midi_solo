@@ -4,6 +4,7 @@ import io
 import json
 import os
 import random
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,8 +15,11 @@ import unittest
 from unittest import mock
 
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"), os.path.dirname(os.path.abspath(__file__))]
+import contrast
 import live_solo as s
+import many_play
 import personalize as p
+import pick
 import two_hand as h
 
 try:
@@ -38,7 +42,7 @@ class Tiny(p.Dry):
     """Stand-ins whose weights are real, two small layers, so that the next round can check the link again."""
 
     def __init__(self, c, stop=None, ce=2.86, lean=0.40):
-        self.c, self.stop, self.calls = c, stop, []
+        self.c, self.stop, self.calls, self.found = c, stop, [], 40
         self.held = {0: (2.87, 0.40, 1.90), 150: (ce, lean, 1.80), 300: (ce + 0.02, lean, 1.85)}
 
     def did(self, name):
@@ -64,6 +68,20 @@ class Tiny(p.Dry):
     def gen(self, run, weights, songs, out, seed):
         self.did("gen")
         p.save(out, [])
+
+    def solos(self, c, run, weights):
+        self.did("solos")
+        for k in p.SECOND["seeds"]:
+            p.save(f"{run}/solos_{k}.json", [])
+
+    def pairs(self, c, run):
+        self.did("pairs")
+        p.save(f"{run}/pairs.json", [{}] * self.found)
+
+    def second(self, c, run, lora, data):
+        self.did("second")
+        super().second(c, run, lora, data)
+        adapter(f"{run}/second", p.SECOND["updates"], seed=99)
 
 
 def adapter(folder, n, seed=1):
@@ -334,6 +352,62 @@ class PersonalizeTest(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, "새 학습 구간 0개"):                    # a virtual player without a mark
             p.trial(self.c, r)
 
+    def half_an_hour(self):
+        """Recordings long enough for the second step, and what it needs of others."""
+        for x in (self.c.hands, self.c.others, self.c.cost):
+            p.save(x, [])
+        self.recordings("abcd", minutes=8)
+
+    def test_second_step_makes_the_model_that_is_used_and_the_next_round_starts_from_it(self):
+        self.half_an_hour()
+        r = Tiny(self.c)
+        self.go(r)
+        new = self.c.current()
+        self.assertEqual(r.calls, ["train", "ce", "merge", "solos", "pairs", "second", "merge", "gen", "gen"])        # the first step alone is not played
+        self.assertRegex(new, r"/second/merged_200\.safetensors$")
+        run = os.path.dirname(os.path.dirname(new))
+        self.assertEqual(s.setting(new), s.setting(self.old))
+        self.assertEqual([x["title"] for x in p.read(f"{run}/own.json")], ["own a", "own b", "own c"])                 # the one kept for testing chooses nothing
+        self.assertEqual(p.adapter_of(new, self.c.base), f"{run}/second/lora_200.pt")
+        _, lora, log, plan, data = p.in_use(self.c)
+        self.assertEqual((lora, plan["old"], data), (f"{run}/second/lora_200.pt", self.old, self.c.songs))
+        self.assertIn("marked", log["heldout"]["150"])                                                                 # the log of the first step, whose start is the reference
+        self.marks(12)
+        self.go(Tiny(self.c))
+        self.assertNotEqual(self.c.current(), new)
+
+    def test_second_step_that_fails_the_judge_leaves_the_first(self):
+        self.half_an_hour()
+        good = p.judged
+        self.patch(p, "judged", lambda c, run, who, w, plays: {**good(c, run, who, w, plays), **({"songs": {**good(c, run, who, w, plays)["songs"], "pass": False}} if "second" in w else {})})
+        r = Tiny(self.c)
+        out = self.go(r)
+        self.assertEqual(r.calls[-4:], ["gen"] * 4)
+        self.assertRegex(self.c.current(), r"/merged_150\.safetensors$")
+        self.assertIn("둘째 단계 채점 미달", out)
+
+    def test_second_step_is_left_out_without_enough_to_learn_from(self):
+        for change, why in ((lambda r: self.recordings("abcd", minutes=5), "녹음 15분"), (lambda r: os.remove(self.c.others), "자료 없음"), (lambda r: setattr(r, "found", 7), "7쌍")):
+            self.half_an_hour()
+            r = Tiny(self.c)
+            change(r)
+            out = self.go(r)
+            self.assertIn(why, out)
+            self.assertNotIn("second", r.calls)
+            self.assertRegex(self.c.current(), r"/merged_150\.safetensors$")
+            p.undo(self.c)
+            shutil.rmtree(f"{self.d}/personal")
+
+    def test_second_step_goes_on_where_it_was_stopped(self):
+        self.half_an_hour()
+        calls = []
+        for stop in ("solos", "pairs", "second", None):
+            r = Tiny(self.c, stop)
+            with self.assertRaises(KeyboardInterrupt) if stop else contextlib.nullcontext():
+                self.go(r)
+            calls.append(r.calls)
+        self.assertEqual(calls, [["train", "ce", "merge", "solos"], ["solos", "pairs"], ["pairs", "second"], ["second", "merge", "gen", "gen"]])
+
     def test_best_changed_by_somebody_else_is_left_alone(self):
         self.marks(12)
         r = Tiny(self.c)
@@ -556,6 +630,14 @@ class PersonalizeTest(unittest.TestCase):
             r.merge("run", "a.pt", "out")
             r.gen("run", "w", "songs", "out", 2)
             r.ce("run")
+            r.solos(self.c, self.d, "w")
+            r.pairs(self.c, "run")
+            r.second(self.c, "run", "a.pt", "data")
+        second, calls = calls[4:], calls[:4]
+        self.assertEqual([a[0] for a in second], ["scripts/many_play.py", "scripts/pick.py", "scripts/contrast.py"])
+        for f, a in zip((many_play.main, pick.main_pairs, contrast.train), (second[0][1:], second[1][2:], second[2][2:])):
+            inspect.signature(f).bind(*a)
+        self.assertEqual([(x[0], x[1], x[3], x[4]) for x in map(str.split, open(f"{self.d}/jobs.txt"))], [("w", self.c.hands, str(k), s.setting("w")) for k in p.SECOND["seeds"]])
         got = [inspect.signature(f).bind(*a[2:]).arguments for f, a in zip((p.train, s.merge, s.sim, p.ce), calls)]
         self.assertEqual([a[:2] for a in calls], [("scripts/personalize.py", "train"), ("scripts/live_solo.py", "merge"), ("scripts/live_solo.py", "sim"), ("scripts/personalize.py", "ce")])
         self.assertEqual((got[1]["ckpt"], got[1]["lora"], got[2]["weights"], got[2]["temp"], got[2]["seed"]), (p.BASE, "a.pt", "w", s.TEMP, 2))

@@ -811,36 +811,40 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
     token takes a ms, with two b ms, with three or more c ms; a file name: see call_cost. A note counts from the moment it sounds, measured against the left
     hand as it sounds (HOLD ms after its keys)."""
     songs, m, rows = json.load(open(data_json)), MlxModel(repo, weights, bits, guide=guide_of(temp)), []
-    for k, (s, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
-        t0 = mid - h.PROMPT_MS
-        left = [[n[0] - t0, n[1] - t0, *n[2:]] for n in h.order(s["notes"]) if t0 <= n[0] < mid + h.GEN_MS and not n[4]]
-        acts = sorted([("on", n[0], n[2], n[3]) for n in left] + [("off", n[1], n[2], 0) for n in left], key=lambda a: a[1])
-
-        def feed(inbox, clock, stop):
-            for a in acts:
-                while clock() < a[1]:
-                    if stop.is_set():
-                        return
-                    time.sleep(0.001)
-                inbox.put(a)
-        plan, seconds = Plan(m, seed=k + 1000 * int(seed), temp=temp), (h.PROMPT_MS + h.GEN_MS) / 1000
-        if ms == "-":
-            with Awake():
-                time.sleep(1)
-                played, log = run(plan, feed, seconds, lambda *_: None)
-        else:
-            played, log = run_virtual(plan, acts, seconds, call_cost(ms, 997 * (k + 100 * int(seed))))
-        played = [[p[0] - plan.hold, *p[1:]] for p in played]
-        new = [[p[0] + t0, max(p[2], p[0] + 20) + t0, *p[3:]] for p in played if p[0] >= h.PROMPT_MS]
-        rows.append({"item": k, "title": s["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
-                     "gen": new, "real": [n for n in s["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
-                     "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "late_ms": log["late_ms"], "planned": log["notes"],
-                     "answer": stats(log["answer_ms"]), "refused": log["refused"], "cut": log["cut"], "roll_ms": log["roll_ms"],
-                     "send_delay": stats([p[0] - p[1] for p in played]),
-                     "plan_at": [p[1] + t0 for p in played if p[0] >= h.PROMPT_MS]})
+    for k, (x, mid) in enumerate(h.eval_windows(songs)[::int(every)]):
+        rows.append(sim_window(m, k, x, mid, int(seed), temp, ms))
         json.dump(rows, open(out, "w"))
-        print(k, s["title"][:24], "notes", len(played), "react", rows[-1]["react"], "trim", rows[-1]["trim"], "late", log["late"],
-              "refused", log["refused"], flush=True)
+        r = rows[-1]
+        print(k, x["title"][:24], "notes", r["planned"], "react", r["react"], "trim", r["trim"], "late", r["late"], "refused", r["refused"], flush=True)
+
+
+def sim_window(m, k, x, mid, seed, temp, ms="-"):
+    """One window of `sim`: song `x`, its scored part begins at `mid`; `k` is its place in the list."""
+    t0 = mid - h.PROMPT_MS
+    left = [[n[0] - t0, n[1] - t0, *n[2:]] for n in h.order(x["notes"]) if t0 <= n[0] < mid + h.GEN_MS and not n[4]]
+    acts = sorted([("on", n[0], n[2], n[3]) for n in left] + [("off", n[1], n[2], 0) for n in left], key=lambda a: a[1])
+
+    def feed(inbox, clock, stop):
+        for a in acts:
+            while clock() < a[1]:
+                if stop.is_set():
+                    return
+                time.sleep(0.001)
+            inbox.put(a)
+    plan, seconds = Plan(m, seed=k + 1000 * seed, temp=temp), (h.PROMPT_MS + h.GEN_MS) / 1000
+    if ms == "-":
+        with Awake():
+            time.sleep(1)
+            played, log = run(plan, feed, seconds, lambda *_: None)
+    else:
+        played, log = run_virtual(plan, acts, seconds, call_cost(ms, 997 * (k + 100 * seed)))
+    played = [[p[0] - plan.hold, *p[1:]] for p in played]
+    new = [[p[0] + t0, max(p[2], p[0] + 20) + t0, *p[3:]] for p in played if p[0] >= h.PROMPT_MS]
+    return {"item": k, "title": x["title"], "t0": t0, "left": [[n[0] + t0, n[1] + t0, *n[2:]] for n in left if n[0] >= h.PROMPT_MS],
+            "gen": new, "real": [n for n in x["notes"] if mid <= n[0] < mid + h.GEN_MS and n[4]],
+            "react": stats(log["react_ms"]), "trim": stats(log["trim_ms"]), "late": log["late"], "late_ms": log["late_ms"], "planned": log["notes"],
+            "answer": stats(log["answer_ms"]), "refused": log["refused"], "cut": log["cut"], "roll_ms": log["roll_ms"],
+            "send_delay": stats([p[0] - p[1] for p in played]), "plan_at": [p[1] + t0 for p in played if p[0] >= h.PROMPT_MS]}
 
 
 SESSIONS = "/Users/ohhalim/git_box/live_solo_sessions"
