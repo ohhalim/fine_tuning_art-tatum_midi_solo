@@ -103,6 +103,7 @@ class Place:
         self.best, self.previous = f"{root}/best.txt", f"{root}/personal/previous.json"
         self.songs, self.judge = f"{fixed}/data.json", f"{fixed}/judge.json"          # held-out windows and judge of every score so far
         self.chords = f"{fixed}/blocks_user.json"                                     # the same songs over chords as a player holds them
+        self.own = f"{root}/own/own.json"                                             # the player's recordings of both hands (own_playing.py)
 
     def current(self):
         with open(self.best) as f:
@@ -164,6 +165,16 @@ def size(x):
     return max(1, round(len(h.to_tokens(x["notes"], x["notes"][0][0])) / h.MAX_TOK))
 
 
+def pieces(x):
+    """A recording kept for testing as stretches of one training window each, because stretch_ce reads one window from the start
+    of a stretch. Those with hardly any right hand have no error to measure."""
+    ns, out = h.order(x["notes"]), []
+    while ns:
+        out.append({**x, "notes": h.window(ns, None, start=0)[0]})
+        ns = ns[len(out[-1]["notes"]):]
+    return [y for y in out if sum(n[4] for n in y["notes"]) >= 10]
+
+
 def mixed(songs, liked, share=SHARE):
     """Songs and repeated stretches such that `share` of the windows shows a stretch (train draws by number of notes)."""
     a = sum(len(x["notes"]) for x in songs if not j.held(x))
@@ -179,12 +190,17 @@ def collect(c, trial=False):
     liked = stretches(c.sessions)
     known = {k: set(prev[k]) if prev else set() for k in ("train", "test")}      # a stretch stays on its side for good
     new = [x for x in liked if x["title"] not in known["train"] | known["test"]]
-    held = known["test"] | {x["title"] for x in new[EVERY - 1::EVERY]}
+    own = (not trial and read(c.own)) or {"train": [], "test": []}
+    held = known["test"] | {x["title"] for x in new[EVERY - 1::EVERY]} | {x["title"] for x in own["test"]} - known["train"]
+    played = own["train"] + [y for x in own["test"] for y in pieces(x)]
+    liked, new = liked + played, new + [x for x in played if x["title"] not in known["train"] | known["test"]]
     train, test = [x for x in liked if x["title"] not in held], [x for x in liked if x["title"] in held]
     n = sum(size(x) for x in new if x["title"] not in held)
     if n < NEED:
         raise SystemExit(f"표시한 구간 부족: {'지난 개인화 뒤 ' if prev else ''}새 학습 구간 {n}개, 필요 {NEED}개. 연주하며 Enter로 "
                          f"{math.ceil((NEED - n) * EVERY / (EVERY - 1))}곳쯤 더 표시한 뒤 다시 실행({SPAN // 1000}초 안의 표시는 하나로 셈)")
+    if not test:
+        raise SystemExit("확인용 연주 없음. 과적합을 볼 수 없어 학습하지 않음. 녹음을 3개 이상 모아 personalize.sh read로 다시 읽기")
     # the first model of the line is the teacher and its measures are the reference: small losses must not add up over several rounds
     anchor = (prev.get("anchor") or log["heldout"]["0"]) if prev else None
     plan = {"old": old, "adapter": lora, "teacher": prev["teacher"] if prev else lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE,
@@ -197,7 +213,7 @@ def collect(c, trial=False):
         save(f"{run}/data.json", songs)
         save(f"{run}/test.json", {"liked": test, "rest": rest[::math.ceil(len(rest) / 40) or 1]})
         save(f"{run}/plan.json", plan)
-    print(f"표시한 구간 {len(liked)}개: 학습 {len(train)}, 확인용 {len(test)} | 학습 창의 {read(f'{run}/plan.json')['share']:.0%} | {run}", flush=True)
+    print(f"표시한 구간과 녹음 {len({x['title'] for x in liked})}개: 학습 {len(train)}, 확인용 {len({x['title'] for x in test})} | 학습 창의 {read(f'{run}/plan.json')['share']:.0%} | {run}", flush=True)
     return run
 
 
