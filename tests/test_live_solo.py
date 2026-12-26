@@ -153,6 +153,28 @@ class LiveSoloTest(unittest.TestCase):
         self.assertTrue(all(n[4] == 1 for n in out))
         self.expect(p)
 
+    def test_no_key_is_struck_twice_at_once(self):
+        class Fast(Fake):
+            def feed(self, tokens):                                             # the next onset 0 to 60 ms after the last one
+                lp = super().feed(tokens)
+                if isinstance(tokens[-1], tuple) and tokens[-1][0] in h.INST:
+                    prev = next((t[1] for t in reversed(self.seq[:-1]) if t[0] == "onset" or t == "<T>"), 0)
+                    for v in range(0, h.SEG, 10):
+                        lp[self.id[("onset", v)]] = 0.0 if 0 <= v - (prev if isinstance(prev, int) else 0) <= 60 else -20.0
+                return lp
+
+        def twice(again):
+            out = []
+            with mock.patch.object(s, "AGAIN", again):
+                for seed in range(100):                                          # each writes two to four notes
+                    p, ns = s.Plan(Fast(), seed=seed), []
+                    while (n := p.step(1500)) is not None:
+                        ns.append(n)
+                    out += [b[0] - a[0] for i, a in enumerate(ns) for b in ns[i + 1:] if a[2] == b[2] and b[0] - a[0] <= 50]
+            return out
+        self.assertGreater(len(twice(0)), 5)                                    # as it was: only the very same time was ruled out
+        self.assertEqual(twice(s.AGAIN), [])
+
     def test_left_note_replaces_only_the_later_plan(self):
         p = s.Plan(Fake(), seed=2)
         out = []
@@ -272,6 +294,30 @@ class LiveSoloTest(unittest.TestCase):
             old = [x for x in old if not min([a + s.LONGER, *gap]) <= x[0] < b]
         return old
 
+    def test_loudness_is_not_in_steps(self):
+        rng = random.Random(1)
+        v = [rng.choice(range(40, 90, 10)) for _ in range(600)]
+        for wide in (1.0, 1.15):
+            loud = s.Loud(wide, 1)
+            x = [loud(200 * i, a) for i, a in enumerate(v)]
+            sd = lambda q: (sum((a - sum(q) / len(q)) ** 2 for a in q) / len(q)) ** 0.5
+            self.assertLess(sum(a == b for a, b in zip(x, x[1:])) / len(x), 0.06)
+            self.assertAlmostEqual(sum(x) / len(x), sum(v) / len(v), delta=1.5)
+            self.assertAlmostEqual(sd(x) / sd(v), wide, delta=0.05)
+        loud = s.Loud(3, 1)
+        self.assertTrue(all(1 <= loud(100 * i, 30 + 70 * (i % 2)) <= 127 for i in range(200)))
+        self.assertEqual([s.Loud(0)(i, a) for i, a in enumerate(v)], v)
+        self.assertEqual([s.loud_of("1/1"), s.loud_of("1/1", 1.15), s.loud_of("1/1/0/0/0/0/0/0/0/0/0/1/1/0/1.3")], [0, 1.15, 1.3])
+        self.assertEqual([s.phrase_of(x) for x in ("1", "1/1/0/0/0/0/0/0/0/0/16", "1/1/0/0/0/0/0/0/0/0/0-1")], [0, 16, (0, 1)])
+
+    def test_the_same_notes_however_loud(self):
+        """What `play` sends differs from the plan in loudness only."""
+        acts = [(0.1, on(48)), (0.4, off(48)), (0.6, on(50)), (0.9, off(50))]
+        ports, _, _, _ = self.play("1/1/0/70/0/0/0/60/30/0/0/1/1/0", "Keys", acts)
+        sent = [m.velocity for _, m in ports["IAC 2"].got if m.type == "note_on"]
+        self.assertGreater(len(sent), 3)
+        self.assertGreater(sum(v % 10 != 0 for v in sent), 0)
+
     def test_the_solo_ends_when_the_left_hand_is_silent(self):
         """Keys until 5.3 s, the last one or the pedal perhaps longer, and again from 20 s on."""
         def play(silent, up, *pedal):
@@ -336,7 +382,7 @@ class LiveSoloTest(unittest.TestCase):
         missing only where the key went down during a call that is not stopped."""
         got = self.pairs("9.5,12.8,35,37")
         answers = [v for t, v in got.items() if t % 600 == 300]
-        self.assertEqual(len(answers), 13)
+        self.assertGreaterEqual(len(answers), 12)               # of 13; the solo note at 250 ms may have had the key of the answer at 300
         self.assertGreaterEqual(sum(len(v) == 2 and v[1] - v[0] <= s.CHORD_MS for v in answers), 10)
 
     def test_a_chord_that_joins_the_left_hand_stays_a_chord(self):
