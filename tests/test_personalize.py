@@ -227,7 +227,7 @@ class PersonalizeTest(unittest.TestCase):
         self.assertIn("새 모델로 교체", self.go(r))
         self.assertEqual(r.calls, ["train", "ce", "merge", "gen", "gen"])
         new = self.c.current()
-        self.assertEqual(os.path.basename(new), "merged_150.safetensors")              # the best one on the way, not the last
+        self.assertEqual(os.path.basename(new), "merged_300.safetensors")              # the last one, though 150 did better on the marked music
         self.assertFalse(os.path.exists(self.c.lock))
         with self.assertRaisesRegex(SystemExit, "지난 개인화 뒤"):
             self.go(r)
@@ -287,13 +287,13 @@ class PersonalizeTest(unittest.TestCase):
 
     def test_model_that_stops_following_the_left_hand_is_not_used(self):
         self.marks(12)
-        r = Tiny(self.c, ce=2.80, lean=0.35)                                        # a lower error, as when the guide is forgotten
+        r = Tiny(self.c, ce=2.80, lean=0.30)                                        # a lower error, as when the guide is forgotten
         self.assertIn("조건 미달", self.go(r))
         self.assertEqual((r.calls, self.c.current()), (["train", "ce"], self.old))
         self.marks(13)
-        r.held[300] = (2.90, 0.39, 1.95)                                            # worse on the marked music, but it still follows
+        r.held[150] = (2.90, 0.32, 1.95)                                            # the last one no longer follows, this one still does
         self.go(r)
-        self.assertEqual(os.path.basename(self.c.current()), "merged_300.safetensors")
+        self.assertEqual(os.path.basename(self.c.current()), "merged_150.safetensors")
 
     def test_held_chords_count_as_much_as_performed_left_hands(self):
         def report(harmony, songs=True):
@@ -559,7 +559,7 @@ class PersonalizeTest(unittest.TestCase):
         p.save(f"{run}/test.json", {"liked": [x, x], "rest": [x]})
         p.save(f"{run}/train.json", {"heldout": {k: {"true_lh": {"rh": 2.0}, "lh_plus6": {"rh": 2.4}, "marked": v}
                                                  for k, v in (("0", 1.0), ("50", 2.0), ("100", 1.5), ("150", 1.6))}})
-        torch.save({"lora": {}, "vec": {"out": torch.tensor(2.5)}}, f"{run}/lora_100.pt")
+        torch.save({"lora": {}, "vec": {"out": torch.tensor(2.5)}}, f"{run}/lora_150.pt")
         with mock.patch.object(p.h, "Model", M):
             p.ce(run)
         self.assertEqual(p.read(f"{run}/ce.json"), {"liked": {"old": [3.0, 3.0], "new": [2.5, 2.5]}, "rest": {"old": [3.0], "new": [2.5]}})

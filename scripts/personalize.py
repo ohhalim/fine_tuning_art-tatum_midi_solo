@@ -40,7 +40,7 @@ BOX = "/Users/ohhalim/git_box"
 ROOT, ARIA, LOCK = f"{BOX}/two_hand", f"{BOX}/t3_aria", f"{BOX}/.gpu_lock"
 BASE = f"{ARIA}/ckpt/model-gen.safetensors"
 UPDATES, LR, SHARE = 300, 1e-4, 0.3          # share: part of the training windows drawn from marked stretches
-SAVE = 50                                    # new material overfits (plain1: 2.874, 2.856, 2.942), so the best adapter on the way is used
+SAVE = 50                                    # an earlier adapter is there in case the last one fails the limits, see chosen
 # A marked stretch (16 s, about 200 notes, 600 tokens) fits in one training window of 1,023 tokens, so a draw always shows
 # all of it, in one of 12 keys. With fewer windows than this the same notes in the same key come back.
 NEED = math.ceil(UPDATES * SHARE / 12)
@@ -48,7 +48,7 @@ EVERY = 5                                    # every fifth stretch is kept out o
 SPAN = s.LIKED_MS + 4000                     # ms of music one mark covers
 SHORT = 10000                                # late_entry may silence 10 s; a shorter stretch can leave train() without a loss
 CE_TOL = 0.05                                # between barry1 (+0.037 over its best, passed the judge) and plain1 overfitted (+0.068)
-LEAN_TOL = 0.03                              # see lean: training on held chords took .14 (section 49); saved adapters of one run differ by up to .026
+LEAN_TOL = 0.09                              # see lean: training on held chords took .14 and lost the harmony (section 49); a model .047 lower kept it (section 112)
 MINUTES = 13                                 # 30 windows in real time (section 77)
 RECORDED = 30                                # minutes of songs that stand in for the player's recordings in `trial own`, docs/PERSONALIZE.md
 COPY = 0.10                                  # share of a solo's 8-note runs that are also in the player's own training music, see passed
@@ -344,15 +344,16 @@ def lean(v):
 
 
 def chosen(run):
-    """The saved adapter that is best on the marked stretches kept out of training, among those that can still do what the first
-    model of the line could: its number of updates, its measures, those at the start, both limits, and whether there was one.
-    The lowest error on held-out songs, the rule before, prefers a model that has forgotten the guide: learning it cost .05."""
+    """The last saved adapter that can still do what the first model of the line could: its number of updates, its measures, those
+    at the start, both limits, and whether there was one. The adapter with the lowest error on the stretches kept out of training,
+    the rule before, was often one of the first two, by differences within .01, and its solos were further from the player
+    (section 112). The lowest error on held-out songs prefers a model that has forgotten the guide: learning it cost .05."""
     held = {int(k): v for k, v in read(f"{run}/train.json")["heldout"].items()}
     first = read(f"{run}/plan.json").get("anchor") or held[0]
     top, low = first["true_lh"]["rh"] + CE_TOL, lean(first) - LEAN_TOL
     saved = [k for k in held if k]
     kept = [k for k in saved if held[k]["true_lh"]["rh"] <= top and lean(held[k]) >= low]
-    n = min(kept or saved, key=lambda k: held[k]["marked"])
+    n = max(kept or saved)
     return n, held[n], held[0], top, low, bool(kept)
 
 
