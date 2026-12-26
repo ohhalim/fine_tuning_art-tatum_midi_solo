@@ -44,6 +44,10 @@ SAVE = 50                                    # new material overfits (plain1: 2.
 # A marked stretch (16 s, about 200 notes, 600 tokens) fits in one training window of 1,023 tokens, so a draw always shows
 # all of it, in one of 12 keys. With fewer windows than this the same notes in the same key come back.
 NEED = math.ceil(UPDATES * SHARE / 12)
+# With about half an hour of recordings a longer lesson brings the solos closer to the player without copying more (sections 108
+# and 111): updates and rate of each part, the share, and the training windows of recordings from which on it is used. Tested
+# with 42 to 49 windows; on the model's own output, that is on marks alone, it is not.
+LONG, LONG_SHARE, LONG_FROM = ((700, 1e-4), (200, 3e-5)), 0.6, 36
 EVERY = 5                                    # every fifth stretch is kept out of training to measure the move toward them
 SPAN = s.LIKED_MS + 4000                     # ms of music one mark covers
 SHORT = 10000                                # late_entry may silence 10 s; a shorter stretch can leave train() without a loss
@@ -209,12 +213,13 @@ def collect(c, trial=False):
         raise SystemExit("확인용 연주 없음. 과적합을 볼 수 없어 학습하지 않음. 서로 다른 왼손의 녹음을 3개 이상 모아 personalize.sh read로 다시 읽기")
     # the first model of the line is the teacher and its measures are the reference: small losses must not add up over several rounds
     anchor = (prev.get("anchor") or log["heldout"]["0"]) if prev else None
-    plan = {"old": old, "adapter": lora, "teacher": prev["teacher"] if prev else lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE,
-            "lr": LR, "share": SHARE, "anchor": anchor, "temp": s.setting(old), "keys": log.get("keys", int("guide" in log)),      # distill.py follow always changes keys
+    long = sum(size(x) for x in own["train"]) >= LONG_FROM
+    plan = {"old": old, "adapter": lora, "teacher": prev["teacher"] if prev else lora, "data": data, "trial": trial, "updates": sum(n for n, _ in LONG) if long else UPDATES,
+            "save": LONG[0][0] // 2 if long else SAVE, "lr": LR, "share": LONG_SHARE if long else SHARE, **({"parts": LONG} if long else {}), "anchor": anchor, "temp": s.setting(old), "keys": log.get("keys", int("guide" in log)),      # distill.py follow always changes keys
             "train": [x["title"] for x in train], "test": [x["title"] for x in test]}
     run = f"{c.root}/personal/{hashlib.sha1(json.dumps([plan, train, test]).encode()).hexdigest()[:10]}"
     if not os.path.exists(f"{run}/plan.json"):
-        songs, plan["share"] = mixed(read(data), train)
+        songs, plan["share"] = mixed(read(data), train, plan["share"])
         rest, mine = stretches(c.sessions, marked=False), {x["title"] for x in played}
         save(f"{run}/data.json", songs)
         save(f"{run}/test.json", {"liked": [x for x in test if x["title"] not in mine], "own": [x for x in test if x["title"] in mine],
@@ -346,13 +351,16 @@ def lean(v):
 def chosen(run):
     """The saved adapter that is best on the marked stretches kept out of training, among those that can still do what the first
     model of the line could: its number of updates, its measures, those at the start, both limits, and whether there was one.
-    The lowest error on held-out songs, the rule before, prefers a model that has forgotten the guide: learning it cost .05."""
+    The lowest error on held-out songs, the rule before, prefers a model that has forgotten the guide: learning it cost .05.
+    Of a lesson in parts it is the last such adapter: there the error on the kept-out stretches rises while the solos still come
+    closer to the player (section 108)."""
     held = {int(k): v for k, v in read(f"{run}/train.json")["heldout"].items()}
-    first = read(f"{run}/plan.json").get("anchor") or held[0]
+    p = read(f"{run}/plan.json")
+    first = p.get("anchor") or held[0]
     top, low = first["true_lh"]["rh"] + CE_TOL, lean(first) - LEAN_TOL
     saved = [k for k in held if k]
     kept = [k for k in saved if held[k]["true_lh"]["rh"] <= top and lean(held[k]) >= low]
-    n = min(kept or saved, key=lambda k: held[k]["marked"])
+    n = max(kept or saved) if p.get("parts") else min(kept or saved, key=lambda k: held[k]["marked"])
     return n, held[n], held[0], top, low, bool(kept)
 
 
@@ -374,14 +382,13 @@ def train(run):
     learned to follow the left hand."""
     p, t = read(f"{run}/plan.json"), read(f"{run}/test.json")
     test = t["liked"] + t.get("own", [])
-    songs, rng = h.load_songs(f"{run}/data.json"), random.Random(h.SEED)
+    songs = h.load_songs(f"{run}/data.json")
     held = [{**x, "notes": x["notes"].tolist()} for x in songs if x["held"] and x.get("artist", j.TARGET) == j.TARGET]
     pools = [[x for x in songs if not x["held"] and (x.get("artist") == "me") == mine] for mine in (False, True)]
     f = distill.Follower(f"{ARIA}/aria", BASE, p["teacher"], 0.0)
     m, torch, log = f.m, f.torch, {"init": p["adapter"], "teacher": p["teacher"], "keys": p["keys"], "loss": [], "heldout": {}}
     if p["adapter"] != p["teacher"]:
         wear(m, p["adapter"])
-    opt = torch.optim.Adam(f.params, lr=p["lr"])
 
     def look(u):
         e = stretch_ce(m, test)
@@ -389,29 +396,32 @@ def train(run):
         print(u, json.dumps(log["heldout"][str(u)]), flush=True)
         save(f"{run}/train.json", log)
     look(0)
-    t = time.time()
-    for u in range(1, p["updates"] + 1):
-        fall = 0.5 * (1 + math.cos(math.pi * u / p["updates"]))
-        opt.param_groups[0]["lr"] = p["lr"] * min(1.0, u / 20) * (distill.LR_END + (1 - distill.LR_END) * fall)
-        # marked music first: at the start the model equals its teacher, and Adam would make full steps of rounding errors (section 71)
-        mine = u == 1 or rng.random() < p["share"]
-        toks, skip = distill.window(pools[mine], rng, bool(p["keys"]))
-        cost = f.losses(toks)[2 if mine else 0][skip:]
-        if len(cost):
-            loss = cost.mean()
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            norm = torch.nn.utils.clip_grad_norm_(f.params, 1.0)
-            if not math.isfinite(loss.item()) or not math.isfinite(norm.item()):
-                raise RuntimeError(f"non-finite at {u}")
-            opt.step()
-            log["loss"].append([int(mine), round(loss.item(), 4)])
-        if u % 10 == 0:
-            torch.mps.empty_cache()
-        if u % p["save"] == 0 or u == p["updates"]:
-            print(f"{(time.time() - t) / u:.2f} s/update", flush=True)
-            m.save(f"{run}/lora_{u}.pt")
-            look(u)
+    t, done = time.time(), 0
+    for updates, lr in p.get("parts") or [(p["updates"], p["lr"])]:                 # each part starts anew: optimiser, rate and draws
+        opt, rng = torch.optim.Adam(f.params, lr=lr), random.Random(h.SEED)
+        for u in range(1, updates + 1):
+            fall = 0.5 * (1 + math.cos(math.pi * u / updates))
+            opt.param_groups[0]["lr"] = lr * min(1.0, u / 20) * (distill.LR_END + (1 - distill.LR_END) * fall)
+            # marked music first: at the start the model equals its teacher, and Adam would make full steps of rounding errors (section 71)
+            mine = u == 1 or rng.random() < p["share"]
+            toks, skip = distill.window(pools[mine], rng, bool(p["keys"]))
+            cost = f.losses(toks)[2 if mine else 0][skip:]
+            done += 1
+            if len(cost):
+                loss = cost.mean()
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(f.params, 1.0)
+                if not math.isfinite(loss.item()) or not math.isfinite(norm.item()):
+                    raise RuntimeError(f"non-finite at {done}")
+                opt.step()
+                log["loss"].append([int(mine), round(loss.item(), 4)])
+            if done % 10 == 0:
+                torch.mps.empty_cache()
+            if done % p["save"] == 0 or u == updates:
+                print(f"{(time.time() - t) / done:.2f} s/update", flush=True)
+                m.save(f"{run}/lora_{done}.pt")
+                look(done)
 
 
 def ce(run):

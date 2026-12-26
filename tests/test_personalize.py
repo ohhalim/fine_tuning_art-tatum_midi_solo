@@ -529,6 +529,34 @@ class PersonalizeTest(unittest.TestCase):
         self.assertEqual((list(held), held["8"]["marked"], held["8"]["true_lh"]["rh"]), (["0", "4", "8"], 2.0, 2.0))
         self.assertEqual([x.args[0] for x in m.save.call_args_list], [f"{run}/lora_4.pt", f"{run}/lora_8.pt"])
 
+        # in parts: each starts with the player's music and with a new optimiser, and the adapters are counted through
+        p.save(f"{run}/plan.json", {**plan, "updates": 7, "save": 4, "parts": [[5, 1e-4], [2, 3e-5]]})
+        asked.clear()
+        with mock.patch.object(p.distill, "Follower", Follower), mock.patch.object(p.distill, "window", window), mock.patch.object(p, "wear"), \
+                mock.patch.object(torch.optim, "Adam", wraps=torch.optim.Adam) as adam, contextlib.redirect_stdout(io.StringIO()):
+            p.train(run)
+        self.assertEqual((len(asked), asked[0], asked[5], [x.kwargs["lr"] for x in adam.call_args_list]), (7, True, True, [1e-4, 3e-5]))
+        self.assertEqual([x.args[0] for x in made[1][2].save.call_args_list], [f"{run}/lora_{n}.pt" for n in (4, 5, 7)])
+
+    def test_half_an_hour_of_recordings_gets_the_longer_lesson(self):
+        for minutes, long in ((3, False), (15, True)):
+            self.recordings("abc", minutes=minutes)                                  # two of the three are for training
+            with contextlib.redirect_stdout(io.StringIO()):
+                run = p.collect(self.c)
+            plan = p.read(f"{run}/plan.json")
+            self.assertEqual((plan["updates"], plan.get("parts")), (900, [[700, 1e-4], [200, 3e-5]]) if long else (300, None))
+            self.assertAlmostEqual(plan["share"], 0.6 if long else 0.3, delta=0.1)
+
+    def test_a_lesson_in_parts_ends_with_its_last_adapter_that_still_follows_the_left_hand(self):
+        def look(ce, marked):
+            return {"true_lh": {"rh": ce}, "lh_plus6": {"rh": ce + 0.4}, "marked": marked}
+        held = {"0": look(2.87, 1.9), "350": look(2.86, 1.8), "700": look(2.88, 1.85), "900": look(2.88, 1.95)}
+        for parts, last, want in (([[700, 1e-4], [200, 3e-5]], 2.88, 900), ([[700, 1e-4], [200, 3e-5]], 2.99, 700), (None, 2.88, 350)):
+            held["900"] = look(last, 1.95)
+            p.save(f"{self.d}/run/plan.json", {"parts": parts})
+            p.save(f"{self.d}/run/train.json", {"heldout": held})
+            self.assertEqual((p.chosen(f"{self.d}/run")[0], p.chosen(f"{self.d}/run")[-1]), (want, True))
+
     # ---------- measuring the move
 
     def test_stretch_error_is_the_right_hand_of_the_whole_stretch(self):
