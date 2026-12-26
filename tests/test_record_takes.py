@@ -305,7 +305,7 @@ class Terminal(unittest.TestCase):
     def test_refuses(self):
         with tempfile.TemporaryDirectory() as d:
             os.mkdir(os.path.join(d, ".git"))
-            for args in ((os.path.join(d, "new", "folder"),), (d,), ("both",), (), ("x", "a", "b")):
+            for args in ((os.path.join(d, "new", "folder"),), (d,), ("both",), ("sound",), (), ("x", "a", "b"), ("x", "sound", "fl")):
                 with self.assertRaises(SystemExit) as e:
                     r.main(*args)
                 self.assertTrue(str(e.exception).startswith(("녹음은 개인", "사용:")))
@@ -356,6 +356,15 @@ class Main(unittest.TestCase):
         self.assertEqual(self.go([], ins, ["", "q"]), ("USB MIDI", {"IAC 버스 2": [72], "virtual live solo left": [45]}))
         self.assertEqual(self.go(["both", "usb"], ins, ["", "q"])[0], "USB MIDI")
         self.assertEqual(self.go(["fl"], ins, ["", "q"]), ("IAC AI In", {"IAC 버스 2": []}))          # FL Studio sounds its own keys
+
+    def test_sound_of_this_computer(self):
+        said, ended = [], []
+        fake = mock.Mock(say=said.append, close=lambda: ended.append(1))
+        with mock.patch.object(r.s, "Synth", lambda: fake):
+            self.assertEqual(self.go(["sound"], ["IAC AI In", "USB MIDI"], ["", "q"]), ("USB MIDI", {}))           # no MIDI output is opened
+        self.assertEqual([x for x in said if x.startswith("noteon")], ["noteon 0 45 60", "noteon 1 72 60"])
+        self.assertEqual({x[8:] for x in said if x.startswith("noteoff")}, {"0 45", "1 72"})                       # nothing goes on sounding
+        self.assertEqual(ended, [1])
 
     def test_one_at_a_time(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(r.s, "SESSIONS", d):
