@@ -40,12 +40,12 @@ class PickTest(unittest.TestCase):
         self.assertEqual(pick.once([*a, [a[5][0] + 40, a[5][0] + 90, a[5][2], 70, 1]]), a)
         self.assertIsNone(pick.features(a[:10]))
 
-    def pairs(self, solos, harmony=lambda rh: 0.5, own_music=()):
+    def pairs(self, solos, harmony=lambda rh: 0.5, own_music=(), beat=lambda rh: 0.5):
         own = [{"notes": x} for x in [line(k, STEPS, end=90000) for k in range(3)] + list(own_music)]
         others = [{"notes": line(k + 10, LEAPS, end=90000)} for k in range(3)]
         rows = [[{"title": "a", "t0": 0, "left": [], "gen": x, "real": []}] for x in solos]
-        with mock.patch.object(pick.j, "measure", lambda rh, lh, judge: {"harmony": harmony(rh), "melody": 0.5}):
-            return pick.pairs(own, others, None, {"harmony": 0.4, "melody": 0.4}, rows)[0]
+        with mock.patch.object(pick.j, "measure", lambda rh, lh, judge: {"harmony": harmony(rh), "melody": 0.5, "beat": beat(rh)}):
+            return pick.pairs(own, others, None, {"harmony": 0.4, "melody": 0.4, "beat": 0.4}, rows)[0]
 
     def test_the_most_and_the_least_typical_solo_make_a_pair(self):
         good, bad = line(60, STEPS), line(61, LEAPS)
@@ -61,6 +61,11 @@ class PickTest(unittest.TestCase):
         self.assertEqual(self.pairs([good, bad], lambda rh: 0.5 if rh == good else 0.6), [])       # and the worse one fits it better
         self.assertEqual(self.pairs([good, bad], own_music=[good + line(99, STEPS, start=17000, end=60000)]), [])     # a copy of the player's own music
         self.assertEqual(len(self.pairs([good, bad], own_music=[line(99, STEPS, end=77000)])), 1)
+
+    def test_a_pair_does_not_teach_to_leave_the_beat(self):
+        good, bad = line(60, STEPS), line(61, LEAPS)
+        for a, b, n in ((0.1, 0.5, 0), (0.5, 0.6, 0), (None, 0.5, 0), (0.5, 0.51, 1), (0.5, None, 1)):
+            self.assertEqual(len(self.pairs([good, bad], beat=lambda rh: a if rh == good else b)), n)
 
     def test_hands_come_from_as_many_songs_and_none_that_is_kept_out(self):
         import json

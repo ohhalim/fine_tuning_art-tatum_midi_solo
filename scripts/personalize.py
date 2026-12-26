@@ -127,6 +127,8 @@ def in_use(c):
     home = os.path.dirname(lora)
     home = os.path.dirname(home) if os.path.basename(home) == "second" else home           # see refined
     log, plan = read(f"{home}/train.json") or {}, read(f"{home}/plan.json")
+    if "pairs" in log:                                                       # contrast.py: solos in pairs, no songs. Those of the model it started from
+        log = {**(read(os.path.join(os.path.dirname(log["init"]), "train.json")) or {}), "heldout": log["heldout"]}
     if log.get("lag") or log.get("drift"):
         raise SystemExit("왼손을 늦게 듣거나 박 이탈을 배운 모델의 개인화는 미지원")
     if plan:

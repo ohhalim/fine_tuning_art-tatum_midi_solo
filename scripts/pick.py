@@ -24,7 +24,7 @@ import solo_judge as j  # noqa: E402
 import two_hand as h  # noqa: E402
 
 HOP, FEWEST = 8500, 20            # ms between the stretches of a recording; attacks a solo needs to be measured
-PER_HAND, SPARE, SIZE = 2, 0.02, 0.2   # pairs of one left hand; how much less the better solo may fit the harmony; difference in the number of notes
+PER_HAND, SPARE, SIZE = 2, 0.02, 0.2   # pairs of one left hand; how much less the better solo may fit the harmony and the beat; difference in the number of notes
 AGAIN = 50                        # ms: one key struck twice so close is no way of playing; one such note moved a solo by up to 20 (section 99)
 COPY = 0.10                       # share of a solo's 8-note runs that are also in the player's own training music, see personalize.passed
 L2 = 10.0
@@ -114,13 +114,14 @@ def limits(songs, judge):
         part = [n for n in h.order(x["notes"]) if mid <= n[0] < mid + h.GEN_MS]
         rh, lh = j.hands(part)
         got += [j.measure(rh, lh, judge)] if len(rh) > 10 else []
-    return {k: float(np.percentile([m[k] for m in got if m[k] is not None], j.GATES[k][1])) for k in ("harmony", "melody")}
+    return {k: float(np.percentile([m[k] for m in got if m[k] is not None], j.GATES[k][1])) for k in ("harmony", "melody", "beat")}
 
 
 def pairs(own, others, judge, need, solos):
     """(pairs, what was measured) from the solos of several seeds over the same left hands. `need`: see `limits`. The better one of a pair fits the
-    harmony and the melody of recorded solos, copies at most COPY of its runs, and has about as many notes as the worse one:
-    otherwise the model would learn to play more, or away from the left hand."""
+    harmony, the melody and the beat of recorded solos, copies at most COPY of its runs, and has about as many notes as the worse one:
+    otherwise the model would learn to play more, or away from the left hand. Without the beat in this rule both pianists tried
+    lost it over performed left hands, .77 to .63 and .70 (section 102)."""
     ear = Ear([x for s in own for x in stretches(s["notes"])], [x for s in others for x in stretches(s["notes"])])
     seen = {g for s in own for g in h.grams(j.top_line(j.hands(s["notes"])[0]))}
     out, log = [], []
@@ -132,20 +133,21 @@ def pairs(own, others, judge, need, solos):
             if f is None or m["harmony"] is None or m["melody"] is None:
                 continue
             runs = h.grams(j.top_line(r["gen"]))
-            good = all(m[k] >= need[k] for k in need) and len(once(r["gen"])) == len(r["gen"])
-            got.append({"row": r, "like": ear(f), "harmony": m["harmony"], "good": good and sum(g in seen for g in runs) <= COPY * max(1, len(runs)), "n": len(r["gen"])})
+            beat = -1.0 if m["beat"] is None else m["beat"]                      # not to be measured: never the better one
+            good = all({**m, "beat": beat}[k] >= need[k] for k in need) and len(once(r["gen"])) == len(r["gen"])
+            got.append({"row": r, "like": ear(f), "harmony": m["harmony"], "beat": beat, "good": good and sum(g in seen for g in runs) <= COPY * max(1, len(runs)), "n": len(r["gen"])})
         got.sort(key=lambda x: -x["like"])
         used = []
         for a in got:
             if not a["good"] or a in used or len(used) >= 2 * PER_HAND:
                 continue
             b = next((b for b in reversed(got) if b not in used and b["like"] < a["like"] and abs(a["n"] - b["n"]) <= SIZE * max(a["n"], b["n"])
-                      and a["harmony"] >= b["harmony"] - SPARE), None)
+                      and all(a[k] >= b[k] - SPARE for k in ("harmony", "beat"))), None)
             if b:
                 used += [a, b]
                 out.append({**{k: a["row"][k] for k in ("title", "t0", "left")}, "real": a["row"]["gen"], "gen": b["row"]["gen"]})
-                log.append((a["like"], b["like"], a["n"], b["n"], a["harmony"], b["harmony"]))
-    return out, dict(zip(("like", "like_worse", "notes", "notes_worse", "harmony", "harmony_worse"), np.mean(log, 0).round(3).tolist())) if log else {}
+                log.append((a["like"], b["like"], a["n"], b["n"], a["harmony"], b["harmony"], a["beat"], b["beat"]))
+    return out, dict(zip(("like", "like_worse", "notes", "notes_worse", "harmony", "harmony_worse", "beat", "beat_worse"), np.mean(log, 0).round(3).tolist())) if log else {}
 
 
 def main_pairs(own, others, judge, judged, out, *solos):
