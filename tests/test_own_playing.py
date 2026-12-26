@@ -144,6 +144,13 @@ class OwnPlayingTest(unittest.TestCase):
         write(f"{self.d}/midi/t_right.mid", track(play(2), tempo=[(0, 600000)]))
         self.assertIn("두 파일의 템포가 다름", self.read())
 
+    def test_count_takes_both_hands_as_one(self):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as text:
+            for f in ("take01_left.mid", "take01_right.mid", "take02_left.mid", "take03_left.mid.partial", "take04.mid", "곡_왼손.mid", "곡_오른손.mid"):
+                open(os.path.join(d, f), "w").close()
+            o.count(d)
+        self.assertEqual(text.getvalue(), "3\n")
+
     def test_same_base_name_with_two_endings_are_two_recordings(self):
         self.take("t", 1)
         os.rename(f"{self.d}/midi/t.mid", f"{self.d}/midi/t.midi")

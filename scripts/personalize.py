@@ -542,6 +542,9 @@ def personalize(c, r, trial=False):
     rep["pass"] = kept and passed(rep["judge"]["new"])
     rep["result"] = "시험 실행이라 교체하지 않음" if trial else "조건 미달, 기존 모델 유지" if not rep["pass"] else \
         "새 모델로 교체. 되돌리기: personalize.sh undo" if adopt(c, p["old"], merged) else CHANGED
+    if not trial and not rep["pass"] and rep["judge"]:                           # the player may still like it: play.sh new
+        put(f"{c.root}/new.txt", merged + "\n")
+        rep["result"] += ". 그래도 들어 보려면: play.sh new sound (메뉴 9번)"
     save(f"{run}/report.json", rep)
     show(run)
 

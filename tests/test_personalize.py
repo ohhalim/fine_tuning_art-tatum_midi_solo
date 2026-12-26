@@ -274,10 +274,15 @@ class PersonalizeTest(unittest.TestCase):
         r = Tiny(self.c, ce=2.93)
         self.assertIn("조건 미달", self.go(r))
         self.assertEqual((r.calls, self.c.current()), (["train", "ce"], self.old))
+        self.assertFalse(os.path.exists(f"{self.c.root}/new.txt"))                  # it was never put together
         self.marks(13)
         self.ok = False
-        self.assertIn("조건 미달", self.go(Tiny(self.c)))
+        said = self.go(Tiny(self.c))
+        self.assertIn("조건 미달", said)
+        self.assertIn("play.sh new", said)
         self.assertEqual(self.c.current(), self.old)
+        with open(f"{self.c.root}/new.txt") as f:
+            self.assertRegex(f.read(), r"/merged_\d+\.safetensors\n$")               # it can still be tried
         self.assertFalse(os.path.exists(self.c.previous))
 
     def test_model_that_stops_following_the_left_hand_is_not_used(self):
