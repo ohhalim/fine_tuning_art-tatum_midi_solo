@@ -5,7 +5,8 @@
   sim   <aria repo> <merged> <data json> <out json> [bits] [every] [temp]     held-out left hands fed in real time
   play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp]   a real keyboard; "auto" picks
                      the keyboard (it asks when there are several) and the IAC bus "버스 2", "virtual" makes a port; with
-                     HOLD (see temps) the left hand sounds from the port "live solo left"
+                     HOLD (see temps) the left hand sounds from the port "live solo left". The output "sound" is this computer
+                     itself, see Synth; with it the input "keys" is the computer's own keyboard (typing_keyboard.py --window)
 
   liked <sessions folder> <out json>                                          marked stretches as training data for two_hand.py train
 
@@ -14,7 +15,9 @@ are thrown away and written again with the new note in the context. Nothing in t
 """
 from __future__ import annotations
 
+import _thread
 import collections
+import contextlib
 import fcntl
 import json
 import math
@@ -24,6 +27,7 @@ import random
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -996,9 +1000,79 @@ class Later(Sounding):
         super().close()
 
 
+FLUID = "/opt/homebrew/bin/fluidsynth"
+FONT = os.path.expanduser("~/.local/share/soundfonts/generaluser-gs/v1.471.sf2")
+
+
+class Synth:
+    """FluidSynth sounds both hands on this computer. It reads commands from a pipe and quits when the pipe ends, so neither it nor
+    a note outlives this process, however that ends."""
+
+    def __init__(self):
+        for path, what in ((FLUID, "소리를 내는 프로그램 fluidsynth가"), (FONT, "음색 파일이")):
+            if not os.path.exists(path):
+                raise SystemExit(f"{what} 없어 이 맥에서 소리를 낼 수 없습니다: {path}")
+        # what it prints goes to a file: it repeats every command, and a thread that reads that would hold up the model
+        self.lost, out = False, tempfile.TemporaryFile()
+        # its driver "coreaudio" leaves the buffer at 512 samples: a note would wait up to 12 ms for the next buffer, and one of two
+        # struck together would too. "portaudio" takes the size asked for, for this process only
+        self.p = subprocess.Popen([FLUID, "-q", "-n", "-a", "portaudio", "-z", "128", "-c", "2", "-g", os.environ.get("SOUND_GAIN", "0.7"), FONT],
+                                  stdin=subprocess.PIPE, stdout=out, stderr=out, bufsize=0, start_new_session=True)
+        with contextlib.suppress(OSError):                   # it may have ended already
+            self.p.stdin.write(b"fonts\n")                   # answered when the font is loaded and the sound output is open
+        end = time.perf_counter() + 10
+        while f" 1  {FONT}" not in (said := os.pread(out.fileno(), 9999, 0).decode(errors="replace")):
+            if self.p.poll() is not None or "no SoundFont" in said or time.perf_counter() > end:
+                self.p.kill()
+                why = [x for x in said.splitlines() if "error" in x] or ["10초 동안 답이 없음"]
+                raise SystemExit(f"fluidsynth가 시작하지 못해 이 맥에서 소리를 낼 수 없습니다: {why[0]}")
+            time.sleep(0.01)
+
+    def say(self, text):
+        try:
+            self.p.stdin.write(text.encode() + b"\n")        # one write, so that commands of two threads do not mix
+        except OSError:
+            if not self.lost:
+                self.lost = True
+                print("소리를 내는 fluidsynth가 멈춰 연주를 끝냅니다. 다시 실행하세요.", flush=True)
+                _thread.interrupt_main()                     # as Ctrl+C
+
+    def chime(self):
+        self.say("noteon 1 72 70")
+        time.sleep(0.3)
+        self.say("noteoff 1 72")
+
+    def close(self):
+        time.sleep(0.3)                                      # the last notes die away
+        self.p.stdin.close()
+        try:
+            self.p.wait(2)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+
+
+class Hand:
+    """One channel of a Synth, used like a MIDI output. The left hand is an electric piano, the solo a piano: the player hears
+    which notes are the model's, and at 1 to 4 kHz the chords are 20 dB softer than those of the piano and leave room for it."""
+    LEFT, RIGHT = (0, 4), (1, 0)                             # channel, General MIDI program
+
+    def __init__(self, synth, channel, program):
+        self.synth, self.channel, self.closed = synth, channel, False
+        synth.say(f"prog {channel} {program}")
+
+    def send(self, msg):
+        kind, x = event(msg)
+        self.synth.say(f"cc {self.channel} 64 {x}" if kind == "pedal" else f"noteon {self.channel} {x} {msg.velocity}" if kind == "on" else
+                       f"noteoff {self.channel} {x}")
+
+    def close(self):
+        self.closed = True
+
+
 def choose_ports(ins, outs, in_port="auto", out_port="auto"):
     """auto: the keyboard, asked for when there are several, and the IAC bus "버스 2" that FL Studio listens to. Else a part of
-    the port's name. A port that cannot be found ends the program with what to do about it."""
+    the port's name, or as the output "sound". A port that cannot be found ends the program with what to do about it."""
     from rt_play import display_name, pick_port
 
     def shown(names):
@@ -1023,7 +1097,8 @@ def choose_ports(ins, outs, in_port="auto", out_port="auto"):
     if in_port == "auto":
         if not keys:
             raise SystemExit("MIDI 건반을 찾지 못했습니다. 건반의 전원과 USB 연결을 확인하고 다시 실행하세요. "
-                             f"건반 없이 FL Studio 자판으로 치려면 play.sh fl. 연결된 입력: {shown(ins)}")
+                             "건반 없이 " + ("맥 자판으로 치려면 메뉴 2번(play.sh sound keys)" if out_port == "sound" else "FL Studio 자판으로 치려면 play.sh fl") +
+                             f". 연결된 입력: {shown(ins)}")
         if len(keys) > 1 and not sys.stdin.isatty():
             raise SystemExit(f"건반으로 쓸 수 있는 입력이 여러 개입니다. 쓸 건반 이름의 일부를 지정하세요: {shown(keys)}")
         pick = 1 if len(keys) == 1 else 0
@@ -1035,11 +1110,13 @@ def choose_ports(ins, outs, in_port="auto", out_port="auto"):
         in_port = keys[pick - 1]
     elif in_port != "virtual":
         in_port = find(ins, in_port, "입력", keys)
-    if out_port != "virtual":
+    if out_port not in ("virtual", "sound"):
         out_port = find(outs, "버스 2" if out_port == "auto" else out_port, "출력")
     return in_port, out_port
 
 
+TYPING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "typing_keyboard.py")
+KEYS = "live solo keys"           # its port
 HINT_S = 10                       # a hint when no key was heard for so long
 LEAK = 8                          # as many keys with the pitch of a solo note on its way back are no coincidence
 
@@ -1062,17 +1139,27 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
         fcntl.flock(alone, fcntl.LOCK_EX | fcntl.LOCK_NB)    # gone with this process, however that ends
     except OSError:
         raise SystemExit("이미 실행 중이거나 멈춰 둔 연주가 있습니다. 그 터미널 창에서 Ctrl+C로 끝내거나 창을 닫은 뒤 다시 실행하세요.")
+    sound, typed, synth = out_port == "sound", None, None
+    if sound and in_port == "keys":                          # it ends with this process, and this one when its window is closed
+        typed = subprocess.Popen([sys.executable, TYPING, "--window", "--port-name", KEYS, "--velocity", "61"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
+        typed.stdout.readline()                              # its port is open. 61: the middle velocity of the left hands in data.json
+        in_port = KEYS
     in_port, out_port = choose_ports(mido.get_input_names(), mido.get_output_names(), in_port, out_port)
-    print("입력:", display_name(in_port), "| 출력:", display_name(out_port), "| 모델 준비 중", flush=True)
+    if sound:
+        synth = Synth()                                      # before the model: without sound there is nothing to wait for
+    print("입력:", "맥 자판" if typed else display_name(in_port), "| 출력:", "이 맥의 소리" if sound else display_name(out_port), "| 모델 준비 중", flush=True)
     m = MlxModel(repo, weights, bits, guide=guide_of(temp))
-    lost = f'"{display_name(in_port)}" 연결이 끊겨 끝냅니다. 전원과 USB 연결을 확인하고 다시 실행하세요.'
+    lost = "자판 창이 닫혀 끝냅니다." if typed else f'"{display_name(in_port)}" 연결이 끊겨 끝냅니다. 전원과 USB 연결을 확인하고 다시 실행하세요.'
     if in_port != "virtual" and not present(in_port):
         raise SystemExit(lost)
     heard, marks, echo, hold = [], [], Echo(), temps(temp)[8]
-    out = Sounding(mido.open_output("live solo out", virtual=True) if out_port == "virtual" else mido.open_output(out_port), echo)
+    out = Sounding(Hand(synth, *Hand.RIGHT) if sound else mido.open_output("live solo out", virtual=True) if out_port == "virtual" else
+                   mido.open_output(out_port), echo)
     # through the IAC bus the left hand already sounds inside FL Studio, which would send a second copy back here without end
     iac = in_port != "virtual" and display_name(in_port).upper().startswith("IAC")
-    left = Later(mido.open_output("live solo left", virtual=True), echo, hold) if hold > 0 and not iac else None
+    left = Later(Hand(synth, *Hand.LEFT) if sound else mido.open_output("live solo left", virtual=True), echo, hold) \
+        if sound or (hold > 0 and not iac) else None
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
     right, said = [], set()
 
@@ -1087,19 +1174,22 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
 
     def feed(inbox, clock, stop):
         def listen():
-            for _ in sys.stdin:                          # Enter = "I like what just came out"
+            for _ in typed.stdout if typed else sys.stdin:   # Enter = "I like what just came out"
                 if stop.is_set():
                     return
                 marks.append(clock())
                 save({"react_ms": [], "late": None})     # a crash later on does not lose what was marked
                 print("마음에 든 솔로로 표시했습니다", len(marks), flush=True)
+            if typed and not stop.is_set():
+                once(lost)
+                stop.set()
 
         def cb(msg):
             came, e = time.perf_counter(), event(msg)
             if e is None:
                 return
             # from a real keyboard nothing comes back, and the filter could only take real keys
-            if (iac or in_port == "virtual") and echo.back(*e, came * 1000, getattr(msg, "velocity", 0)):
+            if (iac or in_port == "virtual") and not sound and echo.back(*e, came * 1000, getattr(msg, "velocity", 0)):
                 once("솔로가 FL Studio를 거쳐 되돌아와 걸러 내고 있습니다. 따로 할 일은 없습니다.")
                 return
             if left:
@@ -1127,7 +1217,8 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
                 once(lost)                                   # a key held down then would sound until the end
                 stop.set()
             elif not heard:
-                once(f"{HINT_S}초 동안 왼손 입력이 없습니다. " + ("FL Studio 창이 앞에 있는지, 채널 랙에서 MIDI Out이 선택됐는지 확인하세요." if iac else
+                once(f"{HINT_S}초 동안 왼손 입력이 없습니다. " + ("자판 창을 한 번 클릭한 뒤 치세요." if typed else
+                     "FL Studio 창이 앞에 있는지, 채널 랙에서 MIDI Out이 선택됐는지 확인하세요." if iac else
                      f'"{display_name(in_port)}"이(가) 지금 치는 건반인지 확인하세요.'))
             seen = len(heard)
         port.close()
@@ -1140,13 +1231,18 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
         out.send(mido.Message("note_on" if kind == "on" else "note_off", note=n[2], velocity=loud(n[0], n[3]) if kind == "on" else 0))
     if left:
         sys.setswitchinterval(0.001)                         # the model's thread gives way to the left hand within 1 ms, not 5
+    if sound:
+        synth.chime()
+        print("방금 짧은 소리가 났습니다. 들리지 않았으면 맥의 소리 크기, 음소거, 출력 장치를 확인하세요. "
+              f"왼손은 일렉트릭 피아노, 솔로는 피아노 소리입니다. 왼손은 누른 뒤 {hold} ms 늦게 울립니다(솔로와 맞추려고).", flush=True)
+    elif left:
         print(f'왼손 소리 지연 {hold} ms. FL Studio에서 왼손 악기의 입력은 건반이 아니라 "live solo left" 포트로 바꾸세요. '
               "건반에서 바로 받으면 왼손이 먼저 울립니다.", flush=True)
     elif hold > 0:
         print(f"왼손 소리는 FL Studio 안에서 {hold} ms 늦춰야 두 손이 맞습니다(docs/LIVE_SOLO.md).", flush=True)
     silent = silent_of(temp, SILENT)
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. " + (f"왼손이 {silent / 1000:g}초 쉬면 솔로도 멈추고, 다시 치면 이어집니다. " if silent else "") +
-          "마음에 들면 Enter, 끝내기는 Ctrl+C", flush=True)
+          ("자판 창에서 마음에 들면 Enter, 끝내기는 Esc" if typed else "마음에 들면 Enter, 끝내기는 Ctrl+C"), flush=True)
     stops, log = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP), {"react_ms": [], "late": None}
 
     def ignore():
@@ -1169,6 +1265,10 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
         if left:
             left.close()
         save(log)
+        if typed:
+            typed.terminate()
+        if synth:
+            synth.close()
         os.close(alone)
         for x, f in zip(stops, before):
             signal.signal(x, f)

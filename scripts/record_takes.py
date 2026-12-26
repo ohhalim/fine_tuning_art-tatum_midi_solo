@@ -1,6 +1,6 @@
 """Recordings of one's own playing for personalize.py, made in the terminal without a DAW export (docs/PERSONALIZE.md).
 
-  record_takes.py <folder> [both] [fl | part of the keyboard's name]
+  record_takes.py <folder> [both] [sound] [fl | part of the keyboard's name]      sound: heard on this computer (live_solo.Synth)
 
 A take is the left hand, then the right hand over it: the recorded left hand sounds again on the same clock that times the right
 hand. Both files begin LEAD ms before the first left-hand key, so a pickup is kept. "both": one pass with two hands on one track.
@@ -308,9 +308,10 @@ def session(rec, folder, both=False):
 
 def main(*args):
     from rt_play import display_name
-    folder, rest = args[0] if args else "", [a for a in args[1:] if a != "both"]
-    if folder in ("", "both", "fl") or folder.startswith("-") or len(rest) > 1:
-        raise SystemExit("사용: personalize.sh record <녹음 폴더> [both] [fl | 건반 이름의 일부]")
+    folder, rest = args[0] if args else "", [a for a in args[1:] if a not in ("both", "sound")]
+    sound = "sound" in args[1:]
+    if folder in ("", "both", "sound", "fl") or folder.startswith("-") or len(rest) > 1 or (sound and rest == ["fl"]):
+        raise SystemExit("사용: personalize.sh record <녹음 폴더> [both] [sound] [fl | 건반 이름의 일부] (sound와 fl은 함께 쓰지 않음)")
     repo = own.in_repo(os.path.join(folder, "x"))
     if repo:
         raise SystemExit(f"녹음은 개인 자료이므로 git 저장소 안({repo})에는 저장하지 않습니다. 다른 폴더를 지정하세요.")
@@ -321,11 +322,12 @@ def main(*args):
         fcntl.flock(alone, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         raise SystemExit("실행 중인 연주(play.sh)나 녹음이 있습니다. 그 터미널 창에서 Ctrl+C로 끝낸 뒤 다시 실행하세요.")
-    in_port, out_port = s.choose_ports(mido.get_input_names(), mido.get_output_names(), "AI In" if rest == ["fl"] else (rest or ["auto"])[0], RIGHT)
+    in_port, out_port = s.choose_ports(mido.get_input_names(), mido.get_output_names(), "AI In" if rest == ["fl"] else (rest or ["auto"])[0], "sound" if sound else RIGHT)
     iac, echo, done = display_name(in_port).upper().startswith("IAC"), s.Echo(), threading.Event()
-    right = s.Sounding(mido.open_output(out_port), echo)
-    left = right if iac else s.Sounding(mido.open_output(LEFT, virtual=True), echo)
-    rec = Recorder(left, right, echo if iac else None)
+    synth = s.Synth() if sound else None
+    right = s.Sounding(s.Hand(synth, *s.Hand.RIGHT) if sound else mido.open_output(out_port), echo)
+    left = s.Sounding(s.Hand(synth, *s.Hand.LEFT), echo) if sound else right if iac else s.Sounding(mido.open_output(LEFT, virtual=True), echo)
+    rec = Recorder(left, right, echo if iac and not sound else None)
     for x in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP):      # only noted, so that a pass is always saved
         signal.signal(x, lambda *_: setattr(rec, "stop", True))
     try:
@@ -334,8 +336,9 @@ def main(*args):
         except Exception as e:
             raise SystemExit(f'"{display_name(in_port)}" 입력을 열지 못했습니다({e}). 전원과 USB 연결을 확인하고 다시 실행하세요.')
         threading.Thread(target=rec.watch, args=(in_port, done), daemon=True).start()
-        print(f"입력: {display_name(in_port)} | " + ("소리: FL Studio가 직접 냄, 왼손 재생은 " if iac else f'왼손 소리: "{LEFT}" | 오른손 소리: ') + display_name(out_port))
-        print("컴퓨터 자판은 세기를 구분하지 못하므로 학습용 녹음에는 MIDI 건반을 권합니다. 칠 때는 FL Studio 창, Enter는 이 창에서 누르세요." if iac else
+        print(f"입력: {display_name(in_port)} | " + ("소리: 이 맥에서 바로(왼손 일렉트릭 피아노, 오른손 피아노)" if sound else ("소리: FL Studio가 직접 냄, 왼손 재생은 " if iac else f'왼손 소리: "{LEFT}" | 오른손 소리: ') + display_name(out_port)))
+        print("소리가 들리지 않으면 맥의 소리 크기, 음소거, 출력 장치를 확인하세요." if sound else
+              "컴퓨터 자판은 세기를 구분하지 못하므로 학습용 녹음에는 MIDI 건반을 권합니다. 칠 때는 FL Studio 창, Enter는 이 창에서 누르세요." if iac else
               f'FL Studio에서 play.sh 때와 같은 프로젝트를 쓰세요. MIDI settings에 "{LEFT}"가 없으면 Refresh device list를 누르세요.')
         rec.aim = 0 if "both" in args else None
         if rec.ask("건반을 쳐서 소리를 확인하세요." + ("" if iac or "both" in args else " 가운데 도부터 위는 오른손 소리입니다.") + " 준비되면 Enter", ("",)) is not None:
@@ -345,6 +348,8 @@ def main(*args):
         done.set()
         left.close()
         right.close()
+        if synth:
+            synth.close()
         os.close(alone)
     print("\n" + (rec.gone or "녹음을 끝냅니다."))
     summary(folder)

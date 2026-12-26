@@ -670,9 +670,9 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(passed, [("back", "on", 93), ("key", "off", 500)])       # one note, begun 53 ms late, and released
 
     @unittest.skipUnless(mido, "mido missing")
-    def play(self, temp, in_port, acts, back=None, change=lambda msg: msg, least=3, there=lambda name: True, broken=False):
+    def play(self, temp, in_port, acts, back=None, change=lambda msg: msg, least=3, there=lambda name: True, broken=False, to="IAC 2"):
         """`play` for two seconds with a stand-in model and ports; acts: (s, message). What is sent comes back after `back` s, as
-        `change` makes it. `there`: see live_solo.present. `broken`: the input cannot be opened. Returns ports, session, print, key times."""
+        `change` makes it. `there`: see live_solo.present. `broken`: the input cannot be opened. `to`: the output. Returns ports, session, print, key times."""
         ports, hear, keys = {}, [], []
 
         def returned(msg):
@@ -701,14 +701,14 @@ class LiveSoloTest(unittest.TestCase):
                 hear[0](m)
         text = io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(mido, open_output=open_output, open_input=open_input,
-                get_input_names=lambda: ["Keys", "IAC 1"], get_output_names=lambda: ["IAC 2"]), mock.patch.multiple(
+                get_input_names=lambda: ["Keys", "IAC 1", s.KEYS], get_output_names=lambda: ["IAC 2"]), mock.patch.multiple(
                 s, MlxModel=lambda *_, **__: Fake(), SESSIONS=d, present=there), mock.patch.object(sys, "stdin", io.StringIO()), mock.patch.object(
                 time, "time", lambda: 2), contextlib.redirect_stdout(text):
             t = threading.Thread(target=hands)
             t.start()
             every = sys.getswitchinterval()
             try:
-                s.play("", "", in_port, "IAC 2", 8, 1 / 30, temp)
+                s.play("", "", in_port, to, 8, 1 / 30, temp)
             finally:
                 sys.setswitchinterval(every)
             t.join()
@@ -785,6 +785,84 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(len(session["left"]), 1)
         self.assertEqual(text.count('"Keys" 연결이 끊겨'), 1)
         self.assertNotIn("정한 시간", text)
+
+    def fluid(self, then='exec cat > "$0.got"'):
+        """A stand-in for FluidSynth that loads the font and keeps the commands. Returns its path and the commands so far."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, "fluid")
+        with open(path, "w") as f:
+            f.write(f'#!/bin/bash\necho $$ > "$0.pid"; echo " 1  ${{@: -1}}"; {then}\n')
+        os.chmod(path, 0o755)
+
+        def got():
+            with open(path + ".got") as f:
+                return f.read().splitlines()
+        return path, got
+
+    def stopped(self, path, limit=5):
+        """Whether the stand-in at `path` has ended by itself."""
+        with open(path + ".pid") as f:
+            pid = int(f.read())
+        for _ in range(limit * 100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.01)
+        os.kill(pid, signal.SIGKILL)
+        return False
+
+    def test_both_hands_sound_on_this_computer(self):
+        for temp in ("1/1/0/70/0/0/0/60/60", "1/1/0/70"):         # without HOLD too the left hand is heard
+            path, got = self.fluid()
+            with mock.patch.multiple(s, FLUID=path, FONT=path):
+                ports, session, text, _ = self.play(temp, "Keys", [(0.1, on(48)), (0.2, pedal(127)), (0.3, off(48)), (0.4, on(50, 71))], to="sound")
+            self.assertEqual(ports, {})
+            self.assertTrue(self.stopped(path))
+            left, right = ([x.split() for x in got() if len(x.split()) > 2 and x.split()[1] == c] for c in "01")
+            self.assertEqual([" ".join(x) for x in left[:5]], ["prog 0 4", "noteon 0 48 60", "cc 0 64 127", "noteoff 0 48", "noteon 0 50 71"])
+            self.assertEqual({tuple(x) for x in left[5:]}, {("noteoff", "0", "50"), ("cc", "0", "64", "0")})
+            self.assertEqual([" ".join(x) for x in right[:3]], ["prog 1 0", "noteon 1 72 70", "noteoff 1 72"])       # the note that says it is ready
+            self.assertEqual(sum(x[0] == "noteon" for x in right), 1 + len(session["right"]))
+            down = set()
+            for kind, _, p, *_ in right[1:]:
+                (down.add if kind == "noteon" else down.discard)(p)
+            self.assertEqual(down, set())
+            self.assertIn("방금 짧은 소리가 났습니다", text)
+            self.assertNotIn("FL Studio", text)
+
+    def test_without_sound_the_reason_is_said(self):
+        silent, _ = self.fluid("sleep 0.1; exit 1")
+        broken, _ = self.fluid("exit")
+        with open(broken, "w") as f:
+            f.write("#!/bin/bash\necho 'fluidsynth: error: no sound device'\n")
+        for path, font, words in ((silent + "x", silent, ("fluidsynth가 없어", silent + "x")), (silent, silent + "x", ("음색 파일이 없어", silent + "x")),
+                                  (broken, broken, ("시작하지 못해", "no sound device"))):
+            with mock.patch.multiple(s, FLUID=path, FONT=font), self.assertRaises(SystemExit) as e:
+                s.Synth()
+            for w in words:
+                self.assertIn(w, str(e.exception))
+
+    def test_sound_that_stops_ends_the_session(self):
+        path, got = self.fluid('head -n 6 > "$0.got"')
+        with mock.patch.multiple(s, FLUID=path, FONT=path):
+            _, session, text, _ = self.play("1/1/0/70", "Keys", [(0.1, on(48)), (0.3, on(50)), (0.5, on(52))], least=0, to="sound")
+        self.assertEqual(text.count("fluidsynth가 멈춰"), 1)
+        self.assertNotIn("정한 시간", text)
+        self.assertGreater(len(session["left"]), 0)
+
+    def test_the_computer_keyboard_as_input(self):
+        path, _ = self.fluid()
+        with open(path + ".py", "w") as f:                       # its window: open, Enter, closed
+            f.write("import time\nprint('ready', flush=True)\ntime.sleep(1)\nprint(flush=True)\ntime.sleep(0.2)")
+        with mock.patch.multiple(s, FLUID=path, FONT=path, TYPING=path + ".py"):
+            _, session, text, _ = self.play("1/1/0/70", "keys", [(0.1, on(48))], least=0, to="sound")
+        self.assertIn("입력: 맥 자판", text)
+        self.assertEqual(len(session["marks"]), 1)
+        self.assertEqual(text.count("자판 창이 닫혀 끝냅니다"), 1)
+        self.assertNotIn("정한 시간", text)
+        self.assertTrue(self.stopped(path))
 
     def test_present_asks_a_new_process(self):
         for code, out, name, want in ((0, '["IAC 1", "Keys"]', "Keys", True), (0, '["IAC 1"]', "Keys", False), (1, "", "Keys", True)):
@@ -869,6 +947,8 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(s.choose_ports([ai, bus, buttons, keys], [ai, bus, keys], "Piano", "auto"), (keys, bus))
         self.assertEqual(s.choose_ports([ai, bus, keys], [ai, bus], "AI In", "버스 2"), (ai, bus))
         self.assertEqual(s.choose_ports([ai], [ai], "virtual", "virtual"), ("virtual", "virtual"))
+        self.assertEqual(s.choose_ports([keys, s.KEYS], [], "auto", "sound"), (keys, "sound"))          # no bus is needed
+        self.assertEqual(s.choose_ports([keys, s.KEYS], [], s.KEYS, "sound"), (s.KEYS, "sound"))
 
     def test_ports_asks_which_keyboard(self):
         ins, bus = ["IAC 버스 2", "A", "B Transport", "C"], "IAC 버스 2"
@@ -884,6 +964,7 @@ class LiveSoloTest(unittest.TestCase):
         for ins, outs, names, words in (
                 ([ai, bus], [ai, bus], (), ("건반을 찾지 못했습니다", "play.sh fl", ai)),
                 ([ai, "A Transport"], [ai, bus], (), ("건반을 찾지 못했습니다", "A Transport")),
+                ([ai, s.KEYS], [], ("auto", "sound"), ("건반을 찾지 못했습니다", "play.sh sound keys")),
                 ([ai, "A", "B"], [bus], (), ("여러 개", "A, B")),
                 (["A"], ["A"], (), ("IAC 버스가 꺼져", "Audio MIDI 설정", "연결된 출력: A")),
                 ([], [], ("AI In", "버스 2"), ("IAC 버스가 꺼져", "연결된 입력: 없음")),
@@ -918,6 +999,18 @@ class LiveSoloTest(unittest.TestCase):
                 self.assertNotIn("정한 시간", rest)
                 self.assertEqual(session["left"][0][2], 48)
 
+    @unittest.skipUnless(mido, "mido missing")
+    def test_a_killed_player_leaves_no_sound(self):
+        path, _ = self.fluid()
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.Popen([sys.executable, "-W", "ignore", os.path.abspath(__file__), "player", d, path], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, text=True)
+            self.assertTrue(any("왼손 입력을 받았습니다" in x for x in p.stdout))
+            p.kill()
+            p.wait()
+            p.stdout.close()
+        self.assertTrue(self.stopped(path))
+
     def test_live_loop_with_a_virtual_clock(self):
         now = [0]
         q = queue.Queue()
@@ -939,8 +1032,9 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(fed[-20:], played[-20:])          # what the model believes it played is what was played
 
 
-def player(folder):
-    """What test_any_way_to_stop_ends_the_notes_and_saves runs: `play` with stand-in ports until it is stopped."""
+def player(folder, fluid=None):
+    """What test_any_way_to_stop_ends_the_notes_and_saves runs: `play` with stand-in ports until it is stopped. With the path of a
+    stand-in for FluidSynth the hands sound there."""
     class Out(Port):
         begun = 0
 
@@ -962,10 +1056,10 @@ def player(folder):
     out = Out()
     with mock.patch.multiple(mido, open_output=lambda name: out, open_input=open_input, get_input_names=lambda: ["Keys"],
                              get_output_names=lambda: ["IAC 버스 2"]), mock.patch.multiple(
-            s, MlxModel=model, SESSIONS=folder, present=lambda name: True), mock.patch.object(time, "time", lambda: 2):
-        s.play("", "", "auto", "auto", 8, 1, "1/1/0/70")
+            s, MlxModel=model, SESSIONS=folder, present=lambda name: True, FLUID=fluid, FONT=fluid), mock.patch.object(time, "time", lambda: 2):
+        s.play("", "", "auto", "sound" if fluid else "auto", 8, 1, "1/1/0/70")
     print("보낸 음", out.begun, "남은 음", len(out.hanging()), flush=True)
 
 
 if __name__ == "__main__":
-    player(sys.argv[2]) if sys.argv[1:2] == ["player"] else unittest.main()
+    player(*sys.argv[2:]) if sys.argv[1:2] == ["player"] else unittest.main()
