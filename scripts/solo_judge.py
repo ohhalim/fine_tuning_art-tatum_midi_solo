@@ -321,6 +321,7 @@ def check(all_json, model_json, out):
 GATES = {"harmony": ("min", 10), "melody": ("min", 10), "beat": ("min", 10), "loop": ("max", 90)}
 TASTE = {"direction": 1.7, "per_s": 5.7, "phrase": 6.0}
 NEED = 0.70
+BEAT = 0.0714        # the beat line of one pianist (TARGET) fails 75 of 105 songs of 57 others; with this one the four lines are equally strict (section 107)
 
 
 def separable(a, b, names, folds=5):
@@ -398,6 +399,7 @@ def score(gen_json, model_json, data_json, out):
     m = {k: [measure(x, r["left"], model, seen) if len(x) > 10 else None for x, r in zip(v, rows)] for k, v in sets.items()}
     empty = sum(x is None for x in m["gen"])
     lim = {f: float(np.percentile([x[f] for x in m["real"] if x[f] is not None], q)) for f, (_, q) in GATES.items()}
+    lim["beat"] = min(lim["beat"], BEAT)
     rep = {"windows": len(rows), "empty": empty, "limits": lim, "sets": {}}
     places = [(r["title"], r["t0"]) for r in rows]
     for k, v in m.items():
