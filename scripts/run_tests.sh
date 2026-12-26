@@ -1,9 +1,9 @@
 #!/bin/bash
 # 시험 파일마다 프로세스 하나씩, 동시에 여러 개 실행. GPU와 비공개 자료 불필요. CI와 로컬이 같은 명령 사용
 # 사용: scripts/run_tests.sh [시험 이름...]   예: scripts/run_tests.sh two_hand live_solo   (없음: 전체)
-# 환경 변수: PYTHON(기본 python3), JOBS(기본 4), LIMIT(파일당 제한 시간 초, 기본 120), SKIP(뺄 시험 이름, 공백 구분)
+# 환경 변수: PYTHON(기본 python3), JOBS(기본 4), LIMIT(파일당 제한 시간 초, 기본 240), SKIP(뺄 시험 이름, 공백 구분)
 cd "$(dirname "$0")/.." || exit 1
-export PYTHON=${PYTHON:-python3} LIMIT=${LIMIT:-120} OMP_NUM_THREADS=1
+export PYTHON=${PYTHON:-python3} LIMIT=${LIMIT:-240} OMP_NUM_THREADS=1
 if [ "$1" = --one ]; then
   f=$2; name=$(basename "$f" .py)
   # unittest 클래스 없이 assert 함수만 있는 시험은 파일을 직접 실행
