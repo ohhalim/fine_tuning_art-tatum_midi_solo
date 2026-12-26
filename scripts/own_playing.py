@@ -1,6 +1,7 @@
 """The player's own two-hand recordings as training data, and a check of each (docs/PERSONALIZE.md).
 
   own_playing.py read <folder or .mid files> <out.json>    hands, times in ms, checks; some whole recordings kept for testing
+  own_playing.py count <folder>                            how many recordings have both hands, by the names of the files
   own_playing.py hands <out.json>                          how often two_hand.split_hands finds the hand that played a note
 A recording is one file with a track or channel per hand, two files X_left.mid and X_right.mid, or one track of both hands.
 Needs mido only.
@@ -205,6 +206,10 @@ def recordings(args):
         name = (stem[:m.start()] if m else stem) or unicodedata.normalize("NFC", os.path.basename(os.path.dirname(p)))
         out.setdefault((os.path.dirname(p), name.lower()) if m else p, (name, []))[1].append((side(m[0]) if m else None, p))
     return list(out.values())
+
+
+def count(folder):
+    print(sum({k for k, _ in files} in ({0, 1}, {None}) for _, files in recordings([folder])))
 
 
 # ---------- checks
@@ -444,7 +449,7 @@ def hands(path):
 
 
 if __name__ == "__main__":
-    modes = {"read": read, "hands": hands}
+    modes = {"read": read, "count": count, "hands": hands}
     if len(sys.argv) < 3 or sys.argv[1] not in modes:
         sys.exit(__doc__)
     modes[sys.argv[1]](*sys.argv[2:])
