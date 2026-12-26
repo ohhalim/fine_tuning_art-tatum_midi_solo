@@ -119,6 +119,8 @@ def in_use(c):
     old = c.current()
     lora = adapter_of(old, c.base)
     log, plan = read(os.path.join(os.path.dirname(lora), "train.json")) or {}, read(os.path.join(os.path.dirname(lora), "plan.json"))
+    if "pairs" in log:                                                       # contrast.py: solos in pairs, no songs. Those of the model it started from
+        log = {**(read(os.path.join(os.path.dirname(log["init"]), "train.json")) or {}), "heldout": log["heldout"]}
     if log.get("lag") or log.get("drift"):
         raise SystemExit("왼손을 늦게 듣거나 박 이탈을 배운 모델의 개인화는 미지원")
     if plan:

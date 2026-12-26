@@ -159,6 +159,16 @@ class PersonalizeTest(unittest.TestCase):
             plan = p.read(p.collect(self.c) + "/plan.json")
         self.assertEqual((plan["data"], plan["keys"], plan["teacher"]), (f"{self.d}/plain3.json", 1, f"{self.d}/m0/lora_10.pt"))
 
+    def test_model_that_learned_from_pairs_keeps_the_songs_of_the_one_before(self):
+        """The log of contrast.py names no songs; without the step back the judge's songs would be taken for its training data."""
+        p.save(f"{self.d}/plain3.json", p.read(self.c.songs))
+        p.save(f"{self.d}/before/train.json", {"guide": 0.5, "files": f"{self.d}/plain3.json", "heldout": {"0": {"kl": 0.04}}})
+        p.save(f"{self.d}/m0/train.json", {"init": f"{self.d}/before/lora_5.pt", "pairs": [9, 1], "heldout": {"0": {"wins": 0.5}}})
+        self.marks(9)
+        with contextlib.redirect_stdout(io.StringIO()):
+            plan = p.read(p.collect(self.c) + "/plan.json")
+        self.assertEqual((plan["data"], plan["keys"], plan["teacher"]), (f"{self.d}/plain3.json", 1, f"{self.d}/m0/lora_10.pt"))
+
     def test_models_taught_another_way_of_hearing_are_refused(self):
         p.save(f"{self.d}/m0/train.json", {"songs": 1, "lag": 150})
         with self.assertRaisesRegex(SystemExit, "미지원"):
