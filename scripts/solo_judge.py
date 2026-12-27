@@ -581,6 +581,22 @@ def fits(notes, weights, least=0.17):
     return bool(res) and all(res)
 
 
+def over_chords(notes, w, rng, beat=0):
+    """A solo in stretches of 21 s whose left hand is reduced to one held chord every 0.7, 1.2, 2, 3 or 4 s: (spacing, notes) with
+    a spacing at which the solo fits the chords, half of the chords folded into one hand, or (None, None) when there is none."""
+    a, e = notes[0][0], notes[-1][0]
+    k = max(1, round((e - a) / 21000))
+    for i in range(k):
+        part = [x for x in notes if a + (e - a) * i / k <= x[0] < a + (e - a) * (i + 1) / k + (i == k - 1)]
+        for every in rng.sample(SPACINGS, len(SPACINGS)) if 0 < sum(x[4] for x in part) < len(part) else ():
+            held_ = block_left(part, every, rng)
+            if sum(x[4] for x in held_) >= 40 and fits(held_, w) and (not beat or (shared_beat(*hands(held_)) or 0) >= beat):
+                yield every, fold(held_) if rng.random() < 0.5 else held_
+                break
+        else:
+            yield None, None
+
+
 def plain(data_json, solos_json, out, times=3, model_json=None, beat=0):
     """Training songs for a player who holds plain chords: the pianist as performed (repeated `times`, so that both kinds
     weigh about the same), plus solo stretches whose left hand is reduced to one held chord every 0.7, 1.2, 2, 3 or 4 s.
@@ -598,19 +614,11 @@ def plain(data_json, solos_json, out, times=3, model_json=None, beat=0):
             res.append({**s, "notes": block_left(s["notes"], rng.choice(SPACINGS), rng)})
             n[1] += len(res[-1]["notes"])
             continue
-        a, e = s["notes"][0][0], s["notes"][-1][0]
-        k = max(1, round((e - a) / 21000))
-        for i in range(k):
-            part = [x for x in s["notes"] if a + (e - a) * i / k <= x[0] < a + (e - a) * (i + 1) / k + (i == k - 1)]
-            for every in rng.sample(SPACINGS, len(SPACINGS)):
-                notes = block_left(part, every, rng)
-                if sum(x[4] for x in notes) >= 40 and fits(notes, w) and (not float(beat) or (shared_beat(*hands(notes)) or 0) >= float(beat)):
-                    res.append({**s, "notes": fold(notes) if rng.random() < 0.5 else notes})
-                    n[1] += len(res[-1]["notes"])
-                    kept[every] += 1
-                    break
-            else:
-                kept["dropped"] += 1
+        for every, notes in over_chords(s["notes"], w, rng, float(beat)):
+            kept[every or "dropped"] += 1
+            if every:
+                res.append({**s, "notes": notes})
+                n[1] += len(notes)
     json.dump(res, open(out, "w"))
     print("songs", len(res), "| notes as performed", n[0], "| over plain chords", n[1], "|", dict(kept))
 

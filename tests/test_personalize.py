@@ -205,6 +205,25 @@ class PersonalizeTest(unittest.TestCase):
         self.assertTrue(test["rest"])
         self.assertTrue(all(n[0] % 200 == 100 for x in me for n in x["notes"] if n[4]))               # place in the music, not + 30
 
+    def test_half_an_hour_of_recordings_adds_the_solos_over_held_chords(self):
+        """Of the player's windows two in five show them, the rest the recordings as played. Marks alone or less music: as before."""
+        p.save(self.c.judge, {"harmony": [1] * 12})
+        self.marks(12)
+        for minutes, used in ((3, False), (15, True)):
+            self.recordings(("a", "b", "c", "d"), minutes=minutes)
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(p.j, "fits", lambda *a, **k: True):
+                run = p.collect(self.c)
+            songs, plan, test = p.read(f"{run}/data.json"), p.read(f"{run}/plan.json"), p.read(f"{run}/test.json")
+            me = [x for x in songs if x.get("artist") == "me"]
+            self.assertEqual({x["title"] for x in me}, set(plan["train"]))
+            self.assertFalse(set(plan["train"]) & {x["title"] for x in test["own"] + test["liked"]})
+            self.assertEqual(plan.get("chords"), 3 if used else None)
+            (self.assertEqual if used else self.assertLess)(plan["share"], 0.5)
+            over = [x for x in me if x["title"].startswith("own") and any(b - a != 300 for a, b, _, _, right in x["notes"] if not right)]
+            self.assertAlmostEqual(sum(len(x["notes"]) for x in over) / sum(len(x["notes"]) for x in me), 0.4 if used else 0, delta=0.05)
+            right = {json.dumps(n) for x in p.read(self.c.own)["train"] for n in x["notes"] if n[4]}
+            self.assertTrue(all(json.dumps(n) in right for x in over for n in x["notes"] if n[4]))      # the solo itself is untouched
+
     def test_mixed_repeats_the_songs_when_there_is_much_to_learn(self):
         def song(n, who):
             return {"title": who, "notes": [0] * n}

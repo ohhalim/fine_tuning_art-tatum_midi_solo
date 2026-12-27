@@ -44,6 +44,10 @@ SAVE = 50                                    # an earlier adapter is there in ca
 # A marked stretch (16 s, about 200 notes, 600 tokens) fits in one training window of 1,023 tokens, so a draw always shows
 # all of it, in one of 12 keys. With fewer windows than this the same notes in the same key come back.
 NEED = math.ceil(UPDATES * SHARE / 12)
+# With about half an hour of recordings a part of the draws shows the player's own solos over held chords, as a left hand on a
+# computer keyboard plays them (sections 113 and 115; tested with 42 to 49 training windows). Not with marks alone: that right
+# hand is the model's own.
+CHORD_SHARE, CHORDS_FROM = 0.2, 36
 EVERY = 5                                    # every fifth stretch is kept out of training to measure the move toward them
 SPAN = s.LIKED_MS + 4000                     # ms of music one mark covers
 SHORT = 10000                                # late_entry may silence 10 s; a shorter stretch can leave train() without a loss
@@ -190,6 +194,16 @@ def mixed(songs, liked, share=SHARE):
     return songs * k + liked * n, n * b / (n * b + k * a)
 
 
+def lesson(songs, liked, chords):
+    """As mixed, plus the player's solos over held chords: these get CHORD_SHARE of the windows, the stretches as played SHARE."""
+    if not chords:
+        return mixed(songs, liked)
+    a, b = (sum(len(x["notes"]) for x in y) for y in (liked, chords))
+    n, k = min(((n, k) for n in range(1, 9) for k in range(1, 9)),
+               key=lambda x: (abs(x[0] * a / (x[0] * a + x[1] * b) - SHARE / (SHARE + CHORD_SHARE)), sum(x)))
+    return songs + liked * n + chords * k, SHARE + CHORD_SHARE
+
+
 def collect(c, trial=False):
     """Prepares the folder of this attempt and returns it. Stops when there is too little to learn from."""
     old, lora, log, prev, data = in_use(c)
@@ -212,15 +226,22 @@ def collect(c, trial=False):
     plan = {"old": old, "adapter": lora, "teacher": prev["teacher"] if prev else lora, "data": data, "trial": trial, "updates": UPDATES, "save": SAVE,
             "lr": LR, "share": SHARE, "anchor": anchor, "temp": s.setting(old), "keys": log.get("keys", int("guide" in log)),      # distill.py follow always changes keys
             "train": [x["title"] for x in train], "test": [x["title"] for x in test]}
+    names = {x["title"] for x in own["train"]}
+    solos = [x for x in train if x["title"] in names]
+    if sum(size(x) for x in solos) < CHORDS_FROM:
+        solos = []
+    if solos:
+        plan["chords"] = len(solos)                                      # another lesson, another folder
     run = f"{c.root}/personal/{hashlib.sha1(json.dumps([plan, train, test]).encode()).hexdigest()[:10]}"
     if not os.path.exists(f"{run}/plan.json"):
-        songs, plan["share"] = mixed(read(data), train)
+        rng, w = random.Random(h.SEED), (read(c.judge) if solos else {}).get("harmony")
+        songs, plan["share"] = lesson(read(data), train, [{**x, "notes": y} for x in solos for every, y in j.over_chords(h.order(x["notes"]), w, rng) if every])
         rest, mine = stretches(c.sessions, marked=False), {x["title"] for x in played}
         save(f"{run}/data.json", songs)
         save(f"{run}/test.json", {"liked": [x for x in test if x["title"] not in mine], "own": [x for x in test if x["title"] in mine],
                                      "rest": rest[::math.ceil(len(rest) / 40) or 1]})
         save(f"{run}/plan.json", plan)
-    print(f"표시한 구간과 녹음 {len({x['title'] for x in liked})}개: 학습 {len(train)}, 확인용 {len({x['title'] for x in test})} | 학습 창의 {read(f'{run}/plan.json')['share']:.0%} | {run}", flush=True)
+    print(f"표시한 구간과 녹음 {len({x['title'] for x in liked})}개: 학습 {len(train)}, 확인용 {len({x['title'] for x in test})} | 학습 창의 {read(f'{run}/plan.json')['share']:.0%}{' (코드로 줄인 왼손 위의 솔로 포함)' if solos else ''} | {run}", flush=True)
     return run
 
 
