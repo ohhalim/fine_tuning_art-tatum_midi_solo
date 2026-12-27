@@ -265,7 +265,7 @@ def session(rec, folder, both=False):
         n, old = number(folder), {} if both else lefts(folder)
         name = os.path.join(folder, f"take{n:02d}")
         files = [name + ".mid"] if both else [name + "_left.mid", name + "_right.mid"]
-        print(f"\ntake {n}: {'두 손으로' if both else '왼손 반주를'} 치세요. 첫 음부터 녹음합니다. Enter: 끝")
+        print(f"\ntake {n}: {'두 손으로' if both else '왼손 반주를'} 치세요. {'' if both else '나중에 AI와 연주할 때처럼, 코드만 눌러도 됩니다. '}첫 음부터 녹음합니다. Enter: 끝")
         print("(" + (f"앞의 왼손을 다시 쓰려면 번호 {', '.join(map(str, sorted(old)))} 중 하나와 Enter, " if old else "") + "그만하려면 q와 Enter)", flush=True)
         rec.aim = 0
         line = rec.run()
