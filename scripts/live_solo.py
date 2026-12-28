@@ -387,6 +387,8 @@ class Plan:
             g = on(self.beat.after(last[0] / k + 10))
         if g < self.low:
             g = on(self.beat.after(self.low / k)) if s - g > BESIDE * k else g if not last or last[0] <= g else s
+        if (g - self.t0) // h.SEG < self.seg:                        # drawn at the start of a segment, and the nearest place lies before it
+            g = on(self.beat.after(max(self.low, self.t0 + self.seg * h.SEG) / k))
         return g if (g - self.t0) // h.SEG == self.seg else None
 
     def event(self, m, S, until, emit):
@@ -774,8 +776,8 @@ def run(plan, feed, seconds, send, look=LOOK, played=None, wait=False):
     finally:
         stop.set()
         ts[0].join(5)
-    for x in ("react_ms", "late_ms", "answer_ms", "roll_ms"):            # what the player waits for, in the player's time
-        live.log[x] = [v / pace for v in live.log[x]] if pace != 1 else live.log[x]
+    for x in ("react_ms", "late_ms", "answer_ms", "roll_ms") if pace != 1 else ():        # what the player waits for, in the player's time
+        live.log[x] = [v / pace for v in live.log[x]]
     return [[t, *n] for t, n in played], live.log
 
 
