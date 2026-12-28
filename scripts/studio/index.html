@@ -41,6 +41,10 @@ h3 { font-size: 14px; margin: 0; font-weight: 600; color: var(--soft); }
 
 header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 10px 20px; }
 header h1 { font-size: 18px; margin: 0 10px 0 0; font-weight: 700; }
+nav { display: flex; gap: 14px; margin-right: 10px; }
+nav a { color: var(--soft); text-decoration: none; padding: 6px 0; }
+nav a:hover { color: var(--ink); }
+nav a[aria-current] { color: var(--ink); font-weight: 650; box-shadow: 0 2px var(--ink); }
 #go { background: var(--solo); border-color: var(--solo); color: var(--panel); font-weight: 650; min-width: 118px; }
 #go.on { background: var(--ink); border-color: var(--ink); }
 #now { min-width: 0; }
@@ -92,6 +96,7 @@ progress { width: 100%; height: 8px; accent-color: var(--left); }
 <header>
   <div class="row">
     <h1>재즈 파트너</h1>
+    <nav><a href="/" aria-current="page">연주</a><a href="/dj">디제잉</a></nav>
     <select id="model" aria-label="연주할 모델"></select>
     <button id="go">연주 시작</button>
     <button id="like" disabled>마음에 듦</button>
