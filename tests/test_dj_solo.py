@@ -1,4 +1,5 @@
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -189,6 +190,7 @@ class RekordboxTest(unittest.TestCase):
             self.assertEqual(got["cues"], [{"ms": 60500, "hot": 1, "name": "drop"}])
             self.assertEqual(r.find("/다른/폴더/노래.mp3", t)["beats"], got["beats"])
 
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe가 필요함")
     def test_the_analysis_that_fits_the_file(self):
         """Two of one name, as an old file of that name leaves behind: the one that ends where the file ends, of equals the newer one."""
         import wave

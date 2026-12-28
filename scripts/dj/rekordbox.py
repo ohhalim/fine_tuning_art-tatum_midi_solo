@@ -110,10 +110,9 @@ def tracks(root=ROOT):
 
 def seconds(path):
     """How long an audio file is; None when that cannot be told."""
-    p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True)
     try:
-        return float(p.stdout)
-    except ValueError:
+        return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True).stdout)
+    except (OSError, ValueError):                                      # OSError: ffprobe is not there
         return None
 
 
