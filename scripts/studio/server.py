@@ -601,6 +601,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")                  # no other page may put this one under its own buttons
         self.end_headers()
         self.wfile.write(body)
 

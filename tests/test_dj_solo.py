@@ -117,6 +117,7 @@ class SoloTest(unittest.TestCase):
                 self.assertTrue(all(x[0] in self.grid.at for x in out))
                 self.assertAlmostEqual(out[-1][0], self.beats[32], places=6)
                 self.assertTrue(all(x[1] > x[0] for x in out))
+                self.assertLessEqual(max(x[1] for x in out[:-1]), self.beats[31])          # the beat before the drop is empty
                 n[clock] += len({x[0] for x in out})
         self.assertGreater(n[2.0], n[1.0] * 1.2)
         self.assertGreater(n[(1.0, 2.0)], n[1.0])
@@ -171,6 +172,22 @@ class RekordboxTest(unittest.TestCase):
             self.assertEqual(got["cues"], [{"ms": 60500, "hot": 1, "name": "drop"}])
             self.assertEqual(r.find("/다른/폴더/노래.mp3", t)["beats"], got["beats"])
 
+    def test_the_analysis_that_fits_the_file(self):
+        """Two of one name, as an old file of that name leaves behind: the one that ends where the file ends, of equals the newer one."""
+        import wave
+        name = "?/a.wav\0".encode("utf-16-be")
+        with tempfile.TemporaryDirectory() as t:
+            for k, (bpm, first) in enumerate(((120, 0), (128, 0), (128, 40))):
+                gap = 60000 / bpm
+                beats = tag("PQTZ", 24, struct.pack(">III", 0, 0x80000, 0 or 8 * (1 + 2 * (k == 0))) + b"".join(struct.pack(">HHI", 1 + b % 4, bpm * 100, int(first + b * gap)) for b in range(8 * (1 + 2 * (k == 0)))))
+                os.makedirs(f"{t}/{k}")
+                with open(f"{t}/{k}/ANLZ0000.DAT", "wb") as f:
+                    f.write(self.file(tag("PPTH", 16, struct.pack(">I", len(name)) + name), beats))
+                os.utime(f"{t}/{k}/ANLZ0000.DAT", (1000 + k, 1000 + k))
+            with wave.open(f"{t}/a.wav", "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(bytes(2 * int(8000 * 3.5)))
+            self.assertEqual(r.find(f"{t}/a.wav", t)["beats"][0], [40, 1, 128.0])
+
     def test_reads_masked_phrases(self):
         """Mood high, two phrases: the bytes after the count are masked with it."""
         entries = [(1, 1, 1), (2, 65, 5)]
@@ -195,6 +212,18 @@ class ClashTest(unittest.TestCase):
         self.assertEqual(x([1], None), 0)
         a, b = (choose.numbers(line(p), bars, beats, 0, 4000, (row, row)) for p in ([1, 3, 4, 6, 8, 11], [0, 2, 4, 5, 7, 9]))
         self.assertEqual(choose.rank([{**b, "clash": a["clash"]}, b]), [1, 0])
+
+    def test_pitches_that_fit_the_bar(self):
+        """Called F# by mistake, C major by its pitches. With all seven known the others are wrong; with fewer only what rubs is."""
+        import choose
+        beats = [500.0 * k for k in range(9)]
+        bars, row = [[0, 2000, "F#"], [2000, 4000, "F#"]], [99, 5, 20, 10, 90, 20, 30, 95, 10, 20, 10, 5]
+        x = lambda pcs, use: choose.numbers([[250 * k, 250 * k + 250, 60 + pcs[k % len(pcs)], 70, 1] for k in range(16)], bars, beats, 0, 4000, (row, row), use and (use, use))["inside"]
+        self.assertLess(x([0, 2, 4, 7], None), 0.5)
+        self.assertEqual(x([0, 2, 4, 7], [0, 2, 4, 5, 7, 9, 11]), 1)
+        self.assertEqual(x([0, 10], [0, 2, 4, 5, 7, 9, 11]), 0.5)
+        self.assertEqual(x([0, 10], [0, 7]), 1)                      # nobody knows whether Bb belongs here
+        self.assertEqual(x([0, 1], [0, 7]), 0.5)                     # C# beside a loud C does not
 
 
 class SceneTest(unittest.TestCase):

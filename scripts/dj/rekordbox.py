@@ -6,6 +6,7 @@ Read only, from the analysis files (ANLZ0000.DAT, .EXT); the encrypted data base
 import json
 import os
 import struct
+import subprocess
 import sys
 import unicodedata
 
@@ -102,21 +103,33 @@ def read(folder):
 def tracks(root=ROOT):
     for d, _, files in os.walk(root):
         if "ANLZ0000.DAT" in files:
-            x = read(d)
+            x = {**read(d), "at": os.path.getmtime(os.path.join(d, "ANLZ0000.DAT"))}
             if x["path"] and x["beats"]:
                 yield x
 
 
+def seconds(path):
+    """How long an audio file is; None when that cannot be told."""
+    p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True)
+    try:
+        return float(p.stdout)
+    except ValueError:
+        return None
+
+
+def fitting(found, path):
+    """The analysis that belongs to the file, of those with its name: grids end where the file ends (544 tracks: 1.1 s apart at most).
+    Of equals the newest."""
+    if len(found) < 2:
+        return found[0] if found else None
+    long = seconds(path)
+    return min(found, key=lambda x: (round(abs(x["beats"][-1][0] / 1000 - long)) if long else 0, -x["at"]))
+
+
 def find(path, root=ROOT):
-    """The analysis of an audio file. The stored path may begin with another folder, so the name decides between equals."""
-    same = lambda p: unicodedata.normalize("NFC", os.path.basename(p))      # Korean names come in two spellings
-    name, best = same(path), None
-    for x in tracks(root):
-        if x["path"] == path:
-            return x
-        if same(x["path"]) == name:
-            best = best or x
-    return best
+    """The analysis of an audio file. What is stored is its name, without the folder."""
+    same = lambda p: unicodedata.normalize("NFC", os.path.basename(p)).lower()      # Korean names come in two spellings
+    return fitting([x for x in tracks(root) if same(x["path"]) == same(path)], path)
 
 
 def main(what="list", text=""):

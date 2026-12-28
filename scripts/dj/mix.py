@@ -26,10 +26,12 @@ class Failed(Exception):
 
 
 def decode(path, rate=RATE):
-    p = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-ac", "2", "-ar", str(rate), "-f", "f32le", "-"], capture_output=True)
+    one = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", path], capture_output=True, text=True).stdout.strip(" ,\n") == "1"
+    p = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-ac", "1" if one else "2", "-ar", str(rate), "-f", "f32le", "-"], capture_output=True)
     if p.returncode or not p.stdout:
         raise Failed(f"소리를 읽지 못함: {os.path.basename(path)}: {p.stderr.decode()[-200:]}")
-    return np.frombuffer(p.stdout, np.float32).reshape(-1, 2).copy()
+    x = np.frombuffer(p.stdout, np.float32)
+    return np.repeat(x[:, None], 2, 1) if one else x.reshape(-1, 2).copy()           # ffmpeg itself makes two channels of one 3 dB quieter
 
 
 def write(path, x, rate=RATE, seed=0):
@@ -176,8 +178,8 @@ def echo(x, beat, amount=.22, again=.3, low=400, high=4000, rate=RATE):
     return out
 
 
-def limit(x, top=TOP, rate=RATE, ahead=.004, back=.08):
-    """Turns down just before a peak and comes back slowly."""
+def limit(x, top=TOP, rate=RATE, ahead=.004, back=.08, where=1.0):
+    """Turns down just before a peak and comes back slowly. `where`: 0..1 for every sample, how much of that is done."""
     peak = np.abs(x).max(1)
     if peak.max() <= top:
         return x
@@ -190,7 +192,7 @@ def limit(x, top=TOP, rate=RATE, ahead=.004, back=.08):
     for k in range(m):
         c = min(b[k], 1 - (1 - c) * r); g[k] = c
     g = np.minimum(np.interp(np.arange(len(x)), np.arange(m) * size + size / 2, np.minimum(g, np.concatenate([g[1:], [1]]))), need)
-    return x * g[:, None]
+    return x * (1 + where * (g - 1))[:, None]
 
 
 def into(track, dry, start, notes, beat, under=UNDER, dip=DIP, floor=9.0, drop=None, whole=None, rate=RATE):
@@ -202,25 +204,29 @@ def into(track, dry, start, notes, beat, under=UNDER, dip=DIP, floor=9.0, drop=N
     dry = dry[:z - a]
     solo = dry - band(dry, 0, 180, rate)                                      # the lowest octaves are the bass's and the kick's
     old, spans = track[a:z], [[max(0, x / 1000 - start), y / 1000 - start] for x, y in phrases(notes)]
-    here, whole = loudness(old, rate), loudness(track, rate) if whole is None else whole
-    want = max(here, whole - floor) - under                                   # a break can be nearly silent: do not follow it all the way down
-    mine = loudness(solo, rate)
+    inside = drop is not None and a / rate < drop < z / rate
+    cut = int((drop - a / rate) * rate) if inside else len(old)               # what is as loud as the drop says nothing about the break before it
+    here, whole = loudness(old[:cut], rate), loudness(track, rate) if whole is None else whole
+    aim = max(here, whole - floor)                                            # a break can be nearly silent: do not follow it all the way down
+    want, mine = aim - under, loudness(solo[:cut], rate)
     if not np.isfinite(mine):
         raise Failed("솔로에서 소리가 나지 않음")
     solo = solo * 10 ** ((want - mine) / 20)
     wet = echo(solo, beat, rate=rate)
-    if drop is not None and a / rate < drop < z / rate:                       # the drop comes in alone
-        wet *= np.interp(np.arange(len(wet)) / rate + start, [drop - .01, drop], [1, 0])[:, None]
-    solo = solo + wet
     on = slope(len(old), spans, rate)[:, None]
+    if inside:                                                                # the drop comes in alone, and as loud as it was
+        before = np.interp(np.arange(len(old)), [cut - .01 * rate, cut], [1, 0])[:, None]
+        wet, on = wet * before, on * before
+    solo = solo + wet
+    heard_to = np.flatnonzero(np.abs(solo).max(1) > 1e-4)[-1] / rate
     room = old + band(old, 1000, 4000, rate) * on * (10 ** (-dip / 20) - 1)
     both = room + solo
-    down = min(0.0, here - loudness(both, rate)) if np.isfinite(here) else 0.0
+    down = min(0.0, aim - loudness(both[:cut], rate)) if np.isfinite(aim) else 0.0
     new = both * (1 + on * (10 ** (down / 20) - 1))
     out = track.copy()
     out[a:z] = new
     top = max(TOP, float(np.abs(track).max()))
-    out[a:z] = limit(new, min(top, .999), rate)                               # a loud record is above full scale already: no lower than it was
+    out[a:z] = limit(new, min(top, .999), rate, where=slope(len(new), [[0, heard_to]], rate))                               # a loud record is above full scale already: no lower than it was
     g = np.abs(out[a:z]).max(1) / np.maximum(np.abs(new).max(1), 1e-9)
     return out, {"heard": round(heard(room, solo, notes, a / rate, rate), 2), "track": round(here, 1), "whole": round(whole, 1), "solo": round(want, 1), "both": round(loudness(out[a:z], rate), 1), "down": round(down, 1),
                  "limited": round(float(-20 * np.log10(max(1e-3, g[np.abs(new).max(1) > .05].min(initial=1)))), 1)}

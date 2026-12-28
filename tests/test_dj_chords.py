@@ -12,6 +12,13 @@ class ChordsTest(unittest.TestCase):
         self.assertEqual(c.line("Am7 F C G", 9), ["Am7", "F", "C", "G"] * 2 + ["Am7"])
         self.assertEqual(c.line(" | am7 | % | f#min7, Bbmaj7 |", 5), ["Am7", "Am7", "F#m7", "Bbmaj7", "Am7"])
 
+    def test_a_bar_holds_one_chord(self):
+        """Read as three bars, the usual way of writing two chords in one would move all that follows."""
+        self.assertEqual(c.line("C | | F", 3), ["C", "C", "F"])
+        self.assertEqual(c.line("Am7 F C G", 4), ["Am7", "F", "C", "G"])
+        for text, bars in (("Dm7 G7 | Cmaj7", 8), ("Am7 F C G", 3)):
+            self.assertRaises(ValueError, c.line, text, bars)
+
     def test_spellings(self):
         for a, b in (("cM7", "Cmaj7"), ("D-7", "Dm7"), ("e♭", "Eb"), ("Bø", "Bm7b5"), ("G/b", "G/B"), ("NC", "N"), ("Amin", "Am"), ("Csus", "Csus4")):
             self.assertEqual(c.spelled(a), b)

@@ -42,9 +42,14 @@ def spelled(x):
 
 def line(text, bars):
     """One name for each of `bars` bars from "Am7 F C G" or "Am7 | F | C | G": begins again when it is through; % is the bar before."""
-    out = []
-    for x in re.split(r"[\s,|]+", text.strip(" ,|\n\t")):
+    text, out = text.strip(" ,|\n\t"), []
+    for x in re.split(r"[|,\n]", text) if "|" in text else re.split(r"[\s,]+", text):
+        x = x.strip(" ,\t") or "%"
+        if re.search(r"[\s,]", x):
+            raise ValueError(f"한 마디에 코드 하나만 적을 수 있음: {x}")
         out.append(out[-1] if x == "%" and out else spelled(x))
+    if len(out) > bars:
+        raise ValueError(f"마디는 {bars}개인데 코드가 {len(out)}개")
     return [out[k % len(out)] for k in range(bars)]
 
 

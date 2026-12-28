@@ -18,6 +18,10 @@ $P scripts/dj/make.py hear <plan.json>
 $P scripts/dj/make.py mix  <plan.json> --take 1
 ```
 
+- 먼저 음악 폴더를 적기: `~/git_box/two_hand/dj/music.json`에 `["~/Music", "/Users/이름/Downloads"]`처럼. rekordbox의 분석 파일에는 폴더 없이 파일 이름만 있음
+- 이름이 같은 분석이 여럿이면 끝 박이 파일 길이와 맞는 것을 씀(544곡에서 차이는 최대 1.1초). rekordbox에서 박 격자를 고쳤으면 `목록 새로 읽기` 뒤에 다시 고르기
+- 코드는 한 마디에 하나. `|`로 마디를 나눠도 됨. 한 칸에 둘을 적으면 거절
+- 솔로 자리에서 빠르기가 바뀌는 곡: 곡 파일은 맞지만 샘플러 파일은 반복할 때 어긋날 수 있음
 - 결과 폴더: `~/git_box/two_hand/dj/out`. 곡 파일(.wav), 샘플러용(솔로 8마디 + 빈 8마디), MIDI
 - 소리 프로그램: `scripts/studio/host.swift`를 컴파일한 것. `STUDIO_HOST`로 지정
 - 원본 음원과 rekordbox 자료는 읽기만 함

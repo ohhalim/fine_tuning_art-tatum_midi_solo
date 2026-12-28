@@ -154,8 +154,9 @@ class Desk:
         if not self.now.get("going"):
             return
         self.stopped = True
-        for x in self.studio.waiting:                            # a stopped process does not hear that it should end
-            x.go()
+        for x in self.studio.waiting:                            # a stopped process does not hear that it should end; the training rests on
+            if self.job.pid in x.pids:
+                x.go()
         for q in reversed(self.home.tree(self.job.pid)):
             with contextlib.suppress(OSError):
                 os.kill(q, signal.SIGTERM)
@@ -167,11 +168,14 @@ class Desk:
             if again or not self.songs or time.time() - self.read_at > 600:
                 r = subprocess.run(self.command("list"), capture_output=True, text=True, env=self.env())
                 try:
-                    got = json.loads(r.stdout.strip().splitlines()[-1])["done"]
-                except (IndexError, ValueError, KeyError):
+                    got = json.loads(r.stdout.strip().splitlines()[-1])
+                except (IndexError, ValueError):
+                    got = {}
+                if "done" not in got:
                     self.reason("show", "", [r.stdout, r.stderr])
-                    raise self.home.Wrong("rekordbox의 곡 목록을 읽지 못했습니다.") from None
-                self.songs, self.read_at = {number(x["file"]): x for x in got}, time.time()
+                    raise self.home.Wrong(got["error"] if got.get("ours") else "rekordbox의 곡 목록을 읽지 못했습니다.")
+                self.songs, self.read_at = {number(x["file"]): x for x in got["done"]}, time.time()
+                self.shapes.clear()                              # a beat grid may have been mended in rekordbox
         made = {x["track"] for x in self.plans()}
         return [{"id": k, "name": unicodedata.normalize("NFC", x["name"]), "bpm": x["bpm"], "made": k in made} for k, x in self.songs.items()]
 
@@ -209,7 +213,8 @@ class Desk:
 
     def made(self, id, kind, take):
         folder = self.folder(id)
-        path = self.path(folder, self.home.read(f"{folder}/plan.json")["name"], kind, take) if kind in KINDS else None
+        x = self.home.read(f"{folder}/plan.json")
+        path = self.path(folder, x.get("file", x["name"]), kind, take) if kind in KINDS else None
         if not path:
             raise self.home.Wrong("없는 파일입니다.")
         return path
@@ -243,7 +248,7 @@ class Desk:
             for k, i in enumerate(x["order"][:MANY], 1):
                 t, files = x["takes"][i], {}
                 for kind in KINDS:
-                    path = self.path(folder, x["name"], kind, k)
+                    path = self.path(folder, x.get("file", x["name"]), kind, k)
                     if path:
                         files[kind] = round(os.path.getmtime(path))
                 takes.append({"take": k, "notes": [[round(n[0] - a), round(n[1] - a), n[2]] for n in t["notes"]], "count": t["numbers"]["notes"], "why": says(t),

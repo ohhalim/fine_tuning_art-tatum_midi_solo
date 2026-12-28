@@ -206,7 +206,10 @@ def on_clock(m, grid, left, start, end, clock=1.0, past=(), shape=None, rest=0.0
     heard = lambda notes: [[to(n[0]), to(n[1]), *n[2:]] for n in notes]
     s, e = to(start), to(end)
     out = solo(m, slow, heard(left), s, e, past=heard(past), rest=e - to(end - rest), bias=shape and globals()["shape"](m, s, e, **shape), **k)
-    return [[grid.at[slow.near(n[0])], slow.moved(grid, n[1]), *n[2:]] for n in out]
+    out = [[grid.at[slow.near(n[0])], slow.moved(grid, n[1]), *n[2:]] for n in out]
+    if rest:                                               # silent means that nothing is held over either
+        out = [[n[0], min(n[1], end - rest), *n[2:]] if n[0] < end - rest else n for n in out]
+    return out
 
 
 def shape(m, start, end, low=0.0, high=0.0, pace=0.0, centre=74, width=14.0):

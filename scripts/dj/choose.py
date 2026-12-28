@@ -42,9 +42,11 @@ def scale_of(name):
 STRONG, WEAK = 70, 35                                                  # of 99: a pitch class that a bar of the track plainly holds, and one it hardly does
 
 
-def numbers(notes, bars, beats, start, end, pitch=None):
+def numbers(notes, bars, beats, start, end, pitch=None, use=None):
     """What can be said about one solo. `bars`: [[start ms, end ms, chord name], ...]. `pitch`: what sounds in each of these bars of
-    the track, 12 numbers from 0 to 99 (track.py): the names of the chords may be wrong, these are what the solo is heard against."""
+    the track, 12 numbers from 0 to 99 (track.py): the names of the chords may be wrong, these are what the solo is heard against.
+    `use`: the pitch classes that fit each bar, when the names are not the user's own. All seven: the others are wrong. Fewer: the
+    scale is not known, and of the others only those count as wrong that rub against the track."""
     a = attacks(notes)
     gap = (beats[-1] - beats[0]) / (len(beats) - 1)
     if len(a) < 4:
@@ -53,19 +55,26 @@ def numbers(notes, bars, beats, start, end, pitch=None):
     inside = held = strong = good = heard = clash = 0.0
     for n in notes:
         k = bisect.bisect(at, n[0] + 1) - 1
-        w = min(n[1] - n[0], gap)
+        w, p, rubs, there = min(n[1] - n[0], gap), n[2] % 12, False, ()
         if pitch and 0 <= k < len(pitch):
+            row = pitch[k]
+            rubs = row[p] < WEAK and max(row[(p + 1) % 12], row[p - 1]) >= STRONG       # a semitone beside what is heard
+            there = [i for i in range(12) if row[i] >= STRONG]
             heard += w
-            clash += w * (pitch[k][n[2] % 12] < WEAK and max(pitch[k][(n[2] + 1) % 12], pitch[k][(n[2] - 1) % 12]) >= STRONG)       # a semitone beside what is heard
+            clash += w * rubs
         if k < 0 or bars[k][2] == "N":
             continue
         s, pcs = scale_of(bars[k][2])
+        if use and k < len(use):
+            s = use[k]
+            if len(s) < 7 and p not in s and not rubs:
+                continue
         held += w
-        inside += w * (n[2] % 12 in s)
+        inside += w * (p in s)
         i = min(range(max(0, bisect.bisect(beats, n[0]) - 1), min(len(beats), bisect.bisect(beats, n[0]) + 1)), key=lambda i: abs(beats[i] - n[0]))
         if abs(beats[i] - n[0]) < 5 and n[1] - n[0] >= gap / 3:                # on the beat and long enough to be heard as a goal
             strong += 1
-            good += n[2] % 12 in pcs
+            good += p in pcs or p in there
     iv = [q[1] - p[1] for p, q in zip(a, a[1:])]
     tri = [tuple(iv[k:k + 4]) for k in range(len(iv) - 3)]
     io = [q[0] - p[0] for p, q in zip(a, a[1:])]
