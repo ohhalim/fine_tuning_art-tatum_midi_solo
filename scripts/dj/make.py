@@ -105,14 +105,14 @@ def sound_file(name):
     return p
 
 
-LEAD = 100.0                                                           # ms of silence before the first place, for the filter
+LEAD = 500.0                                                           # ms of silence before the first place: Serum takes that long to follow its first knob
 
 
 def played(s, takes, sound):
     """[(notes as played, their sound from LEAD ms before the scene on)] for a sound of Serum."""
     import mix
     fxp = sound_file(sound)
-    volume = mix.knobs(fxp).get("MasterVol", 0.5)
+    volume = mix.volume_of(fxp)
     plays = [d.play_times(lifted(t["notes"])) for t in takes]
     jobs = []
     for play in plays:
@@ -177,7 +177,10 @@ def main(argv=None):
         say(error=str(e))
         sys.exit(1 if o.json else str(e))
     except Exception as e:
-        say(error=f"{type(e).__name__}: {e}")
+        ours = type(e).__name__ == "Failed"                             # mix.Failed: said in words already
+        say(error=str(e) if ours else f"{type(e).__name__}: {e}")
+        if ours:
+            sys.exit(1 if o.json else str(e))
         raise
 
 

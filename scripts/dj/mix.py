@@ -44,37 +44,45 @@ def write(path, x, rate=RATE, seed=0):
 
 # ---------- instruments
 
-def render(jobs, unit=SERUM, sound=None, program=0, rate=RATE, host=None):
+def ask(**x):
+    """One question to the sound program. Its input stays open until it has answered: it ends when that closes."""
+    p = subprocess.Popen([os.environ.get("STUDIO_HOST", HOST), "--files"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        p.stdin.write(json.dumps({"id": 1, "cmd": "render", **x}) + "\n"); p.stdin.flush()
+        answer = next((a for a in map(json.loads, p.stdout) if a.get("id") == 1), {"ok": False, "error": "소리 프로그램이 멈춤"})
+    finally:
+        with contextlib.suppress(OSError):
+            p.stdin.close()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        p.stdout.close()
+    if not answer["ok"]:
+        raise Failed(answer["error"])
+    return answer
+
+
+def render(jobs, unit=SERUM, sound=None, program=0, rate=RATE):
     """[(notes, seconds, sets)] -> one stereo array each. notes: (start ms, end ms, pitch, velocity); sets: (ms, knob, 0..1).
     sound: a file of Serum, or one for each job."""
     with tempfile.TemporaryDirectory() as d:
-        ask = {"id": 1, "cmd": "render", "path": unit, "program": program, "rate": rate, "jobs": [
-            {"out": f"{d}/{k}.wav", "seconds": float(sec), "notes": [[a / 1000, max(0.005, (z - a) / 1000), int(p), float(v)] for a, z, p, v in notes],
-             "sets": [[t / 1000, name, float(v)] for t, name, v in sets]} for k, (notes, sec, sets) in enumerate(jobs)]}
-        for k, j in enumerate(ask["jobs"]):
+        todo = [{"out": f"{d}/{k}.wav", "seconds": float(sec), "notes": [[a / 1000, max(0.005, (z - a) / 1000), int(p), float(v)] for a, z, p, v in notes],
+                 "sets": [[t / 1000, name, float(v)] for t, name, v in sets]} for k, (notes, sec, sets) in enumerate(jobs)]
+        for k, j in enumerate(todo):
             if sound and (isinstance(sound, list) or k == 0):
                 j["sound"] = sound[k] if isinstance(sound, list) else sound
-        p = subprocess.Popen([host or HOST, "--files"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            p.stdin.write(json.dumps(ask) + "\n"); p.stdin.flush()
-            answer = next((x for x in map(json.loads, p.stdout) if x.get("id") == 1), {"ok": False, "error": "소리 프로그램이 멈춤"})
-        finally:
-            with contextlib.suppress(OSError):
-                p.stdin.close()
-            try:
-                p.wait(10)
-            except subprocess.TimeoutExpired:
-                p.kill()
-        if not answer["ok"]:
-            raise Failed(answer["error"])
-        return [decode(f"{d}/{k}.wav", rate) for k in range(len(jobs))]
+        ask(path=unit, program=program, rate=rate, jobs=todo)
+        return [decode(j["out"], rate) for j in todo]
 
 
-def knobs(sound, host=None):
-    """{name: 0..1} of a sound of Serum."""
-    p = subprocess.run([host or HOST, "--files"], input=json.dumps({"id": 1, "cmd": "render", "path": SERUM, "knobs": True, "jobs": [
-        {"out": os.devnull, "seconds": 0, "sound": sound}]}) + "\n", capture_output=True, text=True, timeout=120)
-    return {k["name"]: k["value"] for x in map(json.loads, p.stdout.splitlines()) if x.get("id") == 1 for k in x.get("knobs", [])}
+def volume_of(sound):
+    """How far the master volume of a sound of Serum is turned up, 0..1."""
+    with tempfile.TemporaryDirectory() as d:
+        k = {x["name"]: x["value"] for x in ask(path=SERUM, knobs=True, jobs=[{"out": f"{d}/x.wav", "seconds": 0, "sound": sound}])["knobs"]}
+    if "MasterVol" not in k:
+        raise Failed("세럼의 음량을 읽지 못함")
+    return k["MasterVol"]
 
 
 def dynamics(notes, volume, per=0.14):
@@ -85,7 +93,8 @@ def dynamics(notes, volume, per=0.14):
     mean, at = sum(n[3] for n in notes) / len(notes), {}
     for a, _, _, v in notes:
         at[a] = max(at.get(a, 0), v)
-    return [(max(0.0, t - 1), "MasterVol", min(1.0, volume * 10 ** ((v - mean) * per / 60))) for t, v in sorted(at.items())]
+    out = [(max(0.0, t - 1), "MasterVol", min(1.0, volume * 10 ** ((v - mean) * per / 60))) for t, v in sorted(at.items())]
+    return [(0.0, *out[0][1:])] + out
 
 
 # ---------- measuring
@@ -187,6 +196,8 @@ def limit(x, top=TOP, rate=RATE, ahead=.004, back=.08):
 def into(track, dry, start, notes, beat, under=UNDER, dip=DIP, floor=9.0, drop=None, whole=None, rate=RATE):
     """The track with the solo in it. dry: the solo's sound, whose first sample belongs at `start` (s); notes in ms of the track.
     drop: the time (s) at which the echoes stop; whole: how loud all of the track is, when `track` is a piece of it. -> (new track, numbers)"""
+    if start < 0:                                                             # the silence before the solo reaches back over the track's beginning
+        dry, start = dry[int(-start * rate):], 0.0
     a, z = int(start * rate), min(len(track), int(start * rate) + len(dry))
     dry = dry[:z - a]
     solo = dry - band(dry, 0, 180, rate)                                      # the lowest octaves are the bass's and the kick's
