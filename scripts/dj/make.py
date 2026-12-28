@@ -1,7 +1,7 @@
 """Puts a solo of the model into a track before the set: at its drop, in its time, over its chords. docs/DJ_SOLO.md
 
     make.py show <track>                                        beats, key, chords and the places where it drops
-    make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 16] [--clock 1.6 | 1.2-2.0] [--model W] [--out DIR]
+    make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 16] [--clock 1.6 | 1.2-2.0 | 0] [--model W] [--out DIR]
                          [--chords "Am7 F C G"]              its chords as you know them, a bar each, from the first bar of the solo on
     make.py hear <plan.json> [--take K] [--sound S]              the best six (or one) as short pieces of the track with the solo, to compare
     make.py mix  <plan.json> [--take K] [--sound S]              the chosen solo as sound: the track with it, a sampler loop, MIDI
@@ -29,7 +29,7 @@ BOX = os.environ.get("DJ_BOX", "/Users/ohhalim/git_box/two_hand/dj")
 ARIA = "/Users/ohhalim/git_box/t3_aria/aria"
 FACTORY = "/Library/Audio/Presets/Xfer Records/Serum Presets/Presets"
 SOUND = next(iter(SOUNDS))
-CLOCK, OFTEN = (1.2, 2.0), 1             # CLOCK 0: the solo is not bound to the beat
+CLOCK, OFTEN = 1.6, 1                    # the only clock that passed its test (docs/DJ_SOLO.md); 0: the solo is not bound to the beat
 
 
 class Wrong(Exception):
