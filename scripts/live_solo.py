@@ -301,6 +301,7 @@ class Plan:
         self.split = split or 128
         self.beat, self.pace, self.near = beat, pace, round(CHORD_MS * pace / 10) * 10         # onsets are tens of ms
         self.gen, self.seed = model.torch.Generator().manual_seed(seed), seed
+        self.fresh = h.Fresh(model) if beat else None
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
@@ -409,7 +410,8 @@ class Plan:
             lo = max(0, -(-(self.low - seg0) // 10) * 10)
             if lo < S:
                 prev = self.ev[-1][0][0] if self.ev else seg0
-                tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
+                logp = self.fresh(self.logp, [e[0] for e in self.ev[-40:] if e[0][4]], self.near) if self.fresh and self.beat.zero is not None else self.logp
+                tok, s, _ = h.next_event(m.torch, m, logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
                                          self.gen, self.warm(self.temp), 4, self.warm(self.otemp), None if self.chord is None else self.chord - seg0)
                 s, self.open = None if s is None else s + seg0, None
                 if s is not None and self.beat and self.beat.zero is not None and tok[0] == h.INST[1]:

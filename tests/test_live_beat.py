@@ -1,4 +1,5 @@
 """The live player with a record: notes on its beat, the model's time slower than the player's (scripts/beat.py, live_solo.py)."""
+import math
 import os
 import random
 import sys
@@ -6,6 +7,7 @@ import unittest
 
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"), os.path.dirname(os.path.abspath(__file__))]
 import live_solo as s
+import two_hand as h
 from beat import Beat
 
 try:
@@ -76,6 +78,44 @@ class BeatTest(unittest.TestCase):
         b.tempo(128)
         self.assertIsNone(b.zero)
         self.assertRaises(ValueError, b.tempo, 0)
+
+
+@unittest.skipUnless(torch, "torch가 필요함")
+class FreshTest(unittest.TestCase):
+    def test_a_figure_may_go_round_a_little(self):
+        f = h.Fresh(Fake(), limit=5)
+        self.assertEqual(f.stale([1, 2, 3, 4, 5, 6, 7, 8, 9]), set())
+        self.assertEqual(f.stale([1, 2, 1, 2, 1, 2]), set())                          # four attacks repeat the two before them
+        self.assertEqual(f.stale([1, 2, 1, 2, 1, 2, 1]), {2})
+        self.assertEqual(f.stale([5, 5, 5, 5, 5, 5]), {5})
+        self.assertEqual(f.stale([1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5]), {6})
+        self.assertEqual(f.stale([]), set())
+
+    def test_the_note_is_not_drawn(self):
+        m = Fake()
+        f, logp = h.Fresh(m), torch.zeros(len(m.vocab))
+        notes = [[k * 200 + d, k * 200 + 150, p, 80, 1] for k in range(7) for d, p in ((0, 62 + k % 2), (10, 60))]        # the thumb below does not count
+        out = f(logp, notes)
+        self.assertEqual({m.vocab[j][1] for j in range(len(m.vocab)) if out[j] == -math.inf}, {63})
+        self.assertTrue(all(v == 0 for v in logp))
+        self.assertIs(f(logp, notes[:4]), logp)
+
+    def test_a_model_that_knows_one_note(self):
+        class Stuck(Fake):
+            def feed(self, tokens):
+                lp = super().feed(tokens)
+                lp[self.id[(h.INST[1], 64, 60)]] = 12.0
+                return lp
+        longest = {}
+        for bpm in (None, 125):
+            gen = sorted(session(Stuck(), 1.6 if bpm else 1, bpm)[0])
+            line, best, run = [n[2] for n in gen], 0, 0
+            for a, b in zip(line, line[1:]):
+                run = run + 1 if a == b else 0
+                best = max(best, run)
+            longest[bpm] = best
+        self.assertLessEqual(longest[125], 5)
+        self.assertGreater(longest[None], 5)                                           # without a record nothing has changed
 
 
 def session(model, pace, bpm=125, seed=0, late=0, seconds=14, zero=330.0, every=960, cost="4.5,6,14,15"):
