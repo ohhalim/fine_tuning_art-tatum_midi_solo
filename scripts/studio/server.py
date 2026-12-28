@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.environ.get("STUDIO_ROOT", "/Users/ohhalim/git_box/two_hand")
 BOX, LOCK = f"{ROOT}/studio", os.environ.get("GPU_LOCK", "/Users/ohhalim/git_box/.gpu_lock")
+SESSIONS = os.environ.get("STUDIO_SESSIONS", "/Users/ohhalim/git_box/live_solo_sessions")
 PY = sys.executable
 SERUM = "/Library/Audio/Plug-Ins/Components/Serum.component"
 FACTORY = "/Library/Audio/Presets/Xfer Records/Serum Presets/Presets"
@@ -46,11 +47,15 @@ def read(path, other=None):
         return other
 
 
+SAVING = threading.Lock()
+
+
 def save(path, x):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".part", "w") as f:
-        json.dump(x, f, ensure_ascii=False, indent=1)
-    os.replace(path + ".part", path)
+    with SAVING:                                             # a dragged slider sends the next value before this one is written
+        with open(path + ".part", "w") as f:
+            json.dump(x, f, ensure_ascii=False, indent=1)
+        os.replace(path + ".part", path)
 
 
 class Wrong(Exception):
@@ -87,12 +92,20 @@ class Paused:
                     with contextlib.suppress(OSError):
                         os.kill(q, signal.SIGSTOP)
                         self.pids.append(q)
+        self.guard = None
+        if self.pids:                                        # lets them go on when this program is gone, however it ended
+            self.guard = subprocess.Popen(["/bin/bash", "-c", 'trap "" INT TERM HUP; while kill -0 $1 2>/dev/null; do sleep 1; done; shift; kill -CONT "$@"', "_", str(os.getpid()), *map(str, self.pids)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def go(self):
         for q in self.pids:
             with contextlib.suppress(OSError):
                 os.kill(q, signal.SIGCONT)
         self.pids = []
+        if self.guard:
+            self.guard.kill()
+            self.guard.wait()
+            self.guard = None
 
 
 def hold_gpu(pid, what):
@@ -104,6 +117,18 @@ def hold_gpu(pid, what):
             with open(owner, "w") as f:
                 f.write(f"pid {pid} {what} {time.strftime('%m-%d %H:%M:%S')}\n")
             break
+        who = read_text(owner) or ""
+        m = re.match(r"pid (\d+) ", who)
+        if m and not running(int(m[1])):                     # its owner is gone: aside first and looked at again, as gpu.sh does
+            aside = f"{LOCK}.stale.{os.getpid()}"
+            with contextlib.suppress(OSError):
+                os.rename(LOCK, aside)
+                if read_text(f"{aside}/owner") == who:
+                    os.remove(f"{aside}/owner")
+                    os.rmdir(aside)
+                else:
+                    os.rename(aside, LOCK)
+            continue
         time.sleep(1)
     while running(pid):
         time.sleep(1)
@@ -165,6 +190,10 @@ class Host:
                 self.tell(**x)
             else:
                 self.tell(**x)
+        for n in list(self.answers):                                     # nobody will answer these any more
+            box = self.answers.pop(n, None)
+            if box:
+                box.put({"ok": False, "error": "소리 프로그램이 멈췄습니다."})
         self.tell(event="host", alive=False)
 
     def send(self, **x):
@@ -207,8 +236,10 @@ class Studio:
         self.pages, self.lock = Listeners(), threading.RLock()
         self.host = Host(self.pages.tell)
         self.set = {"solo": FIRST["solo"], "left": FIRST["left"], "volume": {"solo": 0.8, "left": 0.7}, "sound": {}, "keyboard": "auto", "model": "", **read(f"{BOX}/settings.json", {})}
+        self.whole, self.problem = set(), ""      # whole: parts whose sound is the player's, not the one a new instrument begins with
         self.play, self.state, self.said, self.likes, self.down = None, "off", [], 0, set()
-        self.job, self.training, self.waiting = None, {}, []           # waiting: what is paused for the training or by a performance
+        self.stopping, self.lonely = False, 0          # stopping: the player ended it; lonely: since when no page is open
+        self.job, self.training, self.waiting, self.held = None, {}, [], []           # waiting: what is paused for the training or by a performance
 
     def keep(self):
         save(f"{BOX}/settings.json", self.set)
@@ -219,13 +250,22 @@ class Studio:
         """Starts the sound program with the instruments and sounds of last time."""
         if self.host.alive():
             return
+        if self.state != "off":
+            self.end()                                                   # live_solo.py listens to a port that went with the old one
         self.host.start()
+        self.whole, lost = set(), []
         for part in ("left", "solo"):
-            self.instrument(part, self.set[part], quiet=True)
+            try:
+                self.instrument(part, self.set[part], quiet=True)
+            except Wrong as e:                                           # the other hand still sounds
+                lost.append(f"{INSTRUMENTS[self.set[part]][0]}: {e}")
             self.host.ask(cmd="volume", part=part, value=self.set["volume"][part])
         self.host.ask(cmd="keyboard", name=self.set["keyboard"])
         self.host.ask(cmd="live", on=self.state == "on")
+        self.problem = "소리를 켜지 못했습니다. " + " ".join(lost) if lost else ""      # look_at tells a page that opens later
         self.pages.tell(event="host", alive=True)
+        if lost:
+            self.pages.tell(event="error", text=self.problem)
 
     def instrument(self, part, kind, quiet=False):
         if part not in FIRST or kind not in INSTRUMENTS:
@@ -233,18 +273,22 @@ class Studio:
         if not quiet:
             self.remember()
         _, path, program = INSTRUMENTS[kind]
+        self.whole.discard(part)
         self.host.ask(cmd="load", part=part, path=path, program=program)
         self.set[part] = kind
         last = f"{BOX}/last_{part}.fxp"
         if kind == "serum" and os.path.exists(last):
             with contextlib.suppress(Wrong):
                 self.host.ask(cmd="sound", part=part, path=last)
+                self.whole.add(part)
+        else:
+            self.whole.add(part)
         self.keep()
 
     def remember(self):
         """The sounds as they are now, for the next start: the player may have turned knobs in Serum's own window."""
         for part in FIRST:
-            if self.set[part] == "serum" and self.host.alive():
+            if self.set[part] == "serum" and part in self.whole and self.host.alive():
                 with contextlib.suppress(Wrong):
                     self.host.ask(cmd="save", part=part, path=f"{BOX}/last_{part}.fxp", name="", wait=5)
 
@@ -265,11 +309,14 @@ class Studio:
 
     def load_sound(self, part, id):
         self.host.ask(cmd="sound", part=part, path=self.sound_path(id))
+        self.whole.add(part)
         self.set["sound"][part] = id
         self.keep()
 
     def save_sound(self, part, name):
         name = clean(name, "소리 이름")
+        if os.path.exists(f"{BOX}/sounds/{name}.fxp"):
+            raise Wrong("같은 이름의 소리가 있습니다. 다른 이름을 적어 주세요.")
         self.host.ask(cmd="save", part=part, path=f"{BOX}/sounds/{name}.fxp", name=name)
         self.set["sound"][part] = f"mine:{name}"
         self.keep()
@@ -321,7 +368,7 @@ class Studio:
             if self.job and self.job.poll() is None:                     # both on one GPU would make the answers late
                 self.waiting.append(Paused(self.job.pid))
                 self.pages.tell(event="training", **self.training, paused=True)
-            self.said, self.likes, self.set["model"], self.state = [], 0, model, "loading"
+            self.said, self.likes, self.set["model"], self.state, self.stopping = [], 0, model, "loading", False
             self.keep()
             self.play = subprocess.Popen(["/bin/bash", os.environ.get("STUDIO_PLAY", f"{ROOT}/play.sh"), "web", str(LONGEST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
@@ -344,17 +391,24 @@ class Studio:
         p.wait()
         with contextlib.suppress(Wrong):
             self.host.ask(cmd="live", on=False)
-        self.state = "off"
-        while self.waiting:
-            self.waiting.pop().go()
-        # a performance that never began says why on its last lines
-        self.pages.tell(event="play", state="off", why=self.said[-1] if p.returncode and self.said else "")
+        with self.lock:                                                  # `learn` and `begin` look at the state and add to `waiting` under it
+            self.state = "off"
+            while self.waiting:
+                self.waiting.pop().go()
+        # one that ended by itself has said why on its last lines
+        why = "" if self.stopping else next((x for x in reversed(self.said) if not x.startswith("notes ")), "")
+        self.pages.tell(event="play", state="off", why=why, problem=bool(p.returncode))
         if self.job and self.job.poll() is None:
             self.pages.tell(event="training", **self.training)
+            time.sleep(2.5)                                              # play.sh lets go within a second what it had stopped
+            with self.lock:
+                if self.state == "off" and self.job.poll() is None:
+                    self.night()
 
     def end(self):
         p = self.play
         if p and p.poll() is None:
+            self.stopping = True
             p.send_signal(signal.SIGINT)                                 # play.sh has become the Python program: as Ctrl+C
             try:
                 p.wait(12)
@@ -375,10 +429,15 @@ class Studio:
         return read(f"{BOX}/uploads/index.json", {})
 
     def upload(self, name, data):
-        name = clean(os.path.basename(name), "파일 이름")
+        stem, end = os.path.splitext(unicodedata.normalize("NFC", os.path.basename(name)))
+        name = clean(stem[-56:], "파일 이름") + end                  # the end of a name says which hand it is
         if not name.lower().endswith((".mid", ".midi")) or data[:4] != b"MThd":
             raise Wrong(f"{name}: MIDI 파일(.mid)이 아닙니다.")
         path = f"{BOX}/uploads/{name}"
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                if f.read() != data:
+                    raise Wrong(f"{name}: 같은 이름의 다른 파일이 있습니다. 이름을 바꿔 넣어 주세요.")
         with open(path + ".part", "wb") as f:
             f.write(data)
         os.replace(path + ".part", path)
@@ -405,7 +464,21 @@ class Studio:
             os.replace(path, os.path.expanduser(f"~/.Trash/{time.strftime('%H%M%S')} {os.path.basename(name)}"))
         return self.look()
 
-    def learn(self, name, artists, use_files):
+    def night(self):
+        """An experiment that holds the GPU waits for the training."""
+        m = re.match(r"pid (\d+) (\S+)", (read_text(f"{LOCK}/owner") or ""))
+        if m and m[2] not in ("play", "studio") and running(int(m[1])):
+            self.held.append(Paused(int(m[1])))
+
+    def liked(self):
+        """How many solos of all performances were marked as liked."""
+        out = 0
+        for f in sorted(os.listdir(SESSIONS)) if os.path.isdir(SESSIONS) else []:
+            if f.endswith(".json"):
+                out += len((read(f"{SESSIONS}/{f}", {}) or {}).get("marks", []))
+        return out
+
+    def learn(self, name, artists, use_files, use_liked=False):
         with self.lock:
             if self.job and self.job.poll() is None:
                 raise Wrong("이미 학습 중입니다.")
@@ -414,28 +487,25 @@ class Studio:
             if not set(artists) <= known:
                 raise Wrong("자료에 없는 피아니스트입니다.")
             files = [f"{BOX}/uploads/{f}" for f in self.uploads().get("files", [])] if use_files else []
-            if not artists and not files:
+            if not artists and not files and not use_liked:
                 raise Wrong("피아니스트를 고르거나 MIDI 파일을 넣어 주세요.")
-            folder = f"{BOX}/models/{re.sub(' +', '_', name)}"       # no spaces: a line of the check's job list is split at them
+            folder = f"{BOX}/models/" + re.sub(r"\s+", "_", name)       # no spaces: a line of the check's job list is split at them
             if os.path.exists(f"{folder}/model.json"):
                 raise Wrong("같은 이름의 모델이 있습니다. 다른 이름을 적어 주세요.")
             with open(f"{ROOT}/best.txt") as f:
                 start = f.read().strip()
-            save(f"{folder}/job.json", {"name": name, "folder": folder, "artists": artists, "files": files, "start": start})
-            held = None
-            m = re.match(r"pid (\d+) (\S+)", (read_text(f"{LOCK}/owner") or ""))
-            if m and running(int(m[1])) and m[2] != "play":              # an experiment of the night: it waits
-                held = Paused(int(m[1]))
+            save(f"{folder}/job.json", {"name": name, "folder": folder, "artists": artists, "files": files, "liked": SESSIONS if use_liked else "", "start": start})
+            self.night()
             self.training = {"name": name, "step": "시작", "part": 0.0, "since": time.time(), "log": []}
             self.job = subprocess.Popen([PY, "-u", "-W", "ignore", f"{HERE}/train.py", f"{folder}/job.json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True, start_new_session=True)
             if self.state != "off":
                 self.waiting.append(Paused(self.job.pid))
-            threading.Thread(target=self.watch, args=(self.job, held), daemon=True).start()
+            threading.Thread(target=self.watch, args=(self.job,), daemon=True).start()
             threading.Thread(target=hold_gpu, args=(self.job.pid, "studio"), daemon=True).start()
         self.pages.tell(event="training", **self.training)
 
-    def watch(self, p, held):
+    def watch(self, p):
         errors = []
         threading.Thread(target=lambda: errors.extend(p.stderr), daemon=True).start()
         for line in p.stdout:
@@ -446,8 +516,12 @@ class Studio:
                 self.training.update({k: v for k, v in x.items() if k in ("step", "part", "done", "check")})
                 self.pages.tell(event="training", **self.training)
         code = p.wait()
-        if held:
-            held.go()
+        with self.lock:
+            if self.state == "off":
+                while self.held:
+                    self.held.pop().go()
+            else:                                                        # not beside a performance: `follow` lets it go
+                self.waiting, self.held = self.waiting + self.held, []
         if code:
             time.sleep(0.2)
             said = [x.strip() for x in errors if x.strip()]
@@ -468,15 +542,19 @@ class Studio:
 
     def look_at(self):
         return {"state": self.state, "host": self.host.alive(), "keyboards": self.host.keyboards, "set": self.set, "models": [{k: v for k, v in m.items() if k != "path"} for m in self.models()],
-                "instruments": [{"id": k, "name": v[0]} for k, v in INSTRUMENTS.items()], "training": self.training, "uploads": self.uploads(), "said": self.said[-6:], "likes": self.likes}
+                "instruments": [{"id": k, "name": v[0]} for k, v in INSTRUMENTS.items()], "training": self.training, "uploads": self.uploads(), "said": self.said[-6:], "likes": self.likes, "liked": self.liked(), "problem": self.problem}
 
     def close(self):
         self.end()
         self.halt()
         self.remember()
         self.host.close()
-        for x in self.waiting:
+        for x in self.waiting + self.held:
             x.go()
+        if self.job and (read_text(f"{LOCK}/owner") or "").startswith(f"pid {self.job.pid} "):      # the thread that holds it ends with this program
+            with contextlib.suppress(OSError):
+                os.remove(f"{LOCK}/owner")
+                os.rmdir(LOCK)
 
 
 def read_text(path):
@@ -589,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 do = {"sound/start": lambda: s.sound(), "instrument": lambda: s.instrument(x["part"], x["kind"]), "sound/load": lambda: s.load_sound(x["part"], x["id"]),
                       "sound/save": lambda: s.save_sound(x["part"], x["name"]), "play": lambda: s.begin(x.get("model", "")), "stop": lambda: s.end(), "like": lambda: s.like(),
-                      "learn": lambda: s.learn(x["name"], list(x["artists"]), bool(x["files"])), "learn/stop": lambda: s.halt(), "forget": lambda: s.forget(x["name"]),
+                      "learn": lambda: s.learn(x["name"], list(x["artists"]), bool(x["files"]), bool(x.get("liked"))), "learn/stop": lambda: s.halt(), "forget": lambda: s.forget(x["name"]),
                       "quit": lambda: threading.Thread(target=self.server.shutdown).start()}.get(what)
                 if not do:
                     return self.answer({"error": "없는 주소"}, 404)
@@ -601,6 +679,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer({"error": f"잘못된 요청: {e!r}"}, 400)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
+        except OSError as e:
+            self.answer({"error": str(e)}, 500)
 
 
 class Server(ThreadingHTTPServer):
@@ -628,6 +708,9 @@ def main(port=8377):
         while True:
             time.sleep(20)
             studio.remember()
+            studio.lonely = studio.lonely + 1 if studio.state == "on" and not studio.pages.all else 0
+            if studio.lonely >= 6:                                       # two minutes without a page: nobody plays, and the GPU is kept busy
+                studio.end()
     threading.Thread(target=often, daemon=True).start()
     print(f"준비됐습니다: http://127.0.0.1:{port}", flush=True)
     with contextlib.suppress(KeyboardInterrupt):

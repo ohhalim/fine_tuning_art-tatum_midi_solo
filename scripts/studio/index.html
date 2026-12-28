@@ -161,6 +161,7 @@ progress { width: 100%; height: 8px; accent-color: var(--left); }
         <div class="people" id="people"></div>
         <div class="drop" id="drop">내 MIDI 파일을 여기에 끌어다 놓거나 <button id="choose">파일 고르기</button><input type="file" id="file" accept=".mid,.midi" multiple hidden></div>
         <div class="files" id="files"></div>
+        <label id="mineline" hidden><input type="checkbox" id="mine"> 연주하며 표시한 마음에 든 솔로 <span id="minecount" class="num"></span>개도 배우기</label>
         <div class="row">
           <input type="text" id="modelname" class="grow" maxlength="40" placeholder="새 모델 이름" aria-label="새 모델 이름">
           <button id="train">학습 시작</button>
@@ -192,10 +193,11 @@ let S = null, part = 'solo'
 
 // ---------- keys to the server, in order, one request at a time
 let waiting = [], sending = false
+const out = (solo, keys) => fetch('/api/' + (solo ? 'host' : 'keys'), {method: 'POST', keepalive: true, headers: {'X-Studio': '1'}, body: JSON.stringify(solo ? {cmd: 'hear', part: 'solo', keys} : {keys})})
 async function flush() {
   if (sending) return
   sending = true
-  try { while (waiting.length) { const k = waiting; waiting = []; await fetch('/api/keys', {method: 'POST', keepalive: true, headers: {'X-Studio': '1'}, body: JSON.stringify({keys: k})}) } }
+  try { while (waiting.length) { const solo = waiting[0].solo, n = waiting.findIndex(x => x.solo !== solo); await out(solo, waiting.splice(0, n < 0 ? waiting.length : n).map(x => x.k)) } }
   catch { waiting = [] }
   sending = false
 }
@@ -205,8 +207,7 @@ function key(on, pitch, velocity, by) {
   const who = down.get(pitch) || new Set()
   if (on) { who.add(by); down.set(pitch, who); if (who.size > 1) return }
   else { if (!who.delete(by) || who.size) return; down.delete(pitch) }
-  if (forSolo()) api('host', {cmd: 'hear', part: 'solo', keys: [[on ? 1 : 0, pitch, on ? velocity : 0]]}).catch(() => {})
-  else { waiting.push([on ? 1 : 0, pitch, on ? velocity : 0]); flush() }
+  waiting.push({solo: forSolo(), k: [on ? 1 : 0, pitch, on ? velocity : 0]}); flush()
   if (forSolo()) sounded({part: 'solo', on, pitch})
 }
 const lift = by => { for (const [p, who] of [...down]) if (!by || who.has(by)) { if (by) key(0, p, 0, by); else for (const b of [...who]) key(0, p, 0, b) } }
@@ -242,15 +243,15 @@ const QUALITY = {
   '': [0, 4, 7], m: [0, 3, 7], dim: [0, 3, 6], aug: [0, 4, 8], sus4: [0, 5, 7], sus2: [0, 2, 7], '6': [0, 4, 7, 9], m6: [0, 3, 7, 9], '69': [0, 4, 9, 14], m69: [0, 3, 9, 14],
   maj7: [0, 4, 7, 11], m7: [0, 3, 7, 10], '7': [0, 4, 7, 10], mmaj7: [0, 3, 7, 11], m7b5: [0, 3, 6, 10], dim7: [0, 3, 6, 9], aug7: [0, 4, 8, 10], '7sus4': [0, 5, 7, 10],
   maj9: [0, 4, 11, 14], m9: [0, 3, 10, 14], '9': [0, 4, 10, 14], m11: [0, 3, 10, 17], '13': [0, 4, 10, 21], maj13: [0, 4, 11, 21], '7b9': [0, 4, 10, 13], '7#9': [0, 4, 10, 15],
-  '7#11': [0, 4, 6, 10], maj7s11: [0, 4, 6, 11], '7b5': [0, 4, 6, 10], '7b13': [0, 4, 8, 10], '7alt': [0, 4, 8, 15], '9sus4': [0, 5, 10, 14], add9: [0, 4, 7, 14]}
-const ALIAS = {M7: 'maj7', maj: '', M: '', Maj7: 'maj7', ma7: 'maj7', j7: 'maj7', '△': 'maj7', '△7': 'maj7', 'Δ': 'maj7', 'Δ7': 'maj7', '^': 'maj7', '^7': 'maj7', '-': 'm', min: 'm', '-7': 'm7', min7: 'm7', mi7: 'm7', '-6': 'm6', '-9': 'm9', min9: 'm9', '-11': 'm11',
-  'ø': 'm7b5', 'ø7': 'm7b5', '-7b5': 'm7b5', min7b5: 'm7b5', o: 'dim', '°': 'dim', o7: 'dim7', '°7': 'dim7', '+': 'aug', '+7': 'aug7', '7+': 'aug7', '7#5': 'aug7', sus: 'sus4', '7sus': '7sus4', '9sus': '9sus4', '13sus': '9sus4', M9: 'maj9', '△9': 'maj9', 'Δ9': 'maj9',
-  mM7: 'mmaj7', 'm(maj7)': 'mmaj7', mMaj7: 'mmaj7', '-maj7': 'mmaj7', '6/9': '69', alt: '7alt', 'maj7#11': 'maj7s11', 'M7#11': 'maj7s11', '△7#11': 'maj7s11', 'Δ7#11': 'maj7s11', '11': '9sus4', '13b9': '7b9'}
+  '7#11': [0, 4, 6, 10], maj7s11: [0, 4, 6, 11], '7b5': [0, 4, 6, 10], '7b13': [0, 4, 8, 10], '7alt': [0, 4, 10, 15, 20], '9sus4': [0, 5, 10, 14], '13sus4': [0, 5, 10, 21], '13b9': [0, 4, 10, 13, 21], add9: [0, 4, 7, 14]}
+const ALIAS = {M7: 'maj7', maj: '', M: '', Maj7: 'maj7', ma7: 'maj7', j7: 'maj7', 'Δ': 'maj7', 'Δ7': 'maj7', '^': 'maj7', '^7': 'maj7', '-': 'm', min: 'm', '-7': 'm7', min7: 'm7', mi7: 'm7', '-6': 'm6', '-9': 'm9', min9: 'm9', '-11': 'm11',
+  'ø': 'm7b5', 'ø7': 'm7b5', '-7b5': 'm7b5', min7b5: 'm7b5', o: 'dim', '°': 'dim', o7: 'dim7', '°7': 'dim7', '+': 'aug', '+7': 'aug7', '7+': 'aug7', '7#5': 'aug7', sus: 'sus4', '7sus': '7sus4', '9sus': '9sus4', '13sus': '13sus4', M9: 'maj9', 'Δ9': 'maj9',
+  mM7: 'mmaj7', 'm(maj7)': 'mmaj7', mMaj7: 'mmaj7', '-maj7': 'mmaj7', '6/9': '69', alt: '7alt', 'maj7#11': 'maj7s11', 'M7#11': 'maj7s11', 'Δ7#11': 'maj7s11', '11': '9sus4'}
 function chord(text) {                                 // root between F2 and E3 and the rest above it, as in the lessons of the model
   const m = /^([A-Ga-g])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?$/.exec(text)
   if (!m) return null
   const pc = (l, a) => ({C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11}[l.toUpperCase()] + (/[#♯]/.test(a) ? 1 : /[b♭]/.test(a) ? -1 : 0) + 12) % 12
-  const q = m[3].replace(/♯/g, '#').replace(/♭/g, 'b'), shape = QUALITY[q in QUALITY ? q : ALIAS[q]]
+  const q = m[3].replace(/♯/g, '#').replace(/♭/g, 'b').replace(/[∆△]/g, 'Δ'), shape = QUALITY[q in QUALITY ? q : ALIAS[q]]
   if (!shape) return null
   const root = 41 + (pc(m[1], m[2]) - 41 % 12 + 12) % 12
   if (!m[4]) return shape.map(x => root + x)
@@ -308,7 +309,7 @@ addEventListener('keyup', ev => {
   if (digit) release((+digit[1] + 9) % 10)
 })
 addEventListener('blur', () => { lift('mouse'); for (const c in PIANO) lift(c); if (!$('hold').checked) stopPad() })
-addEventListener('pagehide', () => lift())
+addEventListener('pagehide', () => { if (down.size) out(forSolo(), [...down.keys()].map(p => [0, p, 0])); down.clear() })      // in one request: nothing after it is sent any more
 
 // ---------- what sounds: keys light up, and the last 8 seconds
 const notes = [], ringing = {solo: new Map(), left: new Map()}, SPAN = 8000
@@ -340,7 +341,7 @@ function draw(now) {                                   // at most 20 times a sec
 requestAnimationFrame(draw)
 
 // ---------- playing
-function showPlay(why) {
+function showPlay(why, bad = true) {
   const on = S.state
   $('go').textContent = on === 'off' ? '연주 시작' : '연주 끝내기'
   $('go').classList.toggle('on', on !== 'off')
@@ -349,7 +350,7 @@ function showPlay(why) {
   $('model').disabled = on !== 'off'
   $('try').hidden = on !== 'off'
   $('now').textContent = why || {off: '', loading: '모델을 준비하는 중입니다.', on: '코드를 치면 솔로가 나옵니다.'}[on]
-  $('now').classList.toggle('bad', !!why)
+  $('now').classList.toggle('bad', !!why && bad)
   $('wake').hidden = S.host
 }
 function showModels() {
@@ -395,10 +396,14 @@ async function turn(name, value) {                     // the newest value only:
   try { while (Object.keys(lastSet).length) { const [n] = Object.keys(lastSet), v = lastSet[n]; delete lastSet[n]; await api('host', {cmd: 'set', part, name: n, value: v}) } } catch (e) { lastSet = {}; toast(e.message) }
   turning = false
 }
+let reading = false
 async function knobs() {
-  if (!S || !S.host || S.set[part] !== 'serum') return
+  if (reading || !S || !S.host || S.set[part] !== 'serum') return
+  reading = true
   const p = part, x = await api('host', {cmd: 'values', part: p, names: KNOBS.flatMap(k => k[2] ? [k[0], k[2]] : [k[0]])}).catch(() => null)
-  if (!x || p !== part) return
+  reading = false
+  if (p !== part) return knobs()
+  if (!x) return
   const by = Object.fromEntries(x.values.map(v => [v.name, v]))
   for (const [name] of KNOBS) {
     const k = knobEl[name], v = by[name]
@@ -442,9 +447,12 @@ $('hear').onclick = act(async () => {
 $('keep').onclick = act(async () => {
   const x = await api('sound/save', {part, name: $('soundname').value}); S.set.sound[part] = x.id; sounds = await api('sounds'); $('find').value = ''; $('soundname').value = ''; showSounds(); toast('저장했습니다. FL Studio의 세럼에서도 열립니다.')
 })
+let asking = false                                      // one at a time: a browser opens six connections, and the keys need one of them
 setInterval(async () => {
-  if (document.hidden || !S || !S.host) return
+  if (asking || document.hidden || !S || !S.host) return
+  asking = true
   const x = await api('host', {cmd: 'levels'}).catch(() => null)
+  asking = false
   if (x) $('level').style.width = Math.min(100, 100 * Math.sqrt(x.levels[part])) + '%'
 }, 250)
 setInterval(() => { if (!document.hidden && !dragging) knobs() }, 2500)
@@ -468,6 +476,7 @@ $('modelname').oninput = () => named = !!$('modelname').value
 $('person').oninput = showPeople
 function showFiles(x) {
   S.uploads = x
+  $('mineline').hidden = !S.liked; $('minecount').textContent = S.liked
   const bad = (x.recordings || []).filter(r => !r.ok)
   $('files').replaceChildren(...(x.files || []).map(f => { const b = el('button', {textContent: '빼기'}); b.onclick = act(async () => showFiles(await api('forget', {name: f}))); return el('div', {}, el('span', {textContent: f}), b) }),
     ...((x.recordings || []).length ? [el('span', {className: 'soft', textContent: `쓸 수 있는 녹음 ${x.recordings.length - bad.length}개, ${x.recordings.reduce((a, r) => a + r.minutes, 0).toFixed(1)}분`})] : []),
@@ -485,7 +494,7 @@ $('drop').ondragover = ev => { ev.preventDefault(); $('drop').classList.add('ove
 $('drop').ondragleave = () => $('drop').classList.remove('over')
 $('drop').ondrop = ev => { ev.preventDefault(); $('drop').classList.remove('over'); send([...ev.dataTransfer.files]) }
 addEventListener('dragover', ev => ev.preventDefault()); addEventListener('drop', ev => ev.preventDefault())       // beside the box: do not leave the page
-$('train').onclick = act(async () => { await api('learn', {name: $('modelname').value, artists: [...chosen], files: (S.uploads.recordings || []).some(r => r.ok)}); named = false })
+$('train').onclick = act(async () => { await api('learn', {name: $('modelname').value, artists: [...chosen], files: (S.uploads.recordings || []).some(r => r.ok), liked: S.liked > 0 && $('mine').checked}); named = false })
 $('tstop').onclick = act(() => api('learn/stop', {}))
 function showTraining(t) {
   S.training = t
@@ -509,7 +518,7 @@ function listen() {
   es.onmessage = act(async m => {
     for (const x of JSON.parse(m.data)) {
       if (x.event === 'note') sounded(x)
-      else if (x.event === 'play') { S.state = x.state; if (x.state === 'off') stopPad(); showPlay(x.why) }
+      else if (x.event === 'play') { S.state = x.state; if (x.state === 'off') stopPad(); showPlay(x.why, x.problem); if (x.state === 'off') { S.liked += S.likes; showFiles(S.uploads) } }
       else if (x.event === 'host') { S.host = x.alive; showPlay(); if (x.alive) showSound() }
       else if (x.event === 'keyboards') { S.keyboards = x; showKeyboards() }
       else if (x.event === 'training') showTraining(x)
@@ -524,6 +533,7 @@ function listen() {
 async function load() {
   S = await api('state')
   $('kind').replaceChildren(...S.instruments.map(i => el('option', {value: i.id, textContent: i.name})))
+  if (S.problem) toast(S.problem)
   showModels(); showPlay(); showKeyboards(); showSound(); showTraining(S.training); showFiles(S.uploads)
 }
 act(async () => { listen(); [sounds, people] = await Promise.all([api('sounds'), api('artists')]); await load(); showPeople(); drawPads() })()

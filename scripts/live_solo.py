@@ -1092,8 +1092,8 @@ def choose_ports(ins, outs, in_port="auto", out_port="auto"):
             raise SystemExit(f'{why} 맥의 Audio MIDI 설정 → 윈도우 → MIDI 스튜디오 보기 → IAC Driver에서 "기기가 온라인 상태임"을 켜고 '
                              f'버스 이름이 "AI In"과 "버스 2"인지 확인하세요. 연결된 {what}: {shown(names)}')
         raise SystemExit(f'"{name}"에 맞는 {what}이 없거나 둘 이상입니다. 아래 이름의 일부를 지정하세요. 연결된 {what}: {shown(names)}')
-    # a keyboard may show a second input for its transport buttons
-    keys = [n for n in ins if not is_iac(n) and not any(x in display_name(n).lower() for x in ("live solo", "fl studio", "transport"))]
+    # a keyboard may show a second input for its transport buttons; "web keys" is the studio page (docs/STUDIO.md)
+    keys = [n for n in ins if not is_iac(n) and not any(x in display_name(n).lower() for x in ("live solo", "web keys", "fl studio", "transport"))]
     if in_port == "auto":
         if not keys:
             raise SystemExit("MIDI 건반을 찾지 못했습니다. 건반의 전원과 USB 연결을 확인하고 다시 실행하세요. "

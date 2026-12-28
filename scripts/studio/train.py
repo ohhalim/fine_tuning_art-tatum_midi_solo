@@ -1,6 +1,6 @@
 """A model from chosen playing, for the studio page (docs/STUDIO.md).
 
-  train.py <job.json>      {"name", "folder", "artists": [names], "files": [.mid files], "minutes": per pianist, "start": weights}
+  train.py <job.json>      {"name", "folder", "artists": [names], "files": [.mid files], "liked": folder of performances, "minutes": per pianist, "start": weights}
   train.py index <out>     the pianists of all.json with their songs and minutes
   train.py look <.mid>...  what each recording holds and whether it can be used
 
@@ -24,6 +24,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE)]
 import own_playing as own  # noqa: E402
+import live_solo as s  # noqa: E402
 import personalize as p  # noqa: E402
 import solo_judge as j  # noqa: E402
 
@@ -116,17 +117,25 @@ def lessons(job):
     mine = [{"title": name, "notes": notes} for name, notes, _ in from_files(job["files"]) if notes]
     if mine:
         tell(info=f"넣은 MIDI: {len(mine)}개, {sum(map(length, mine)):.0f}분")
+    liked = []
+    if job.get("liked"):                                     # the player's own chords under them are kept as they were played
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.liked(job["liked"], f"{job['folder']}/liked.json")
+        liked = [{**x, "title": f"own liked {x['title']}"} for x in p.read(f"{job['folder']}/liked.json")]
+        tell(info=f"마음에 든 솔로: {len(liked)}개, {sum(map(length, liked)):.1f}분")
     # "own" in front: two_hand.load_songs keeps every title that begins like a held-out song out of training
     chosen = [{"title": f"own {i} {x['title']}", "artist": "me", "notes": x["notes"]} for i, x in enumerate(chosen + mine)]
-    if len(chosen) < 2:
+    if len(chosen) == 1 or not chosen and not liked:
         raise SystemExit("곡이 둘 이상 있어야 합니다. 하나는 학습에서 빼 두고 지나치게 외우는지 확인하는 데 씁니다.")
-    away = chosen[::6] if len(chosen) > 2 else chosen[:1]
-    keep = [x for x in chosen if x not in away]
-    train = over_chords(keep, rng, weights)
-    test = [y for x in over_chords(away, rng, weights) for y in p.pieces(x)][:8]
+    if chosen:
+        away = chosen[::6] if len(chosen) > 2 else chosen[:1]
+        train, test = over_chords([x for x in chosen if x not in away], rng, weights) + liked, over_chords(away, rng, weights)
+    else:
+        train, test = [x for i, x in enumerate(liked) if i % 6], liked[::6]
+    test = [y for x in test for y in p.pieces(x)][:8]
     n = sum(map(p.size, train))
     if n < p.NEED or not test:
-        raise SystemExit(f"자료가 부족합니다. 학습에 쓸 조각 {n}개, 필요 {p.NEED}개. 곡을 더 넣어 주세요.")
+        raise SystemExit(f"자료가 부족합니다. 학습에 쓸 조각 {n}개(필요 {p.NEED}개), 확인에 쓸 조각 {len(test)}개(필요 1개). 곡을 더 넣어 주세요.")
     c = p.Place()
     c.current = lambda: job["start"]
     old, lora, log, prev, data = p.in_use(c)
@@ -183,6 +192,8 @@ def go(path):
     p.put(f"{folder}/temp.txt", temp + "\n")
     tell(step="능력 확인", part=0.88)
     said = check(folder, weights, temp)
+    if said is None:
+        tell(warn=f"능력은 확인하지 못했습니다. 기록: {folder}/check.log")
     with contextlib.suppress(OSError):
         os.remove(f"{run}/data.json")                        # 100 MB that can be made again
     p.save(f"{folder}/model.json", {"name": job["name"], "artists": job["artists"], "files": [os.path.basename(x) for x in job["files"]],

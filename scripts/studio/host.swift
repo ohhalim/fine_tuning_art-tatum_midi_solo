@@ -59,7 +59,7 @@ final class Part {
     func quiet() {
         lock.lock(); defer { lock.unlock() }
         guard let u = unit else { return }
-        for p in down { MusicDeviceMIDIEvent(u.audioUnit, 0x80, UInt32(p), 0, 0) }
+        for p in down { MusicDeviceMIDIEvent(u.audioUnit, 0x80, UInt32(p), 0, 0); tell(name, 0x80, p, 0) }
         down = []
         MusicDeviceMIDIEvent(u.audioUnit, 0xB0, 64, 0, 0)
         MusicDeviceMIDIEvent(u.audioUnit, 0xB0, 123, 0, 0)
@@ -95,6 +95,7 @@ func load(_ p: Part, _ kind: String, _ program: Int, _ done: @escaping (Error?) 
         p.lock.lock(); p.unit = u; p.kind = kind; p.down = []; p.lock.unlock()
     }
     if kind.hasSuffix(".sf2") {
+        guard FileManager.default.isReadableFile(atPath: kind) else { return done(Failure(text: "음색 파일이 없음: \(kind)")) }      // an empty sampler would beep
         let u = AVAudioUnitSampler()
         put(u)
         do {
@@ -239,17 +240,25 @@ func tell(_ who: String, _ a: UInt8, _ b: UInt8, _ c: UInt8) {
     if k == 0x90 || k == 0x80 { say(["event": "note", "part": who, "on": k == 0x90 && c > 0, "pitch": Int(b), "velocity": Int(c), "t": ProcessInfo.processInfo.systemUptime * 1000]) }
 }
 
+var pressed = Set<UInt8>()                                                        // what the MIDI keyboard holds down
+let pressedLock = NSLock()
+func letGo() {
+    pressedLock.lock(); let all = pressed; pressed = []; pressedLock.unlock()
+    for p in all { key(0x80, p, 0) }
+    key(0xB0, 64, 0)
+}
+
 func link() {
     midiLock.lock(); defer { midiLock.unlock() }
     let now = sources(), mine = keyboard == "auto" ? now.first { isKeyboard($0.1) }?.1 ?? "" : keyboard
     for (e, _) in linked where !now.contains(where: { $0.0 == e }) {              // it has gone: what it held down must not go on
         let k = linked.removeValue(forKey: e)
-        if k == 1 { parts["solo"]!.quiet() } else if k == 2 { parts["left"]!.quiet() }
+        if k == 1 { parts["solo"]!.quiet() } else if k == 2 { parts["left"]!.quiet() } else { letGo() }
     }
     for (e, n) in now {
         let want = n.contains("live solo out") ? 1 : n.contains("live solo left") ? 2 : !mine.isEmpty && n == mine ? 3 : 0
         if linked[e] == want || (want == 0 && linked[e] == nil) { continue }
-        if linked[e] != nil { MIDIPortDisconnectSource(input, e); linked[e] = nil }
+        if let k = linked[e] { MIDIPortDisconnectSource(input, e); linked[e] = nil; if k == 3 { letGo() } }
         if want > 0, MIDIPortConnectSource(input, e, UnsafeMutableRawPointer(bitPattern: want)) == noErr { linked[e] = want }
     }
     say(["event": "keyboards", "names": now.map { $0.1 }.filter(isKeyboard), "chosen": mine])
@@ -262,7 +271,7 @@ func midi() throws {
     MIDIInputPortCreateWithBlock(client, "studio in" as CFString, &input, { list, ref in
         let from = Int(bitPattern: ref)
         for p in list.unsafeSequence() {
-            let n = Int(p.pointee.length)
+            let n = min(Int(p.pointee.length), 256)                               // Swift sees 256 bytes of a packet; only a system-exclusive message is longer
             withUnsafeBytes(of: p.pointee.data) { d in
                 var i = 0
                 while i < n {
@@ -273,7 +282,10 @@ func midi() throws {
                     let b = d[i + 1], c = size == 3 ? d[i + 2] : 0
                     i += size
                     guard k == 0x90 || k == 0x80 || (k == 0xB0 && b == 64) else { continue }
-                    if from == 3 { key(a, b, c) } else {
+                    if from == 3 {
+                        pressedLock.lock(); if k == 0x90 && c > 0 { pressed.insert(b) } else if k != 0xB0 { pressed.remove(b) }; pressedLock.unlock()
+                        key(a, b, c)
+                    } else {
                         let who = from == 1 ? "solo" : "left"
                         parts[who]!.midi(a, b, c)
                         tell(who, a, b, c)
@@ -330,10 +342,17 @@ func act(_ m: [String: Any]) {
     } catch { fail(error) }
 }
 
+func again(_ first: Bool) {                                                       // the new device may need a moment, or there is none yet
+    do { try start() } catch {
+        if first { say(["event": "error", "text": "소리 장치가 바뀌어 소리가 멈췄습니다. 장치가 준비되면 이어집니다: \(error.localizedDescription)"]) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { again(false) }
+    }
+}
+
 NSApplication.shared.setActivationPolicy(.accessory)                             // a window when asked for, nothing in the Dock
 for p in parts.values { engine.attach(p.mixer); engine.connect(p.mixer, to: engine.mainMixerNode, format: format) }
 NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in      // headphones put in or taken out
-    do { try start() } catch { say(["event": "error", "text": "소리 장치가 바뀐 뒤 다시 켜지 못함: \(error.localizedDescription)"]) }
+    again(true)
 }
 do { try midi() } catch { say(["event": "error", "text": (error as? Failure)?.text ?? "\(error)"]); exit(1) }
 Thread.detachNewThread {
