@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="darkreader-lock">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>재즈 파트너</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --ground: #e9ebe6; --panel: #f7f8f4; --line: #cdd2c8; --ink: #1d2320; --soft: #5f6a63;
+  --left: #1f6f78; --left-wash: #d3e6e6; --solo: #b8501c; --solo-wash: #f6dfcf;
+  --white-key: #fdfdfa; --black-key: #262c29; --bad: #a3262a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #151a18; --panel: #1e2522; --line: #36403b; --ink: #e8ece6; --soft: #9aa69f;
+    --left: #63b7bd; --left-wash: #1d3c3f; --solo: #ec8a50; --solo-wash: #46291a;
+    --white-key: #d9ddd5; --black-key: #101412; --bad: #ef8584;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; }
+button, select, input { font: inherit; color: inherit; }
+button, select, input[type=text], input[type=search] {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 11px; min-height: 36px;
+}
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--soft); }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--left); outline-offset: 2px; }
+label { color: var(--soft); }
+h2 { font-size: 17px; margin: 0; font-weight: 650; }
+h3 { font-size: 14px; margin: 0; font-weight: 600; color: var(--soft); }
+.num { font-variant-numeric: tabular-nums; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.grow { flex: 1 1 160px; min-width: 0; }
+.soft { color: var(--soft); }
+.bad { color: var(--bad); }
+
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 10px 20px; }
+header h1 { font-size: 18px; margin: 0 10px 0 0; font-weight: 700; }
+#go { background: var(--solo); border-color: var(--solo); color: var(--panel); font-weight: 650; min-width: 118px; }
+#go.on { background: var(--ink); border-color: var(--ink); }
+#now { min-width: 0; }
+
+main { padding: 18px 20px 60px; display: grid; gap: 18px; max-width: 1480px; margin: 0 auto; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
+#roll { display: block; width: 100%; height: 170px; }
+.keys { position: relative; height: 128px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.key { position: absolute; top: 0; border: 1px solid var(--line); border-radius: 0 0 4px 4px; background: var(--white-key); height: 100%; color: #59625d; font-size: 11px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 5px; }
+.key.black { background: var(--black-key); border-color: var(--black-key); height: 62%; z-index: 2; color: #aab4ae; }
+.key.left { background: var(--left); color: #fff; }
+.key.solo { background: var(--solo); color: #fff; }
+.pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 8px; }
+.pad { min-height: 62px; font-size: 18px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.25; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pad small { font-size: 11px; font-weight: 400; color: var(--soft); }
+.pad.down { background: var(--left-wash); border-color: var(--left); }
+.stack { display: grid; gap: 14px; }
+.two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
+@media (max-width: 960px) { .two { grid-template-columns: minmax(0, 1fr); } }
+
+.tabs button { border-radius: 6px 6px 0 0; border-bottom: 3px solid transparent; background: none; border-color: transparent; font-weight: 600; }
+.tabs button[aria-selected=true] { border-bottom-color: var(--tone); }
+#sound { --tone: var(--solo); }
+#sound.left { --tone: var(--left); }
+.knobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 12px 20px; }
+.knob { display: grid; grid-template-columns: 1fr auto; font-size: 14px; }
+.knob output { color: var(--soft); font-size: 13px; }
+.knob input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--tone); margin: 2px 0 0; }
+.knob.idle { opacity: .5; }
+.meter { height: 6px; background: var(--ground); border-radius: 3px; overflow: hidden; flex: 1 1 100px; }
+.meter i { display: block; height: 100%; width: 0; background: var(--tone); }
+
+.people { max-height: 268px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.people label { display: grid; grid-template-columns: auto 1fr auto; gap: 9px; padding: 6px 11px; color: var(--ink); cursor: pointer; }
+.people label:hover { background: var(--ground); }
+.chip { border-radius: 18px; padding: 4px 13px; }
+.chip.on { background: var(--left-wash); border-color: var(--left); }
+.drop { border: 1.5px dashed var(--line); border-radius: 6px; padding: 14px; text-align: center; color: var(--soft); }
+.drop.over { border-color: var(--left); background: var(--left-wash); }
+.files { display: grid; gap: 4px; font-size: 14px; }
+.files div { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start; }
+.files button { min-height: 26px; padding: 1px 9px; font-size: 13px; }
+progress { width: 100%; height: 8px; accent-color: var(--left); }
+#toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--ground); padding: 9px 17px; border-radius: 6px; max-width: min(620px, 92vw); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>재즈 파트너</h1>
+    <select id="model" aria-label="연주할 모델"></select>
+    <button id="go">연주 시작</button>
+    <button id="like" disabled>마음에 듦</button>
+    <span id="now" class="soft grow" aria-live="polite"></span>
+    <button id="wake" hidden>소리 다시 켜기</button>
+  </div>
+</header>
+<main>
+  <section class="stack">
+    <div class="row">
+      <h2>내 코드와 솔로</h2>
+      <span class="soft grow"><b style="color:var(--left)">내 왼손</b> · <b style="color:var(--solo)">AI 솔로</b></span>
+      <label for="midi">MIDI 건반</label>
+      <select id="midi"></select>
+    </div>
+    <canvas id="roll" role="img" aria-label="지난 8초 동안 울린 음"></canvas>
+    <div class="keys" id="keys"></div>
+    <div class="row">
+      <label for="chords">코드</label>
+      <input type="text" id="chords" class="grow" spellcheck="false" autocomplete="off">
+      <label><input type="checkbox" id="hold"> 다음 코드까지 이어 누르기</label>
+      <label for="typing">맥 자판</label>
+      <select id="typing"><option value="chord">1~9, 0: 코드</option><option value="piano">건반 (Z줄 C3, Q줄 C4)</option></select>
+      <span id="try"><label for="who">시작 전 건반 소리</label> <select id="who"><option value="left">왼손 악기</option><option value="solo">솔로 악기</option></select></span>
+    </div>
+    <div class="pads" id="pads"></div>
+  </section>
+
+  <div class="two">
+    <section class="stack" id="sound">
+      <div class="row">
+        <h2>소리</h2>
+        <div class="row tabs grow" role="tablist">
+          <button role="tab" data-part="solo" aria-selected="true">AI 솔로</button>
+          <button role="tab" data-part="left" aria-selected="false">내 왼손</button>
+        </div>
+      </div>
+      <div class="row">
+        <select id="kind" aria-label="악기"></select>
+        <button id="window">세럼 창 열기</button>
+        <button id="hear">들어 보기</button>
+        <label for="volume">크기</label>
+        <input type="range" id="volume" min="0" max="1.5" step="0.01">
+        <div class="meter" aria-hidden="true"><i id="level"></i></div>
+      </div>
+      <div class="stack" id="serum">
+        <div class="row">
+          <input type="search" id="find" placeholder="소리 찾기" aria-label="소리 찾기" style="width:130px">
+          <select id="preset" class="grow" aria-label="세럼 소리"></select>
+          <button id="before" aria-label="이전 소리">◀</button>
+          <button id="after" aria-label="다음 소리">▶</button>
+        </div>
+        <div class="knobs" id="knobs"></div>
+        <div class="row">
+          <input type="text" id="soundname" class="grow" maxlength="40" placeholder="내 소리 이름" aria-label="내 소리 이름">
+          <button id="keep">이 소리 저장</button>
+        </div>
+      </div>
+      <div id="plain" class="soft" hidden>세럼을 고르면 소리를 고칠 수 있습니다.</div>
+    </section>
+
+    <section class="stack">
+      <h2>개인화</h2>
+      <div class="stack" id="learn">
+        <div class="row" id="quick"></div>
+        <input type="search" id="person" placeholder="피아니스트 찾기" aria-label="피아니스트 찾기">
+        <div class="people" id="people"></div>
+        <div class="drop" id="drop">내 MIDI 파일을 여기에 끌어다 놓거나 <button id="choose">파일 고르기</button><input type="file" id="file" accept=".mid,.midi" multiple hidden></div>
+        <div class="files" id="files"></div>
+        <label id="mineline" hidden><input type="checkbox" id="mine"> 연주하며 표시한 마음에 든 솔로 <span id="minecount" class="num"></span>개도 배우기</label>
+        <div class="row">
+          <input type="text" id="modelname" class="grow" maxlength="40" placeholder="새 모델 이름" aria-label="새 모델 이름">
+          <button id="train">학습 시작</button>
+        </div>
+      </div>
+      <div class="stack" id="progress" hidden>
+        <div class="row"><b id="tname"></b><span id="tstep" class="grow"></span><button id="tstop">멈추기</button></div>
+        <progress id="tbar" max="1"></progress>
+        <div id="tlog" class="soft" style="font-size:14px"></div>
+      </div>
+    </section>
+  </div>
+</main>
+<div id="toast" role="alert" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id)
+const api = async (what, body) => {
+  const r = await fetch('/api/' + what, body === undefined ? {} : {method: 'POST', headers: {'X-Studio': '1'}, body: body instanceof Blob ? body : JSON.stringify(body)})
+  const x = await r.json()
+  if (!r.ok) throw new Error(x.error)
+  return x
+}
+let toastTimer
+const toast = text => { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 6000) }
+const act = f => async (...a) => { try { return await f(...a) } catch (e) { toast(e instanceof TypeError ? '스튜디오 프로그램이 꺼져 있습니다. 메뉴에서 다시 여세요.' : e.message) } }
+const el = (tag, set = {}, ...kids) => { const e = Object.assign(document.createElement(tag), set); e.append(...kids); return e }
+let S = null, part = 'solo'
+
+// ---------- keys to the server, in order, one request at a time
+let waiting = [], sending = false
+const out = (solo, keys) => fetch('/api/' + (solo ? 'host' : 'keys'), {method: 'POST', keepalive: true, headers: {'X-Studio': '1'}, body: JSON.stringify(solo ? {cmd: 'hear', part: 'solo', keys} : {keys})})
+async function flush() {
+  if (sending) return
+  sending = true
+  try { while (waiting.length) { const solo = waiting[0].solo, n = waiting.findIndex(x => x.solo !== solo); await out(solo, waiting.splice(0, n < 0 ? waiting.length : n).map(x => x.k)) } }
+  catch { waiting = [] }
+  sending = false
+}
+const down = new Map()                                 // pitch -> who holds it: a pitch goes up when nobody does
+const forSolo = () => S && S.state === 'off' && $('who').value === 'solo'
+function key(on, pitch, velocity, by) {
+  const who = down.get(pitch) || new Set()
+  if (on) { who.add(by); down.set(pitch, who); if (who.size > 1) return }
+  else { if (!who.delete(by) || who.size) return; down.delete(pitch) }
+  waiting.push({solo: forSolo(), k: [on ? 1 : 0, pitch, on ? velocity : 0]}); flush()
+  if (forSolo()) sounded({part: 'solo', on, pitch})
+}
+const lift = by => { for (const [p, who] of [...down]) if (!by || who.has(by)) { if (by) key(0, p, 0, by); else for (const b of [...who]) key(0, p, 0, b) } }
+
+// ---------- the keyboard on the page
+const LOW = 36, HIGH = 96, BLACK = [1, 3, 6, 8, 10], keyEl = {}
+{
+  const whites = []
+  for (let p = LOW; p <= HIGH; p++) if (!BLACK.includes(p % 12)) whites.push(p)
+  const w = 100 / whites.length
+  for (let p = LOW; p <= HIGH; p++) {
+    const black = BLACK.includes(p % 12), i = whites.filter(x => x < p).length
+    const e = el('div', {className: 'key' + (black ? ' black' : ''), textContent: p % 12 ? '' : 'C' + (p / 12 - 1)})
+    e.style.left = (black ? (i - .31) * w : i * w) + '%'; e.style.width = (black ? w * .62 : w) + '%'; e.dataset.p = p
+    $('keys').append(keyEl[p] = e)
+  }
+  let last = null
+  const at = ev => { const e = document.elementFromPoint(ev.clientX, ev.clientY); return e && e.dataset.p ? e : null }
+  const move = ev => {
+    const e = at(ev), p = e ? +e.dataset.p : null
+    if (p === last) return
+    if (last !== null) key(0, last, 0, 'mouse')
+    last = p
+    if (p !== null) { const b = e.getBoundingClientRect(); key(1, p, Math.round(35 + 65 * (ev.clientY - b.top) / b.height), 'mouse') }       // nearer the edge, louder
+  }
+  $('keys').onpointerdown = ev => { $('keys').setPointerCapture(ev.pointerId); move(ev) }
+  $('keys').onpointermove = ev => { if (ev.buttons) move(ev) }
+  $('keys').onpointerup = $('keys').onpointercancel = () => { if (last !== null) key(0, last, 0, 'mouse'); last = null }
+}
+
+// ---------- chords
+const QUALITY = {
+  '': [0, 4, 7], m: [0, 3, 7], dim: [0, 3, 6], aug: [0, 4, 8], sus4: [0, 5, 7], sus2: [0, 2, 7], '6': [0, 4, 7, 9], m6: [0, 3, 7, 9], '69': [0, 4, 9, 14], m69: [0, 3, 9, 14],
+  maj7: [0, 4, 7, 11], m7: [0, 3, 7, 10], '7': [0, 4, 7, 10], mmaj7: [0, 3, 7, 11], m7b5: [0, 3, 6, 10], dim7: [0, 3, 6, 9], aug7: [0, 4, 8, 10], '7sus4': [0, 5, 7, 10],
+  maj9: [0, 4, 11, 14], m9: [0, 3, 10, 14], '9': [0, 4, 10, 14], m11: [0, 3, 10, 17], '13': [0, 4, 10, 21], maj13: [0, 4, 11, 21], '7b9': [0, 4, 10, 13], '7#9': [0, 4, 10, 15],
+  '7#11': [0, 4, 6, 10], maj7s11: [0, 4, 6, 11], '7b5': [0, 4, 6, 10], '7b13': [0, 4, 8, 10], '7alt': [0, 4, 10, 15, 20], '9sus4': [0, 5, 10, 14], '13sus4': [0, 5, 10, 21], '13b9': [0, 4, 10, 13, 21], add9: [0, 4, 7, 14]}
+const ALIAS = {M7: 'maj7', maj: '', M: '', Maj7: 'maj7', ma7: 'maj7', j7: 'maj7', 'Δ': 'maj7', 'Δ7': 'maj7', '^': 'maj7', '^7': 'maj7', '-': 'm', min: 'm', '-7': 'm7', min7: 'm7', mi7: 'm7', '-6': 'm6', '-9': 'm9', min9: 'm9', '-11': 'm11',
+  'ø': 'm7b5', 'ø7': 'm7b5', '-7b5': 'm7b5', min7b5: 'm7b5', o: 'dim', '°': 'dim', o7: 'dim7', '°7': 'dim7', '+': 'aug', '+7': 'aug7', '7+': 'aug7', '7#5': 'aug7', sus: 'sus4', '7sus': '7sus4', '9sus': '9sus4', '13sus': '13sus4', M9: 'maj9', 'Δ9': 'maj9',
+  mM7: 'mmaj7', 'm(maj7)': 'mmaj7', mMaj7: 'mmaj7', '-maj7': 'mmaj7', '6/9': '69', alt: '7alt', 'maj7#11': 'maj7s11', 'M7#11': 'maj7s11', 'Δ7#11': 'maj7s11', '11': '9sus4'}
+function chord(text) {                                 // root between F2 and E3 and the rest above it, as in the lessons of the model
+  const m = /^([A-Ga-g])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?$/.exec(text)
+  if (!m) return null
+  const pc = (l, a) => ({C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11}[l.toUpperCase()] + (/[#♯]/.test(a) ? 1 : /[b♭]/.test(a) ? -1 : 0) + 12) % 12
+  const q = m[3].replace(/♯/g, '#').replace(/♭/g, 'b').replace(/[∆△]/g, 'Δ'), shape = QUALITY[q in QUALITY ? q : ALIAS[q]]
+  if (!shape) return null
+  const root = 41 + (pc(m[1], m[2]) - 41 % 12 + 12) % 12
+  if (!m[4]) return shape.map(x => root + x)
+  const bass = 41 + (pc(m[4], m[5]) - 41 % 12 + 12) % 12
+  return [bass, ...new Set(shape.map(x => bass + ((root + x - bass) % 12 + 12) % 12).filter(p => p !== bass))].sort((a, b) => a - b)
+}
+let pads = [], held = null
+const store = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v) } catch { return null } }
+$('chords').value = store('chords') || 'Dm7 G7 Cmaj7 A7 Dm9 G13 C6 E7b9'
+$('hold').checked = store('hold') !== '0'
+$('typing').value = store('typing') || 'chord'
+function drawPads() {
+  lift('pad'); held = null
+  const words = $('chords').value.trim().split(/[\s,|]+/).filter(Boolean).slice(0, 24)
+  store('chords', $('chords').value)
+  pads = words.map((w, i) => {
+    const notes = chord(w), e = el('button', {className: 'pad', disabled: !notes, title: notes ? '' : '읽을 수 없는 코드'}, w, el('small', {textContent: !notes ? '모르는 코드' : i < 10 ? (i + 1) % 10 : ''}))
+    e.onpointerdown = ev => { e.setPointerCapture(ev.pointerId); press(i) }
+    e.onpointerup = e.onpointercancel = () => release(i)
+    e.onclick = ev => { if (ev.detail === 0) { press(i); if (!$('hold').checked) setTimeout(() => release(i), 600) } }        // pressed with Enter or Space
+    return {e, notes}
+  })
+  $('pads').replaceChildren(...pads.map(p => p.e))
+}
+function press(i) {
+  if (!pads[i] || !pads[i].notes) return
+  stopPad()
+  held = i
+  pads[i].e.classList.add('down')
+  for (const p of pads[i].notes) key(1, p, 58 + Math.floor(Math.random() * 9), 'pad')
+}
+function stopPad() { if (held !== null) { pads[held].e.classList.remove('down'); lift('pad'); held = null } }
+const release = i => { if (held === i && !$('hold').checked) stopPad() }
+$('chords').oninput = drawPads
+$('hold').onchange = () => { store('hold', $('hold').checked ? '1' : '0'); if (!$('hold').checked) stopPad() }
+$('typing').onchange = () => { store('typing', $('typing').value); lift(); $('typing').blur() }
+$('who').onfocus = () => lift()
+
+const PIANO = {}                                       // by place on the board, so that the Korean input mode does not matter; as typing_keyboard.py
+;['KeyZ', 'KeyS', 'KeyX', 'KeyD', 'KeyC', 'KeyV', 'KeyG', 'KeyB', 'KeyH', 'KeyN', 'KeyJ', 'KeyM'].forEach((c, i) => PIANO[c] = 48 + i)
+;['KeyQ', 'Digit2', 'KeyW', 'Digit3', 'KeyE', 'KeyR', 'Digit5', 'KeyT', 'Digit6', 'KeyY', 'Digit7', 'KeyU', 'KeyI', 'Digit9', 'KeyO', 'Digit0', 'KeyP'].forEach((c, i) => PIANO[c] = 60 + i)
+const writing = e => /^(TEXTAREA|SELECT)$/.test(e.tagName) || e.tagName === 'INPUT' && !/^(checkbox|range)$/.test(e.type)
+addEventListener('keydown', ev => {
+  if (ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey || writing(ev.target)) return
+  const digit = /^Digit(\d)$/.exec(ev.code)
+  if (ev.code === 'Escape') { stopPad(); lift() }
+  else if ($('typing').value === 'piano' && ev.code in PIANO) key(1, PIANO[ev.code], 61, ev.code)
+  else if ($('typing').value === 'chord' && digit) press((+digit[1] + 9) % 10)
+  else return
+  ev.preventDefault()
+})
+addEventListener('keyup', ev => {
+  const digit = /^Digit(\d)$/.exec(ev.code)
+  if (ev.code in PIANO) lift(ev.code)
+  if (digit) release((+digit[1] + 9) % 10)
+})
+addEventListener('blur', () => { lift('mouse'); for (const c in PIANO) lift(c); if (!$('hold').checked) stopPad() })
+addEventListener('pagehide', () => { if (down.size) out(forSolo(), [...down.keys()].map(p => [0, p, 0])); down.clear() })      // in one request: nothing after it is sent any more
+
+// ---------- what sounds: keys light up, and the last 8 seconds
+const notes = [], ringing = {solo: new Map(), left: new Map()}, SPAN = 8000
+function sounded(x) {
+  const r = ringing[x.part], t = performance.now(), was = r.get(x.pitch)
+  if (was) { was.b = t; r.delete(x.pitch) }
+  if (x.on) { const n = {part: x.part, p: x.pitch, a: t, b: null}; notes.push(n); r.set(x.pitch, n) }
+  const e = keyEl[x.pitch]
+  if (e) { e.classList.toggle('left', ringing.left.has(x.pitch)); e.classList.toggle('solo', ringing.solo.has(x.pitch)) }
+}
+let lastDraw = 0, colors = {}
+const readColors = () => { const c = getComputedStyle(document.documentElement); colors = {left: c.getPropertyValue('--left'), solo: c.getPropertyValue('--solo'), line: c.getPropertyValue('--line')} }
+readColors(); matchMedia('(prefers-color-scheme: dark)').onchange = readColors
+function draw(now) {                                   // at most 20 times a second and only while there is something: the model needs the GPU
+  requestAnimationFrame(draw)
+  if (now - lastDraw < 50) return
+  lastDraw = now
+  const c = $('roll'), w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio
+  if (c.width === Math.round(w * d) && !notes.length && c.dataset.empty) return
+  c.width = Math.round(w * d); c.height = Math.round(h * d)
+  const g = c.getContext('2d'); g.scale(d, d)
+  while (notes.length && notes[0].b && notes[0].b < now - SPAN) notes.shift()
+  c.dataset.empty = notes.length ? '' : '1'
+  const y = p => h - (p - 34) / 66 * h
+  g.fillStyle = colors.line
+  for (let p = 36; p <= 96; p += 12) g.fillRect(0, y(p), w, 1)
+  for (const n of notes) { const a = Math.max(0, w - (now - n.a) / SPAN * w), b = w - (n.b ? now - n.b : 0) / SPAN * w; g.fillStyle = colors[n.part]; g.fillRect(a, y(n.p) - 2, Math.max(2, b - a), 4) }
+}
+requestAnimationFrame(draw)
+
+// ---------- playing
+function showPlay(why, bad = true) {
+  const on = S.state
+  $('go').textContent = on === 'off' ? '연주 시작' : '연주 끝내기'
+  $('go').classList.toggle('on', on !== 'off')
+  $('like').disabled = on !== 'on'
+  $('like').textContent = S.likes ? `마음에 듦 ${S.likes}` : '마음에 듦'
+  $('model').disabled = on !== 'off'
+  $('try').hidden = on !== 'off'
+  $('now').textContent = why || {off: '', loading: '모델을 준비하는 중입니다.', on: '코드를 치면 솔로가 나옵니다.'}[on]
+  $('now').classList.toggle('bad', !!why && bad)
+  $('wake').hidden = S.host
+}
+function showModels() {
+  $('model').replaceChildren(...S.models.map(m => el('option', {value: m.id, textContent: m.name + (m.id && m.note ? ` (${m.note})` : '')})))
+  $('model').value = S.models.some(m => m.id === S.set.model) ? S.set.model : ''
+}
+$('go').onclick = act(async () => {
+  if (S.state === 'off') { lift(); stopPad(); S.state = 'loading'; S.likes = 0; showPlay(); try { await api('play', {model: $('model').value}) } catch (e) { S.state = 'off'; showPlay(); throw e } }
+  else { $('now').textContent = '끝내는 중입니다.'; stopPad(); await api('stop', {}) }
+})
+$('like').onclick = act(async () => { S.likes = (await api('like', {})).likes; showPlay() })
+$('wake').onclick = act(async () => { await api('sound/start', {}); S.host = true; showPlay(); knobs() })
+function showKeyboards() {
+  const k = S.keyboards, names = [...new Set([...k.names, ...(['auto', ''].includes(S.set.keyboard) ? [] : [S.set.keyboard])])]
+  $('midi').replaceChildren(el('option', {value: 'auto', textContent: k.names.length ? `자동 (${k.names[0]})` : '연결된 건반 없음'}), ...names.map(n => el('option', {value: n, textContent: n})), el('option', {value: '', textContent: '쓰지 않음'}))
+  $('midi').value = S.set.keyboard
+}
+$('midi').onchange = act(async () => { S.set.keyboard = $('midi').value; await api('keyboard', {name: $('midi').value}) })
+
+// ---------- sound
+const KNOBS = [['Macro 1', '매크로 1'], ['Macro 2', '매크로 2'], ['Macro 3', '매크로 3'], ['Macro 4', '매크로 4'], ['A WTPos', '음색 모양'], ['Fil Cutoff', '밝기 (필터)', 'Filter On'], ['Fil Reso', '필터 울림', 'Filter On'],
+  ['Env1 Atk', '시작 속도'], ['Env1 Dec', '줄어드는 시간'], ['Env1 Sus', '누르는 동안 크기'], ['Env1 Rel', '뗀 뒤 여운'], ['PortTime', '음 사이 미끄러짐'],
+  ['Verb Wet', '잔향', 'Rev Enable'], ['Dly_Wet', '메아리', 'Dly Enable'], ['Cho_Wet', '코러스', 'Cho Enable'], ['Dist_Wet', '거칠게', 'Dist Enable'], ['MasterVol', '세럼 전체 크기']]
+const knobEl = {}
+let dragging = null, lastSet = {}
+for (const [name, label, sw] of KNOBS) {
+  const r = el('input', {type: 'range', min: 0, max: 1, step: .001}), o = el('output', {className: 'num'}), t = sw && el('input', {type: 'checkbox', title: '켜기'})
+  r.setAttribute('aria-label', label)
+  if (t) t.setAttribute('aria-label', label + ' 켜기')
+  r.onpointerdown = () => dragging = name
+  r.onchange = () => { dragging = null; setTimeout(knobs, 60) }
+  r.oninput = () => turn(name, +r.value)
+  if (t) t.onchange = act(async () => { await api('host', {cmd: 'set', part, name: sw, value: t.checked ? 1 : 0}); knobs() })
+  const box = el('div', {className: 'knob'}, el('span', {}, ...(t ? [t, ' '] : []), label), o, r)
+  $('knobs').append(box)
+  knobEl[name] = {r, o, t, sw, box}
+}
+let turning = false
+async function turn(name, value) {                     // the newest value only: a drag gives more than need be sent
+  lastSet[name] = value
+  if (turning) return
+  turning = true
+  try { while (Object.keys(lastSet).length) { const [n] = Object.keys(lastSet), v = lastSet[n]; delete lastSet[n]; await api('host', {cmd: 'set', part, name: n, value: v}) } } catch (e) { lastSet = {}; toast(e.message) }
+  turning = false
+}
+let reading = false
+async function knobs() {
+  if (reading || !S || !S.host || S.set[part] !== 'serum') return
+  reading = true
+  const p = part, x = await api('host', {cmd: 'values', part: p, names: KNOBS.flatMap(k => k[2] ? [k[0], k[2]] : [k[0]])}).catch(() => null)
+  reading = false
+  if (p !== part) return knobs()
+  if (!x) return
+  const by = Object.fromEntries(x.values.map(v => [v.name, v]))
+  for (const [name] of KNOBS) {
+    const k = knobEl[name], v = by[name]
+    if (!v) { k.box.hidden = true; continue }
+    if (dragging !== name) k.r.value = v.value
+    k.o.textContent = v.text
+    if (k.t && by[k.sw]) { k.t.checked = by[k.sw].value > .5; k.box.classList.toggle('idle', !k.t.checked) }
+  }
+}
+let sounds = []
+function showSounds() {
+  const f = $('find').value.trim().toLowerCase(), groups = new Map()
+  for (const s of sounds) if (!f || (s.name + ' ' + s.group).toLowerCase().includes(f)) groups.set(s.group, [...(groups.get(s.group) || []), s])
+  $('preset').replaceChildren(el('option', {value: '', textContent: groups.size ? '세럼 소리 고르기' : '찾는 소리가 없음'}), ...[...groups].map(([g, l]) => { const o = el('optgroup', {label: g}); o.append(...l.map(s => el('option', {value: s.id, textContent: s.name}))); return o }))
+  $('preset').value = S.set.sound[part] || ''
+  if ($('preset').selectedIndex < 0) $('preset').value = ''
+}
+const loadSound = act(async () => { if (!$('preset').value) return; await api('sound/load', {part, id: $('preset').value}); S.set.sound[part] = $('preset').value; knobs() })
+$('preset').onchange = loadSound
+$('find').oninput = showSounds
+const step = d => () => { const n = $('preset').options.length; if (n < 2) return; let i = $('preset').selectedIndex + d; $('preset').selectedIndex = i < 1 ? n - 1 : i >= n ? 1 : i; loadSound() }
+$('before').onclick = step(-1); $('after').onclick = step(1)
+function showSound() {
+  $('sound').classList.toggle('left', part === 'left')
+  for (const b of document.querySelectorAll('[data-part]')) b.setAttribute('aria-selected', b.dataset.part === part)
+  $('kind').value = S.set[part]
+  $('volume').value = S.set.volume[part]
+  const serum = S.set[part] === 'serum'
+  $('serum').hidden = $('window').hidden = !serum
+  $('plain').hidden = serum
+  showSounds(); knobs()
+}
+for (const b of document.querySelectorAll('[data-part]')) b.onclick = () => { part = b.dataset.part; showSound() }
+$('kind').onchange = act(async () => { const kind = $('kind').value; try { await api('instrument', {part, kind}); S.set[part] = kind } finally { showSound() } })
+$('volume').oninput = act(async () => { S.set.volume[part] = +$('volume').value; await api('host', {cmd: 'volume', part, value: +$('volume').value}) })
+$('window').onclick = act(() => api('host', {cmd: 'window', part}))
+$('hear').onclick = act(async () => {
+  const p = part, line = p === 'solo' ? [[67, 160], [70, 160], [72, 160], [75, 320], [74, 160], [70, 480]] : [[[50, 57, 60, 65], 900], [[55, 59, 62, 65], 900]]
+  for (const [n, ms] of line) { const l = [].concat(n); await api('host', {cmd: 'hear', part: p, keys: l.map(x => [1, x, 78])}); await new Promise(r => setTimeout(r, ms)); await api('host', {cmd: 'hear', part: p, keys: l.map(x => [0, x, 0])}) }
+})
+$('keep').onclick = act(async () => {
+  const x = await api('sound/save', {part, name: $('soundname').value}); S.set.sound[part] = x.id; sounds = await api('sounds'); $('find').value = ''; $('soundname').value = ''; showSounds(); toast('저장했습니다. FL Studio의 세럼에서도 열립니다.')
+})
+let asking = false                                      // one at a time: a browser opens six connections, and the keys need one of them
+setInterval(async () => {
+  if (asking || document.hidden || !S || !S.host) return
+  asking = true
+  const x = await api('host', {cmd: 'levels'}).catch(() => null)
+  asking = false
+  if (x) $('level').style.width = Math.min(100, 100 * Math.sqrt(x.levels[part])) + '%'
+}, 250)
+setInterval(() => { if (!document.hidden && !dragging) knobs() }, 2500)
+
+// ---------- learning
+const chosen = new Set(), QUICK = ['Barry Harris', 'Art Tatum', 'Herbie Hancock', 'Tigran Hamasyan', 'Brad Mehldau', 'Chick Corea', 'Bill Evans', 'Oscar Peterson']
+let people = []
+function showPeople() {
+  const f = $('person').value.trim().toLowerCase()
+  const row = a => { const c = el('input', {type: 'checkbox', checked: chosen.has(a.name)}); c.onchange = () => pick(a.name, c.checked); return el('label', {}, c, a.name, el('span', {className: 'soft num', textContent: `${a.songs}곡 ${a.minutes}분`})) }
+  $('people').replaceChildren(...people.filter(a => !f || a.name.toLowerCase().includes(f)).map(row))
+  $('quick').replaceChildren(...QUICK.filter(n => people.some(a => a.name === n)).map(n => { const b = el('button', {className: 'chip' + (chosen.has(n) ? ' on' : ''), textContent: n}); b.setAttribute('aria-pressed', chosen.has(n)); b.onclick = () => pick(n, !chosen.has(n)); return b }))
+}
+let named = false
+function pick(name, on) {
+  on ? chosen.add(name) : chosen.delete(name)
+  if (!named) $('modelname').value = (chosen.size === 1 ? [...chosen] : [...chosen].map(n => n.split(' ').pop())).join(' + ').slice(0, 40)
+  const top = $('people').scrollTop; showPeople(); $('people').scrollTop = top
+}
+$('modelname').oninput = () => named = !!$('modelname').value
+$('person').oninput = showPeople
+function showFiles(x) {
+  S.uploads = x
+  $('mineline').hidden = !S.liked; $('minecount').textContent = S.liked
+  const bad = (x.recordings || []).filter(r => !r.ok)
+  $('files').replaceChildren(...(x.files || []).map(f => { const b = el('button', {textContent: '빼기'}); b.onclick = act(async () => showFiles(await api('forget', {name: f}))); return el('div', {}, el('span', {textContent: f}), b) }),
+    ...((x.recordings || []).length ? [el('span', {className: 'soft', textContent: `쓸 수 있는 녹음 ${x.recordings.length - bad.length}개, ${x.recordings.reduce((a, r) => a + r.minutes, 0).toFixed(1)}분`})] : []),
+    ...bad.map(r => el('span', {className: 'bad', textContent: `${r.name}: ${r.say}`})))
+}
+const send = act(async list => {
+  let x
+  for (const f of list) { $('drop').firstChild.textContent = `${f.name} 읽는 중 `; try { x = await api('upload?name=' + encodeURIComponent(f.name), new Blob([f])) } catch (e) { toast(e.message) } }
+  $('drop').firstChild.textContent = '내 MIDI 파일을 여기에 끌어다 놓거나 '
+  if (x) showFiles(x)
+})
+$('choose').onclick = () => $('file').click()
+$('file').onchange = () => { send([...$('file').files]); $('file').value = '' }
+$('drop').ondragover = ev => { ev.preventDefault(); $('drop').classList.add('over') }
+$('drop').ondragleave = () => $('drop').classList.remove('over')
+$('drop').ondrop = ev => { ev.preventDefault(); $('drop').classList.remove('over'); send([...ev.dataTransfer.files]) }
+addEventListener('dragover', ev => ev.preventDefault()); addEventListener('drop', ev => ev.preventDefault())       // beside the box: do not leave the page
+$('train').onclick = act(async () => { await api('learn', {name: $('modelname').value, artists: [...chosen], files: (S.uploads.recordings || []).some(r => r.ok), liked: S.liked > 0 && $('mine').checked}); named = false })
+$('tstop').onclick = act(() => api('learn/stop', {}))
+function showTraining(t) {
+  S.training = t
+  const going = t.name && !t.done && !t.failed
+  $('learn').hidden = !!going
+  $('progress').hidden = !t.name
+  if (!t.name) return
+  $('tname').textContent = t.name
+  $('tstep').textContent = t.done ? '다 됐습니다. 위에서 모델을 고르세요.' : t.failed ? t.failed : t.paused ? `${t.step}: 연주하는 동안 쉬는 중` : t.step
+  $('tstep').classList.toggle('bad', !!t.failed)
+  $('tstop').hidden = !going
+  $('tbar').hidden = !!t.failed
+  $('tbar').value = t.part || 0
+  $('tlog').replaceChildren(...(t.log || []).concat(t.check ? [t.check] : []).map(x => el('div', {textContent: x})))
+}
+
+// ---------- events
+function listen() {
+  const es = new EventSource('/api/events')
+  let lost = false
+  es.onmessage = act(async m => {
+    for (const x of JSON.parse(m.data)) {
+      if (x.event === 'note') sounded(x)
+      else if (x.event === 'play') { S.state = x.state; if (x.state === 'off') stopPad(); showPlay(x.why, x.problem); if (x.state === 'off') { S.liked += S.likes; showFiles(S.uploads) } }
+      else if (x.event === 'host') { S.host = x.alive; showPlay(); if (x.alive) showSound() }
+      else if (x.event === 'keyboards') { S.keyboards = x; showKeyboards() }
+      else if (x.event === 'training') showTraining(x)
+      else if (x.event === 'models') { S.models = (await api('state')).models; showModels() }
+      else if (x.event === 'error') toast(x.text)
+      else if (x.event === 'window' && !x.open) knobs()
+    }
+  })
+  es.onopen = act(async () => { if (lost) { lost = false; await load() } })
+  es.onerror = () => { lost = true; if (S) { $('now').textContent = '스튜디오 프로그램과 연결이 끊겼습니다.'; $('now').classList.add('bad') } }
+}
+async function load() {
+  S = await api('state')
+  $('kind').replaceChildren(...S.instruments.map(i => el('option', {value: i.id, textContent: i.name})))
+  if (S.problem) toast(S.problem)
+  showModels(); showPlay(); showKeyboards(); showSound(); showTraining(S.training); showFiles(S.uploads)
+}
+act(async () => { listen(); [sounds, people] = await Promise.all([api('sounds'), api('artists')]); await load(); showPeople(); drawPads() })()
+</script>
+</body>
+</html>

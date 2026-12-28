@@ -1092,8 +1092,8 @@ def choose_ports(ins, outs, in_port="auto", out_port="auto"):
             raise SystemExit(f'{why} 맥의 Audio MIDI 설정 → 윈도우 → MIDI 스튜디오 보기 → IAC Driver에서 "기기가 온라인 상태임"을 켜고 '
                              f'버스 이름이 "AI In"과 "버스 2"인지 확인하세요. 연결된 {what}: {shown(names)}')
         raise SystemExit(f'"{name}"에 맞는 {what}이 없거나 둘 이상입니다. 아래 이름의 일부를 지정하세요. 연결된 {what}: {shown(names)}')
-    # a keyboard may show a second input for its transport buttons
-    keys = [n for n in ins if not is_iac(n) and not any(x in display_name(n).lower() for x in ("live solo", "fl studio", "transport"))]
+    # a keyboard may show a second input for its transport buttons; "web keys" is the studio page (docs/STUDIO.md)
+    keys = [n for n in ins if not is_iac(n) and not any(x in display_name(n).lower() for x in ("live solo", "web keys", "fl studio", "transport"))]
     if in_port == "auto":
         if not keys:
             raise SystemExit("MIDI 건반을 찾지 못했습니다. 건반의 전원과 USB 연결을 확인하고 다시 실행하세요. "
@@ -1127,6 +1127,9 @@ def present(name):
     p = subprocess.run([sys.executable, "-c", "import json, mido; print(json.dumps(mido.get_input_names()))"], stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, close_fds=False)      # so it is spawned, without a fork of the loaded model
     return p.returncode != 0 or name in json.loads(p.stdout)
+
+
+OPEN = []                                                    # MIDI inputs of `play`, see main
 
 
 def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
@@ -1210,6 +1213,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
             once(f'"{display_name(in_port)}" 입력을 열지 못해 끝냅니다({e}). 전원과 USB 연결을 확인하고 다시 실행하세요.')
             stop.set()
             return
+        OPEN.append(port)
         threading.Thread(target=listen, daemon=True).start()
         seen = 0
         while not stop.wait(HINT_S):
@@ -1221,7 +1225,6 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
                      "FL Studio 창이 앞에 있는지, 채널 랙에서 MIDI Out이 선택됐는지 확인하세요." if iac else
                      f'"{display_name(in_port)}"이(가) 지금 치는 건반인지 확인하세요.'))
             seen = len(heard)
-        port.close()
         if left:
             left.close()
 
@@ -1275,5 +1278,12 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     print("notes", len(right), "react", stats(log["react_ms"]), "late", log["late"], "refused", log.get("refused"), path)
 
 
+def main(what, *args):
+    {"merge": merge, "gen": gen, "sim": sim, "play": play, "liked": liked}[what](*args)
+    if OPEN:                                                 # closing a MIDI input holds Python's lock and waits for a message that is just
+        sys.stdout.flush()                                   # coming in, which waits for that lock: a key let go at the end froze the
+        os._exit(0)                                          # program for good. Everything is saved and closed by now, so end without it
+
+
 if __name__ == "__main__":
-    {"merge": merge, "gen": gen, "sim": sim, "play": play, "liked": liked}[sys.argv[1]](*sys.argv[2:])
+    main(*sys.argv[1:])

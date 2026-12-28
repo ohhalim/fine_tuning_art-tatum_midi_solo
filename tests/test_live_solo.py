@@ -947,6 +947,8 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(s.choose_ports([ai, bus, buttons, keys], [ai, bus, keys], "Piano", "auto"), (keys, bus))
         self.assertEqual(s.choose_ports([ai, bus, keys], [ai, bus], "AI In", "버스 2"), (ai, bus))
         self.assertEqual(s.choose_ports([ai], [ai], "virtual", "virtual"), ("virtual", "virtual"))
+        self.assertEqual(s.choose_ports([ai, "web keys", keys], [ai], "auto", "virtual"), (keys, "virtual"))      # the studio page is no keyboard
+        self.assertEqual(s.choose_ports([ai, "web keys", keys], [ai], "web keys", "virtual"), ("web keys", "virtual"))      # unless asked for
         self.assertEqual(s.choose_ports([keys, s.KEYS], [], "auto", "sound"), (keys, "sound"))          # no bus is needed
         self.assertEqual(s.choose_ports([keys, s.KEYS], [], s.KEYS, "sound"), (s.KEYS, "sound"))
 
