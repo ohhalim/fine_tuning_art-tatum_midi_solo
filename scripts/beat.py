@@ -7,6 +7,8 @@ import cmath
 import math
 
 TAP = 21                          # the lowest key of an 88-key keyboard, A0: no left hand needs it
+CLICK = 84                        # what sounds when it is struck. The player brings that sound together with the music, so the time every sound
+                                  # needs until it is heard is in the taps already
 
 
 class Beat:

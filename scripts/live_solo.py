@@ -1163,7 +1163,7 @@ OPEN = []                                                    # MIDI inputs of `p
 def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", pace=PACE):
     """`bpm`: a record of that tempo plays along; the solo keeps to its beat once the lowest key has been struck with it."""
     import mido
-    from beat import TAP, Beat
+    from beat import CLICK, TAP, Beat
     from rt_play import display_name
     beat, pace = (Beat(bpm), float(pace)) if bpm else (None, 1)
     temp = temp or setting(weights)
@@ -1227,6 +1227,8 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", p
                 once("솔로가 FL Studio를 거쳐 되돌아와 걸러 내고 있습니다. 따로 할 일은 없습니다.")
                 return
             if beat and e[0] != "pedal" and msg.note == TAP:
+                if left:
+                    left.put(msg.copy(note=CLICK), came)
                 if e[0] == "on":
                     beat.tap(clock() / pace)
                     tapped.append(clock())
@@ -1282,7 +1284,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", p
         print(f"왼손 소리는 FL Studio 안에서 {hold} ms 늦춰야 두 손이 맞습니다(docs/LIVE_SOLO.md).", flush=True)
     silent = silent_of(temp, SILENT)
     if beat:
-        print(f"{float(bpm):g} BPM. 맨 왼쪽 건반을 음악의 박에 맞춰 네 번쯤 누르면 솔로가 그 박자를 따릅니다.", flush=True)
+        print(f"{float(bpm):g} BPM. 맨 왼쪽 건반을, 그 소리가 음악의 박과 겹치게 네 번쯤 누르면 솔로가 그 박자를 따릅니다.", flush=True)
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. " + (f"왼손이 {silent / 1000:g}초 쉬면 솔로도 멈추고, 다시 치면 이어집니다. " if silent else "") +
           ("자판 창에서 마음에 들면 Enter, 끝내기는 Esc" if typed else "마음에 들면 Enter, 끝내기는 Ctrl+C"), flush=True)
     stops, log = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP), {"react_ms": [], "late": None}
