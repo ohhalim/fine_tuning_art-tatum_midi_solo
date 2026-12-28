@@ -1,5 +1,6 @@
 """The live player with a record: notes on its beat, the model's time slower than the player's (scripts/beat.py, live_solo.py)."""
 import os
+import random
 import sys
 import unittest
 
@@ -34,6 +35,26 @@ class BeatTest(unittest.TestCase):
         for t in (478, 962, 1438, 1922):
             b.tap(t)
         self.assertLess(abs(b.off(4800)), 2)
+
+    def test_taps_a_minute_later_correct_the_tempo(self):
+        """126 was typed in, 126.1 is played: alone it would be 47 ms off after a minute, at the end of two almost a sixteenth."""
+        r, real, worst = random.Random(3), 60000 / 126.1, []
+        for _ in range(200):
+            b = Beat(126)
+            for start in (0, 64, 128):
+                for k in range(start, start + 4):
+                    b.tap(500 + real * k + r.gauss(0, 12))
+            worst.append(max(abs(b.off(500 + real * k)) for k in range(128, 260)))
+        self.assertLess(sorted(worst)[180], 20)
+
+    def test_a_few_taps_do_not_bend_the_tempo(self):
+        r, real, worst = random.Random(4), 60000 / 126, []
+        for _ in range(200):
+            b = Beat(126)
+            for k in range(4):
+                b.tap(500 + real * k + r.gauss(0, 15))
+            worst.append(max(abs(b.off(500 + real * k)) for k in range(0, 130)))
+        self.assertLess(sorted(worst)[180], 20)
 
     def test_a_new_beginning(self):
         b = Beat(125)
