@@ -887,7 +887,7 @@ class LiveSoloTest(unittest.TestCase):
         notes, sent = [[0, 300, 72, 60, 1], [200, 700, 72, 60, 1]], []
         live = types.SimpleNamespace(turn=lambda: False, log={}, due=lambda now: [notes.pop(0) for _ in list(notes) if notes[0][0] <= now])
         with mock.patch.object(s, "Live", lambda *_: live):
-            s.run(types.SimpleNamespace(hold=0), lambda *_: None, 0.9, lambda kind, n: sent.append((kind, n[0])))
+            s.run(types.SimpleNamespace(hold=0, pace=1), lambda *_: None, 0.9, lambda kind, n: sent.append((kind, n[0])))
         self.assertEqual(sent, [("on", 0), ("off", 0), ("on", 200), ("off", 200)])
 
     def test_the_end_of_the_time_is_said(self):
