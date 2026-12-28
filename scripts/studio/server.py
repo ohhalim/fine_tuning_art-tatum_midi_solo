@@ -360,7 +360,10 @@ class Studio:
                             "note": ", ".join(x["artists"] + ([f"MIDI {len(x['files'])}개"] if x["files"] else []))})
         return out
 
-    def begin(self, model):
+    def begin(self, model, bpm=None):
+        """`bpm`: a record of that tempo plays along, see beat.py."""
+        if bpm and not 60 <= float(bpm) <= 200:
+            raise Wrong("곡의 빠르기는 60에서 200 사이여야 합니다.")
         with self.lock:
             if self.state != "off":
                 raise Wrong("이미 연주 중입니다.")
@@ -378,7 +381,8 @@ class Studio:
             self.keep()
             self.play = subprocess.Popen(["/bin/bash", os.environ.get("STUDIO_PLAY", f"{ROOT}/play.sh"), "web", str(LONGEST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
-                                         env={**os.environ, "MODEL": m["path"], "CODE_DIR": os.environ.get("CODE_DIR", os.path.dirname(os.path.dirname(HERE)))})
+                                         env={**os.environ, "MODEL": m["path"], "CODE_DIR": os.environ.get("CODE_DIR", os.path.dirname(os.path.dirname(HERE))),
+                                              "BPM": f"{float(bpm):g}" if bpm else ""})
             threading.Thread(target=self.follow, args=(self.play,), daemon=True).start()
         self.pages.tell(event="play", state="loading")
 
@@ -690,7 +694,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = s.dj.post(what[3:], x)
             else:
                 do = {"sound/start": lambda: s.sound(), "instrument": lambda: s.instrument(x["part"], x["kind"]), "sound/load": lambda: s.load_sound(x["part"], x["id"]),
-                      "sound/save": lambda: s.save_sound(x["part"], x["name"]), "play": lambda: s.begin(x.get("model", "")), "stop": lambda: s.end(), "like": lambda: s.like(),
+                      "sound/save": lambda: s.save_sound(x["part"], x["name"]), "play": lambda: s.begin(x.get("model", ""), x.get("bpm")), "stop": lambda: s.end(), "like": lambda: s.like(),
                       "learn": lambda: s.learn(x["name"], list(x["artists"]), bool(x["files"]), bool(x.get("liked"))), "learn/stop": lambda: s.halt(), "forget": lambda: s.forget(x["name"]),
                       "quit": lambda: threading.Thread(target=self.server.shutdown).start()}.get(what)
                 if not do:

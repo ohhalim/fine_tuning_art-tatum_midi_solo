@@ -151,6 +151,7 @@ ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
     <div class="row">
       <button id="make" class="main">솔로 16개 만들기</button>
       <span id="why" class="soft grow"></span>
+      <a id="live">이 곡의 박에 맞춰 직접 연주하기</a>
     </div>
   </section>
 
@@ -384,6 +385,7 @@ $('retry').onclick = () => getShape()
 
 // ---------- 3. making
 function showHow() {
+  $('live').href = '/?bpm=' + (songs.find(s => s.id === track)?.bpm || '')
   let no = ''
   if (shape && bar !== null) {
     const [a, b] = reach()

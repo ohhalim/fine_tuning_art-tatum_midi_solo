@@ -33,7 +33,7 @@ for line in sys.stdin:
         print(json.dumps({"id": x["id"], "ok": not bad, "error": "broken"}), flush=True)
 """
 PLAY = """#!/bin/bash
-echo "$MODEL" > %s/model; echo "[$*]" > %s/words
+echo "$MODEL $BPM" > %s/model; echo "[$*]" > %s/words
 [ -f %s/fail ] && { echo "no model"; exit 1; }
 trap 'echo ending; exit 0' INT
 echo "FL Studio line"; echo "준비 완료. go"
@@ -127,8 +127,9 @@ class StudioTest(unittest.TestCase):
     def test_playing(self):
         q = self.studio.pages.add()
         self.assertEqual(self.ask("/api/like", {})[0], 400)                                # nothing is played yet
-        self.assertEqual(self.ask("/api/play", {"model": "none"})[0], 400)
-        self.assertEqual(self.ask("/api/play", {"model": ""})[0], 200)
+        for x in ({"model": "none"}, {"model": "", "bpm": 20}, {"model": "", "bpm": "x"}):
+            self.assertEqual(self.ask("/api/play", x)[0], 400, x)
+        self.assertEqual(self.ask("/api/play", {"model": "", "bpm": 126.5})[0], 200)
         self.assertEqual(self.ask("/api/play", {"model": ""})[0], 400)                     # not twice
         self.assertTrue(until(lambda: self.studio.state == "on"))
         self.assertEqual(self.ask("/api/like", {}), (200, {"likes": 1}))
@@ -137,7 +138,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(self.ask("/api/stop", {})[0], 200)
         self.assertTrue(until(lambda: self.studio.state == "off"))
         with open(f"{TMP}/model") as f, open(f"{TMP}/words") as g:
-            self.assertEqual((f.read().strip(), g.read().strip()), (f"{TMP}/best.safetensors", f"[web {server.LONGEST}]"))
+            self.assertEqual((f.read().strip(), g.read().strip()), (f"{TMP}/best.safetensors 126.5", f"[web {server.LONGEST}]"))
         live = [x["on"] for x in self.host_log() if x["cmd"] == "live"]
         self.assertEqual(live[-2:], [True, False])
         self.studio.pages.drop(q)
