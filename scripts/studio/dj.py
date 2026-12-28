@@ -23,12 +23,13 @@ from urllib.parse import parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(os.path.dirname(HERE), "dj"))
+from chords import line, named  # noqa: E402
 from sounds import SOUNDS  # noqa: E402
 
 SOUND = f"factory:{next(iter(SOUNDS))}"
 MANY, HEARD = 16, 6                                          # solos made for a place; those that become sound without being asked for
 KINDS = {"heard": "듣기 {k}.wav", "track": "{name} [솔로 {k}].wav", "sampler": "{name} [솔로 {k}] (샘플러).wav", "midi": "{name} [솔로 {k}].mid"}      # as make.py names them
-SAYS = {"rate": ("음이 너무 적음", "음이 너무 많음"), "inside": "코드와 안 어울리는 음이 많음", "goal": "길게 머무는 음이 코드와 안 맞음", "loop": "같은 모양 되풀이가 많음",
+SAYS = {"rate": ("음이 너무 적음", "음이 너무 많음"), "inside": "코드와 안 어울리는 음이 많음", "goal": "길게 머무는 음이 코드와 안 맞음", "loop": "같은 모양 되풀이가 많음", "again": "한 음형을 이어서 되풀이함",
         "same": "같은 음 되풀이가 많음", "leap": "크게 뛰는 곳이 많음", "hole": "중간이 오래 비어 있음", "kinds": "쓰는 음의 종류가 적음"}        # the limits of choose.py
 
 
@@ -153,8 +154,9 @@ class Desk:
         if not self.now.get("going"):
             return
         self.stopped = True
-        for x in self.studio.waiting:                            # a stopped process does not hear that it should end
-            x.go()
+        for x in self.studio.waiting:                            # a stopped process does not hear that it should end; the training rests on
+            if self.job.pid in x.pids:
+                x.go()
         for q in reversed(self.home.tree(self.job.pid)):
             with contextlib.suppress(OSError):
                 os.kill(q, signal.SIGTERM)
@@ -166,11 +168,14 @@ class Desk:
             if again or not self.songs or time.time() - self.read_at > 600:
                 r = subprocess.run(self.command("list"), capture_output=True, text=True, env=self.env())
                 try:
-                    got = json.loads(r.stdout.strip().splitlines()[-1])["done"]
-                except (IndexError, ValueError, KeyError):
+                    got = json.loads(r.stdout.strip().splitlines()[-1])
+                except (IndexError, ValueError):
+                    got = {}
+                if "done" not in got:
                     self.reason("show", "", [r.stdout, r.stderr])
-                    raise self.home.Wrong("rekordbox의 곡 목록을 읽지 못했습니다.") from None
-                self.songs, self.read_at = {number(x["file"]): x for x in got}, time.time()
+                    raise self.home.Wrong(got["error"] if got.get("ours") else "rekordbox의 곡 목록을 읽지 못했습니다.")
+                self.songs, self.read_at = {number(x["file"]): x for x in got["done"]}, time.time()
+                self.shapes.clear()                              # a beat grid may have been mended in rekordbox
         made = {x["track"] for x in self.plans()}
         return [{"id": k, "name": unicodedata.normalize("NFC", x["name"]), "bpm": x["bpm"], "made": k in made} for k, x in self.songs.items()]
 
@@ -187,7 +192,7 @@ class Desk:
             return {"track": self.shapes[id]}
         if not (self.now.get("going") and self.now["what"] == "show" and self.now["track"] == id):
             def then(x):
-                self.shapes[id] = {"id": id, **{k: v for k, v in x.items() if k not in ("file", "chords")}}
+                self.shapes[id] = {"id": id, **{k: v for k, v in x.items() if k != "file"}}
             self.run("show", [self.file(id)], then, track=id)
         return {}
 
@@ -208,7 +213,8 @@ class Desk:
 
     def made(self, id, kind, take):
         folder = self.folder(id)
-        path = self.path(folder, self.home.read(f"{folder}/plan.json")["name"], kind, take) if kind in KINDS else None
+        x = self.home.read(f"{folder}/plan.json")
+        path = self.path(folder, x.get("file", x["name"]), kind, take) if kind in KINDS else None
         if not path:
             raise self.home.Wrong("없는 파일입니다.")
         return path
@@ -242,22 +248,28 @@ class Desk:
             for k, i in enumerate(x["order"][:MANY], 1):
                 t, files = x["takes"][i], {}
                 for kind in KINDS:
-                    path = self.path(folder, x["name"], kind, k)
+                    path = self.path(folder, x.get("file", x["name"]), kind, k)
                     if path:
                         files[kind] = round(os.path.getmtime(path))
                 takes.append({"take": k, "notes": [[round(n[0] - a), round(n[1] - a), n[2]] for n in t["notes"]], "count": t["numbers"]["notes"], "why": says(t),
                               "files": files, "sound": sounds.get(f"heard {k}", ""), "mixed": sounds.get(f"mix {k}", "")})
-            return {**self.head(id, x), "start": a, "length": s["end"] - a, "before": min(a, side), "after": side, "lines": [c[0] - a for c in s["chords"]], "takes": takes}
+            return {**self.head(id, x), "start": a, "length": s["end"] - a, "before": min(a, side), "after": side, "lines": [c[0] - a for c in s["chords"]], "chords": [c[2] for c in s["chords"]], "takes": takes}
         except (KeyError, TypeError, IndexError):
             raise self.home.Wrong("읽을 수 없는 솔로입니다.") from None
 
-    def solo(self, track, bar, place, bars, sound, model=""):
+    def solo(self, track, bar, place, bars, sound, model="", chords=""):
         if place not in ("before", "on") or bars not in (8, 16):
             raise self.home.Wrong("받을 수 없는 요청입니다.")
         m = next((m for m in self.studio.models() if m["id"] == model), None)
         if not m:
             raise self.home.Wrong("없는 모델입니다.")
         self.studio.sound_path(sound)                            # said now, not when the solos are done
+        chords = str(chords).strip()
+        if chords:
+            try:
+                line(chords, bars + 1)
+            except ValueError as e:
+                raise self.home.Wrong(f"{e}. 예: Am7 F C G") from None
         new = f"{self.out}/.new"
 
         def then(plan):
@@ -272,7 +284,7 @@ class Desk:
             shutil.rmtree(new, ignore_errors=True)
             self.now["plan"] = id
             return lambda: self.hear(id, sound)
-        self.run("solo", [self.file(track), "--bar", int(bar), "--place", place, "--bars", bars, "--many", MANY, "--seed", int(time.time()) % 10 ** 6, "--model", m["path"], "--out", new], then,
+        self.run("solo", [self.file(track), "--bar", int(bar), "--place", place, "--bars", bars, "--many", MANY, "--seed", int(time.time()) % 10 ** 6, "--model", m["path"], "--out", new, *(["--chords", chords] if chords else [])], then,
                  track=track, bar=int(bar), many=MANY)
 
     def with_track(self, id):
@@ -350,7 +362,8 @@ class Desk:
                 left -= len(x)
 
     def post(self, what, x):
-        do = {"show": lambda: self.show(x["track"]), "solo": lambda: self.solo(x["track"], x["bar"], x["place"], x["bars"], x["sound"], x.get("model", "")),
+        do = {"show": lambda: self.show(x["track"]), "solo": lambda: self.solo(x["track"], x["bar"], x["place"], x["bars"], x["sound"], x.get("model", ""), x.get("chords", "")),
+              "chord": lambda: {"name": named([int(p) for p in x["keys"]])},
               "hear": lambda: self.hear(x["plan"], x["sound"], x.get("take", 0)), "mix": lambda: self.mix(x["plan"], x["take"], x["sound"]), "stop": self.halt,
               "reveal": lambda: self.reveal(x["plan"], x["kind"], x["take"])}.get(what)
         if not do:

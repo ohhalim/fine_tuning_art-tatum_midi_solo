@@ -232,6 +232,14 @@ class DeskTest(unittest.TestCase):
         self.assertEqual([(p["id"], p["bar"], p["mixed"], p["track"]) for p in s["plans"]], [(id, 17, True, self.song)])
         self.assertTrue(self.ask("/api/dj/tracks")[1][0]["made"])
 
+    def test_chords_that_the_user_knows(self):
+        self.assertEqual(self.ask("/api/dj/chord", {"keys": [45, 55, 60, 64]}), (200, {"name": "Am7"}))
+        self.assertIn("모르는 코드", self.solo(chords="Am7 H")[1]["error"])
+        self.assertEqual(self.solo(chords=" am7 F ")[0], 200)
+        self.idle()
+        a, = self.calls("solo")
+        self.assertEqual(a[a.index("--chords") + 1], "am7 F")
+
     def test_solos_made_again_leave_the_first_ones(self):
         self.assertEqual([self.made(), self.made()], ["One 17마디", "One 17마디 2"])
         self.assertEqual(sorted(os.listdir(f"{TMP}/dj/out")), ["One 17마디", "One 17마디 2"])

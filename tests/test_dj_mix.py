@@ -1,5 +1,6 @@
 """A solo into a track: loudness, room for the solo, and nothing changed elsewhere (scripts/dj/mix.py, make.py). No sound, no plug-in."""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -80,6 +81,27 @@ class MixTest(unittest.TestCase):
         self.assertLess(rest(6.2), 1e-12)
         self.assertGreater(rest(None), 1e-3)
 
+    def test_the_drop_is_as_loud_as_it_was(self):
+        """A quiet break, and a solo whose last note lands on the drop: the first kick keeps its level, and the solo is as loud as the
+        break asks for, not the drop."""
+        old = record(12)
+        old[:int(7.68 * R)] *= .3                                                # 16 beats of 480 ms: a kick begins there
+        notes = self.notes[:15] + [[7680, 8400, 81, 100, 1]]
+        new, x = mix.into(old, tone(notes, 5, 3.9), 3.9, notes, 480, drop=7.68)
+        kick = lambda y: 20 * np.log10(np.abs(mix.band(y, 20, 120))[int(7.68 * R):int(7.9 * R)].max())
+        self.assertAlmostEqual(kick(new), kick(old), delta=.2)
+        self.assertAlmostEqual(x["track"], mix.loudness(old[int(3.9 * R):int(7.68 * R)]), delta=.11)
+        self.assertAlmostEqual(x["both"], mix.loudness(old[int(3.9 * R):int(8.9 * R)]), delta=1.0)
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffmpeg가 필요함")
+    def test_one_channel(self):
+        import wave
+        with tempfile.TemporaryDirectory() as d:
+            x = record(1)
+            with wave.open(f"{d}/a.wav", "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(R); w.writeframes(np.round(x[:, 0] * 32767).astype("<i2").tobytes())
+            self.assertLess(np.abs(mix.decode(f"{d}/a.wav") - x).max(), 1e-4)
+
     def test_slope(self):
         s = mix.slope(4 * R, [(1.0, 1.5), (1.6, 2.0), (3.0, 3.2)])
         self.assertEqual((s[0], s[int(1.2 * R)], s[int(1.55 * R)], s[int(2.6 * R)], s[int(3.1 * R)]), (0, 1, 1, 0, 1))
@@ -94,6 +116,7 @@ class MixTest(unittest.TestCase):
         self.assertTrue(np.allclose(y[:R - 1000], x[:R - 1000]))
         self.assertIs(mix.limit(x * .3)[0, 0].dtype, x.dtype)
 
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffmpeg가 필요함")
     def test_file(self):
         with tempfile.TemporaryDirectory() as d:
             x = record(1)
@@ -115,6 +138,12 @@ class MixTest(unittest.TestCase):
 class SceneTest(unittest.TestCase):
     def setUp(self):
         self.a = {"file": "x", "bpm": 125.0, "key": "Am", "beats": [100 + 480 * k for k in range(160)], "bars": list(range(0, 160, 4)), "chords": ["Am7", "F", "C", "G"] * 10, "drops": []}
+
+    def test_a_track_that_changes_its_tempo(self):
+        """What is made for the place has the tempo of the place, not that of the first beat."""
+        a = {**self.a, "beats": [600 * k for k in range(40)] + [24000 + 480 * k for k in range(120)], "bpm": 100.0}
+        self.assertEqual(make.scene(a, 30)["bpm"], 125.0)
+        self.assertEqual(make.scene(a, 8)["bpm"], 100.0)
 
     def test_before(self):
         s = make.scene(self.a, 16)

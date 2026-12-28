@@ -1,6 +1,6 @@
 """What a solo has to know about a track: beats, first beats of bars, key, chords, and where it drops. docs/DJ_SOLO.md
 
-    python track.py <audio file> [out json]
+    python track.py <audio file>
 Decoding is left to ffmpeg, the rest is numpy. The beat grid comes from rekordbox when it has analysed the file, else from here.
 Times in ms.
 """
@@ -16,18 +16,22 @@ import sys
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
 import numpy as np
 import rekordbox
-from solo import NAMES
+from solo import NAMES, chord
 
 RATE = 22050
-VERSION = 2
+VERSION = 3
 EARLY = 14.0                                               # ms by which the rise of a spectrum frame shows a kick before it begins
+
+
+class Failed(Exception):
+    """Said for the user."""
 
 
 def decode(path, rate=RATE):
     """Mono samples, -1 to 1."""
     p = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-ac", "1", "-ar", str(rate), "-f", "f32le", "-"], capture_output=True)
     if p.returncode or not p.stdout:
-        raise ValueError(f"소리를 읽지 못함: {p.stderr.decode(errors='replace').strip()[-200:]}")
+        raise Failed(f"소리를 읽지 못함: {os.path.basename(path)}")
     return np.frombuffer(p.stdout, np.float32)
 
 
@@ -112,65 +116,185 @@ def by_beat(s, beats, hop):
     return np.array([s[a:max(b, a + 1)].mean(0) if a < len(s) else np.zeros(s.shape[1]) for a, b in zip(k, k[1:])])
 
 
-def pitches(x, hop=2048, size=8192):
-    """Energy of the pitches 28 to 95, a row a frame; peaks only, so that drums, which fill the spectrum evenly, count little."""
-    s = frames(x, size, hop)
-    f = np.fft.rfftfreq(size, 1 / RATE)
-    peak = np.zeros_like(s)
-    mid = s[:, 1:-1]
-    peak[:, 1:-1] = np.where((mid > s[:, :-2]) & (mid >= s[:, 2:]), mid, 0)
-    floor = np.array([np.median(s[:, max(0, k - 40):k + 41:8], 1) for k in range(0, s.shape[1], 40)]).T
-    peak = np.maximum(0, peak - 2 * np.repeat(floor, 40, 1)[:, :s.shape[1]])
-    p = 69 + 12 * np.log2(np.maximum(f, 1) / 440)
-    return peak, p
+AXIS = np.arange(24 * 5, 104 * 5) / 5                      # pitches, five places a semitone
+SPLIT = 48                                                 # below it a semitone is narrower than the bins of `held`
 
 
-def tuning(peak, p):
-    """How far the track is from A = 440 Hz, in semitones (-0.5 to 0.5)."""
-    use = (p > 50) & (p < 90)
-    w = peak[:, use].sum(0)
-    return float(np.angle((w * np.exp(2j * np.pi * p[use])).sum()) / 2 / np.pi)
+def read(s, step):
+    """Rows of a spectrum whose bins are `step` Hz apart, at the places of AXIS."""
+    f = 440 * 2 ** ((AXIS - 69) / 12) / step
+    k = np.minimum(f.astype(int), s.shape[1] - 2)
+    w = np.minimum(1, f - k).astype(np.float32)            # past the last bin: that bin
+    return s[:, k] * (1 - w) + s[:, k + 1] * w
 
 
-def chroma(peak, p, lo, hi, shift=0.0):
-    q = p - shift
-    out = np.zeros((len(peak), 12), np.float32)
-    near = np.abs(q - np.rint(q))
-    for pc in range(12):
-        use = (q >= lo - 0.5) & (q < hi + 0.5) & (np.rint(q) % 12 == pc)
-        out[:, pc] = (np.sqrt(peak[:, use]) * np.exp(-(near[use] / 0.25) ** 2)).sum(1)
+def held(x, beats, size=8192, hop=1024):
+    """The upper pitches of every beat: the median of its frames, in which what is struck disappears and what is held stays."""
+    edge = np.asarray(beats) / 1000 * RATE / hop
+    edge = np.append(edge, 2 * edge[-1] - edge[-2])
+    x, w = np.pad(x, (size // 2, size)), np.hanning(size).astype(np.float32)
+    out = np.zeros((len(beats), len(AXIS)), np.float32)
+    for q in range(len(beats)):
+        k = np.arange(max(0, math.ceil(edge[q])), math.ceil(edge[q + 1]))
+        k = k[k * hop + size <= len(x)]
+        if len(k):
+            out[q] = np.median(read(np.abs(np.fft.rfft(x[k[:, None] * hop + np.arange(size)] * w, axis=1)), RATE / size), 0) * 2 / w.sum()
     return out
 
 
+def deep(x, beats, slow=8, size=8192):
+    """The lower pitches of every beat, one long window each on the slowed track. The geometric mean of the whole beat and of its
+    second part: the kick has gone by then, and is no bass note."""
+    n = 1 << math.ceil(math.log2(len(x) + 1))              # one long transform without its upper part is the track at an eighth of the rate
+    y = np.fft.irfft(np.fft.rfft(x, n)[:n // 2 // slow + 1], n // slow)[:len(x) // slow] / slow
+    rate = RATE / slow
+    beats = np.asarray(beats) / 1000 * rate
+    gap = np.median(np.diff(beats))
+    out = np.ones((len(beats), len(AXIS)), np.float32)
+    for a in (0.0, 0.4):
+        k = np.rint(beats + a * gap).astype(int)[:, None] + np.arange(int((1 - a) * gap))
+        w = np.hanning(k.shape[1] + 2)[1:-1]
+        z = np.where((k >= 0) & (k < len(y)), y[np.clip(k, 0, len(y) - 1)], 0) * w
+        out *= read(np.abs(np.fft.rfft(z, size, axis=1)).astype(np.float32), rate / size) * 2 / w.sum()
+    return np.sqrt(out)
+
+
+def near(wide=42):
+    """Weights with which every place of AXIS sees the places around it."""
+    d = np.abs(np.arange(len(AXIS))[:, None] - np.arange(len(AXIS)))
+    m = np.where(d <= wide // 2, 0.54 + 0.46 * np.cos(2 * np.pi * d / wide), 0).astype(np.float32)
+    return m / m.sum(0)
+
+
+NEAR = near()
+
+
+def white(s):
+    """Spectra measured against their surroundings: a tone stands out as much in a quiet place as in a loud one, noise nowhere."""
+    y = s ** 0.4
+    m = y @ NEAR
+    sd = np.sqrt(np.maximum(0, (y * y) @ NEAR - m * m))
+    return np.maximum(0, y - m) / (sd + 0.02 * y.max(1, keepdims=True) + 1e-9)
+
+
+def tuning(s):
+    """How far the track is from A = 440 Hz, in semitones (-0.5 to 0.5), and how well its tones agree on it (0 to 1)."""
+    use = (AXIS >= 55) & (AXIS < 88)
+    w = (white(s)[:, use] ** 2).sum(0)
+    z = (w * np.exp(2j * np.pi * AXIS[use])).sum() / (w.sum() + 1e-9)
+    return float(np.angle(z) / 2 / np.pi), float(abs(z))
+
+
+def moved(s, off):
+    """Spectra of a track that is `off` semitones from A = 440 Hz as if it were not."""
+    f = np.clip(np.arange(len(AXIS)) + 5 * off, 0, len(AXIS) - 1.001)
+    k = f.astype(int)
+    w = (f - k).astype(np.float32)
+    return s[:, k] * (1 - w) + s[:, k + 1] * w
+
+
+def tones(decay, most=8):
+    """What the notes 24 to 95 look like on AXIS, overtones included, each `decay` times the one before."""
+    e = np.zeros((len(AXIS), 72), np.float32)
+    for h in range(1, most + 1):
+        e += decay ** (h - 1) * np.exp(-0.5 * ((AXIS[:, None] - 24 - np.arange(72) - 12 * math.log2(h)) / 0.3) ** 2)
+    return e / np.linalg.norm(e, axis=0)
+
+
+def pitches(y, decay=0.7, steps=60):
+    """The notes 24 to 95 that together make the spectra y, none less than zero, a row a beat. Without this the fifth overtone of a
+    bass note is taken for a major third."""
+    e = tones(decay)
+    a, g = y @ e, e.T @ e
+    out = np.full_like(a, a.mean() + 1e-6)
+    for _ in range(steps):
+        out *= a / (out @ g + 1e-6)
+    return out
+
+
+def chroma(n, lo, hi):
+    """The notes lo to hi - 1 of `pitches`, octaves together."""
+    out = np.zeros((len(n), 12), np.float32)
+    for p in range(lo, hi):
+        out[:, p % 12] += n[:, p - 24]
+    return out
+
+
+def heard(up, low):
+    """From the spectra of `held` and `deep`: chroma and bass of every beat (each row sums to 1), how much a beat counts (little where
+    nothing is held), the tuning, and how well the tones agree on it."""
+    off, agree = tuning(up)
+    if agree < TONES:                                      # drums agree on nothing: a tuning made of them moves notes to their neighbours
+        off = 0.0
+    y = white(np.where(AXIS < SPLIT, moved(low, off), moved(up, off)))
+    n = pitches(y)
+    c, b = chroma(n, 48, 84) + 0.7 * chroma(n, 24, 48), chroma(pitches(y, 0.85), 24, 48)      # whole octaves, or C to E win by being counted once more
+    loud = up[:, AXIS >= 52].sum(1)
+    return c / (c.sum(1, keepdims=True) + 1e-9), b / (b.sum(1, keepdims=True) + 1e-9), loud / (loud + 0.3 * np.percentile(loud, 90) + 1e-9), off, agree
+
+
+# ---------- key, chords, notes to play
+
+SCALES = np.array([[(i - k) % 12 in (0, 2, 4, 5, 7, 9, 11) for i in range(12)] for k in range(12)], float)
 MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
 MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 
 
 def key_of(c, b):
-    """(tonic, "maj" or "min", margin) from the mean chroma and bass."""
-    v = c / (c.sum() + 1e-9) + 0.5 * b / (b.sum() + 1e-9)
-    s = sorted(((np.corrcoef(np.roll(t, k), v)[0, 1], k, n) for k in range(12) for t, n in ((MAJOR, "maj"), (MINOR, "min"))), reverse=True)
+    """(tonic, "maj" or "min", margin) from the mean chroma and bass: the profile that fits, the scale that holds most of the sound,
+    the tonic on which the bass rests."""
+    z = lambda v: (v - v.mean()) / (v.std() + 1e-9)
+    low, inside = b / (b.max() + 1e-9), SCALES @ c / (c.sum() + 1e-9)
+    s = sorted(((float(z(np.roll(t, k)) @ z(c)) / 12 + 0.4 * (low[k] + 0.3 * low[(k + 7) % 12]) + 2 * inside[(k + up) % 12], k, n)
+                for k in range(12) for t, n, up in ((MAJOR, "maj", 0), (MINOR, "min", 3))), reverse=True)
     return s[0][1], s[0][2], float(s[0][0] - s[1][0])
 
 
-SHAPES = {"": (0, 4, 7), "m": (0, 3, 7), "7": (0, 4, 7, 10), "maj7": (0, 4, 7, 11), "m7": (0, 3, 7, 10), "sus4": (0, 5, 7), "m7b5": (0, 3, 6, 10)}
-LESS = {"7": 0.02, "maj7": 0.02, "m7": 0.02, "sus4": 0.05, "m7b5": 0.06}
+def odds(v):
+    """For every pitch class, how likely it belongs to the scale of a passage with the chroma v. All twelve scales have a say, each by
+    the share of the sound that lies in it: a note two likely scales disagree about gets a half."""
+    e = SCALES @ v / (v.sum() + 1e-9)
+    p = np.exp((e - e.max()) / 0.05)
+    return p @ SCALES / p.sum()
 
 
-def chords(c, b, tonic, mode, stay=0.25):
-    """Chord name for every row of the chroma c and bass b (one row a bar, or half a bar)."""
+TONES = 0.2                                                # tuning agreement below which no tones are heard for certain: 29 of 30 tracks of drums alone
+SURE, UNSURE = 0.80, 0.70                                  # trust from which all seven notes, and from which the best five, can be used
+
+
+def advice(c, song, tonic, most=1.0, wide=8):
+    """For every bar (rows of c) the seven notes that fit best, best first; their mean probability, which is the share of them to be
+    expected right; and those to be used: all seven, the best five, or, when the scale is unknown, tonic and fifth alone. `most`: no more trust than that."""
+    notes, trust, use = [], [], []
+    for k in range(len(c)):
+        near = c[max(0, k - wide):k + wide + 1].sum(0)
+        v = song / (song.sum() + 1e-9) + near / (near.sum() + 1e-9)
+        q = odds(v)
+        best = [int(i) for i in np.argsort(-(q + 0.3 * v / (v.max() + 1e-9)), kind="stable")[:7]]
+        t = round(min(most, float(q[best].mean())), 2)
+        notes.append(best)
+        trust.append(t)
+        use.append(best if t >= SURE else best[:5] if t >= UNSURE else [tonic, (tonic + 7) % 12])
+    return notes, trust, use
+
+
+SHAPES = {"": (0, 4, 7), "m": (0, 3, 7), "7": (0, 4, 7, 10), "maj7": (0, 4, 7, 11), "m7": (0, 3, 7, 10), "sus4": (0, 5, 7), "m7b5": (0, 3, 6, 10), "5": (0, 7)}
+LESS = {"7": 0.02, "maj7": 0.02, "m7": 0.02, "sus4": 0.05, "m7b5": 0.06, "5": 0.05}
+
+
+def chords(c, b, q, stay=0.15):
+    """Chord name for every row of the chroma c and bass b (one row a bar, or half a bar). `q`: `odds` of the song."""
     names, fit = ["N"], [np.full(len(c), 0.35)]
     v = c / (np.linalg.norm(c, axis=1, keepdims=True) + 1e-9)
     w = b / (np.linalg.norm(b, axis=1, keepdims=True) + 1e-9)
-    scale = {(tonic + i) % 12 for i in ((0, 2, 4, 5, 7, 9, 11) if mode == "maj" else (0, 2, 3, 5, 7, 8, 10))}
     for root in range(12):
         for kind, tones in SHAPES.items():
             t = np.zeros(12)
             for i, a in zip(tones, (1.0, 0.8, 0.8, 0.6)):
                 t[(root + i) % 12] = a
-            out = sum((root + i) % 12 not in scale for i in tones)
+            out = sum(1 - q[(root + i) % 12] for i in tones)
             names.append(NAMES[root] + kind)
-            fit.append(v @ (t / np.linalg.norm(t)) + 0.35 * w[:, root] - LESS.get(kind, 0) - 0.06 * out)
+            fit.append(v @ (t / np.linalg.norm(t)) + 0.7 * w[:, root] - LESS.get(kind, 0) - 0.2 * out)
     e = np.array(fit).T                                    # rows, names
     best, back = e[0].copy(), []
     for row in e[1:]:
@@ -239,9 +363,7 @@ def analyse(path, grid=None):
     db = lambda v: 10 * np.log10(v + 1e-3)
     low, full = db(by_beat(s[:, f < 120], edges, hop).sum(1)), db(by_beat(s, edges, hop).sum(1))
     bands = db(np.array([by_beat(s[:, (f >= a) & (f < b)], edges, hop).sum(1) for a, b in ((20, 120), (120, 400), (400, 2000), (2000, 6000), (6000, 11000))]).T)
-    peak, p = pitches(x)
-    off = tuning(peak, p)
-    c, b = by_beat(chroma(peak, p, 48, 84, off), edges, 2048), by_beat(chroma(peak, p, 28, 50, off), edges, 2048)
+    c, b, much, off, agree = heard(held(x, beats), deep(x, beats))
     if count is None:
         z = np.hstack([bands / 10, 2 * c / (np.linalg.norm(c, axis=1, keepdims=True) + 1e-9), 2 * b / (np.linalg.norm(b, axis=1, keepdims=True) + 1e-9)])
         change = np.zeros(len(z))
@@ -251,26 +373,37 @@ def analyse(path, grid=None):
         count = [(k - first) % 4 + 1 for k in range(len(beats))]
     one = [k for k, n in enumerate(count) if n == 1]
     bars = one + [len(beats)] if one else [0, len(beats)]
-    tonic, mode, margin = key_of(c.mean(0), b.mean(0))
     row = lambda q: np.array([q[a:e].mean(0) for a, e in zip(bars, bars[1:])])
-    names = chords(row(c), row(b), tonic, mode)
+    song = (c * much[:, None]).sum(0)
+    tonic, mode, margin = key_of(song, (b * much[:, None]).sum(0))
+    r, d, level = row(c), row(b), np.array([np.median(low[a:e]) for a, e in zip(bars, bars[1:])])
+    names = chords(r, d, odds(song))
+    most = 1.0 if agree >= TONES else SURE - 0.01                                                 # drums fill a scale by chance
+    notes, trust, use = advice(row(c * much[:, None]), song, tonic, most)
+    names = [n if t >= UNSURE or n == "N" else NAMES[chord(n)[0]] + "5" for n, t in zip(names, trust)]           # no third that nobody can vouch for
+    there = (d.max(1) >= 0.25) & (level > np.percentile(level, 75) - 12)
+    pitch = np.rint(99 * r / np.maximum(r.max(1, keepdims=True), 1e-9)).astype(int)               # silence stays 0
     return {"version": VERSION, "file": path, "length": round(length), "bpm": round(float(bpm), 3), "grid": source,
             "beats": [round(t, 1) for t in beats], "bars": bars[:-1], "key": NAMES[tonic] + ("m" if mode == "min" else ""), "key_margin": round(margin, 3),
-            "tuning": round(off, 3), "chords": names, "low": [round(float(v), 1) for v in low], "full": [round(float(v), 1) for v in full],
-            "drops": drops(low, full, bars)}
+            "key_trust": round(min(most, float(np.sort(odds(song))[-7:].mean())), 2), "tuning": round(off, 3), "tuning_trust": round(agree, 2), "chords": names, "pitch": pitch.tolist(),
+            "bass": [int(i) if ok else None for i, ok in zip(d.argmax(1), there)], "notes": notes, "trust": trust, "use": use,
+            "low": [round(float(v), 1) for v in low], "full": [round(float(v), 1) for v in full], "drops": drops(low, full, bars)}
 
 
 def cached(path, folder, use=True):
     """`analyse` with the grid of rekordbox when there is one; the result is kept in `folder`."""
-    st = os.stat(path)
-    name = os.path.join(folder, hashlib.sha1(f"{path}|{st.st_size}|{int(st.st_mtime)}|{VERSION}".encode()).hexdigest()[:16] + ".json")
+    st, r = os.stat(path), rekordbox.find(path) if use else None
+    grid = r["beats"] if r else None                       # part of the name: a grid mended in rekordbox is another one
+    name = os.path.join(folder, hashlib.sha1(f"{path}|{st.st_size}|{int(st.st_mtime)}|{VERSION}|{json.dumps(grid)}".encode()).hexdigest()[:16] + ".json")
     try:
         with open(name, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         pass
-    r = rekordbox.find(path) if use else None
-    x = analyse(path, r["beats"] if r else None)
+    long = rekordbox.seconds(path)
+    if grid and long and abs(grid[-1][0] / 1000 - long) > 3:             # 544 tracks: 1.1 at most
+        raise Failed("rekordbox의 분석이 이 파일과 맞지 않습니다. rekordbox에서 이 곡을 다시 분석해 주세요.")
+    x = analyse(path, grid)
     os.makedirs(folder, exist_ok=True)
     with open(name + ".part", "w", encoding="utf-8") as f:
         json.dump(x, f, ensure_ascii=False)
@@ -280,7 +413,4 @@ def cached(path, folder, use=True):
 
 if __name__ == "__main__":
     a = analyse(sys.argv[1], (rekordbox.find(sys.argv[1]) or {}).get("beats"))
-    if len(sys.argv) > 2:
-        with open(sys.argv[2], "w", encoding="utf-8") as o:
-            json.dump(a, o, ensure_ascii=False)
     print({k: a[k] for k in ("bpm", "grid", "key", "key_margin", "tuning", "drops")}, a["chords"][:32])

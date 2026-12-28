@@ -13,29 +13,10 @@ import sys
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
 import two_hand as h
 
-NAMES = ("C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
-LETTER = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
-KINDS = {"": (0, 4, 7), "m": (0, 3, 7), "7": (0, 4, 7, 10), "maj7": (0, 4, 7, 11), "m7": (0, 3, 7, 10), "m7b5": (0, 3, 6, 10), "dim7": (0, 3, 6, 9),
-         "dim": (0, 3, 6), "aug": (0, 4, 8), "sus4": (0, 5, 7), "7sus4": (0, 5, 7, 10), "sus2": (0, 2, 7), "6": (0, 4, 7, 9), "m6": (0, 3, 7, 9), "mM7": (0, 3, 7, 11), "5": (0, 7),
-         "9": (0, 4, 10, 2), "maj9": (0, 4, 11, 2), "m9": (0, 3, 10, 2), "add9": (0, 4, 7, 2)}
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+from chords import NAMES, chord  # noqa: E402,F401  used from here too
+
 FAST = 85                                                  # a step of the grid is at least this long, ms
-
-
-def chord(name):
-    """(root, pitch classes, bass) of a chord name such as F#m7 or Dm7/G; None for N (no chord)."""
-    if not name or name == "N":
-        return None
-    top, _, low = name.partition("/")
-
-    def note(x):
-        p, k = LETTER[x[0]], 1
-        while k < len(x) and x[k] in "#b":
-            p, k = p + (1 if x[k] == "#" else -1), k + 1
-        return p % 12, x[k:]
-    if top[0] not in LETTER or note(top)[1] not in KINDS or (low and (low[0] not in LETTER or note(low)[1])):
-        raise ValueError(f"모르는 코드: {name}")
-    root, kind = note(top)
-    return root, frozenset((root + i) % 12 for i in KINDS[kind]), note(low)[0] if low else root
 
 
 def voicing(name, last=None):
@@ -52,12 +33,12 @@ def voicing(name, last=None):
     return [low] + sorted(set(up))
 
 
-def left_hand(bars, vel=62):
-    """[[start ms, end ms, chord name], ...] as held chords. The model hears them; whether they sound is another matter."""
+def left_hand(bars, vel=62, times=1):
+    """[[start ms, end ms, chord name], ...] as held chords, each struck `times` times. The model hears them; whether they sound is another matter."""
     out, last = [], None
     for a, b, name in bars:
-        v = voicing(name, last)
-        out += [[int(round(a)), int(round(b)) - 20, p, vel, 0] for p in v]
+        v, long = voicing(name, last), (b - a) / times
+        out += [[int(round(a + k * long)), int(round(a + (k + 1) * long)) - 20, p, vel, 0] for k in range(times) for p in v]
         last = v or last
     return out
 
@@ -225,7 +206,10 @@ def on_clock(m, grid, left, start, end, clock=1.0, past=(), shape=None, rest=0.0
     heard = lambda notes: [[to(n[0]), to(n[1]), *n[2:]] for n in notes]
     s, e = to(start), to(end)
     out = solo(m, slow, heard(left), s, e, past=heard(past), rest=e - to(end - rest), bias=shape and globals()["shape"](m, s, e, **shape), **k)
-    return [[grid.at[slow.near(n[0])], slow.moved(grid, n[1]), *n[2:]] for n in out]
+    out = [[grid.at[slow.near(n[0])], slow.moved(grid, n[1]), *n[2:]] for n in out]
+    if rest:                                               # silent means that nothing is held over either
+        out = [[n[0], min(n[1], end - rest), *n[2:]] if n[0] < end - rest else n for n in out]
+    return out
 
 
 def shape(m, start, end, low=0.0, high=0.0, pace=0.0, centre=74, width=14.0):

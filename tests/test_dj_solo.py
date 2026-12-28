@@ -1,4 +1,5 @@
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -6,6 +7,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "scripts", "dj"), os.path.join(ROOT, "scripts"), os.path.dirname(os.path.abspath(__file__))]
+import choose as ch
 import rekordbox as r
 import solo as d
 import two_hand as h
@@ -28,6 +30,22 @@ class ChordTest(unittest.TestCase):
         for bad in ("Hm", "Cfoo", "C/x", "C/Gm"):
             with self.assertRaises(ValueError):
                 d.chord(bad)
+
+    def test_the_model_may_hear_a_chord_twice_in_its_bar(self):
+        bars = [(0, 1920, "Dm7"), (1920, 3840, "G7")]
+        once, twice = d.left_hand(bars), d.left_hand(bars, times=2)
+        self.assertEqual(sorted({n[0] for n in twice}), [0, 960, 1920, 2880])
+        self.assertEqual([n[2] for n in twice if n[0] < 960], [n[2] for n in once if n[0] < 960])
+        self.assertTrue(all(n[1] == n[0] + 940 for n in twice))
+
+    def test_a_figure_that_goes_round_and_round(self):
+        self.assertEqual(ch.again([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 0)
+        self.assertEqual(ch.again([1, 2, 1, 2, 1, 2, 7, 8, 9, 10]), 0.4)
+        beats, bars = [500 * k for k in range(9)], [[0, 2000, "C"], [2000, 4000, "C"]]
+        line = [60, 64, 62, 67, 65, 69, 71, 72, 74, 72, 69, 67, 71, 64, 65, 62]
+        tell = lambda p: ch.failed(ch.numbers([[250 * k, 250 * k + 200, x, 80, 1] for k, x in enumerate(p)], bars, beats, 0, 4000))
+        self.assertNotIn("again", tell(line))
+        self.assertIn("again", tell(line[:8] + [60, 64, 60, 64, 60, 64, 60, 64]))
 
     def test_voicing_holds_the_chord_and_moves_little(self):
         for name in ("Cmaj7", "F#m7", "Bb7", "Ebm7b5", "Dm7/G", "A5"):
@@ -117,6 +135,7 @@ class SoloTest(unittest.TestCase):
                 self.assertTrue(all(x[0] in self.grid.at for x in out))
                 self.assertAlmostEqual(out[-1][0], self.beats[32], places=6)
                 self.assertTrue(all(x[1] > x[0] for x in out))
+                self.assertLessEqual(max(x[1] for x in out[:-1]), self.beats[31])          # the beat before the drop is empty
                 n[clock] += len({x[0] for x in out})
         self.assertGreater(n[2.0], n[1.0] * 1.2)
         self.assertGreater(n[(1.0, 2.0)], n[1.0])
@@ -171,6 +190,23 @@ class RekordboxTest(unittest.TestCase):
             self.assertEqual(got["cues"], [{"ms": 60500, "hot": 1, "name": "drop"}])
             self.assertEqual(r.find("/다른/폴더/노래.mp3", t)["beats"], got["beats"])
 
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe가 필요함")
+    def test_the_analysis_that_fits_the_file(self):
+        """Two of one name, as an old file of that name leaves behind: the one that ends where the file ends, of equals the newer one."""
+        import wave
+        name = "?/a.wav\0".encode("utf-16-be")
+        with tempfile.TemporaryDirectory() as t:
+            for k, (bpm, first) in enumerate(((120, 0), (128, 0), (128, 40))):
+                gap = 60000 / bpm
+                beats = tag("PQTZ", 24, struct.pack(">III", 0, 0x80000, 0 or 8 * (1 + 2 * (k == 0))) + b"".join(struct.pack(">HHI", 1 + b % 4, bpm * 100, int(first + b * gap)) for b in range(8 * (1 + 2 * (k == 0)))))
+                os.makedirs(f"{t}/{k}")
+                with open(f"{t}/{k}/ANLZ0000.DAT", "wb") as f:
+                    f.write(self.file(tag("PPTH", 16, struct.pack(">I", len(name)) + name), beats))
+                os.utime(f"{t}/{k}/ANLZ0000.DAT", (1000 + k, 1000 + k))
+            with wave.open(f"{t}/a.wav", "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(bytes(2 * int(8000 * 3.5)))
+            self.assertEqual(r.find(f"{t}/a.wav", t)["beats"][0], [40, 1, 128.0])
+
     def test_reads_masked_phrases(self):
         """Mood high, two phrases: the bytes after the count are masked with it."""
         entries = [(1, 1, 1), (2, 65, 5)]
@@ -179,6 +215,47 @@ class RekordboxTest(unittest.TestCase):
         for raw in (body, hidden):
             t = b"PSSI" + struct.pack(">IIHHH", 32, 18 + len(raw), 1, 24, 2) + raw
             self.assertEqual(r.phrases(t, 32), {"mood": 1, "end": 129, "list": [[1, 1], [65, 5]]})
+
+
+
+
+class ClashTest(unittest.TestCase):
+    def test_a_semitone_beside_the_track(self):
+        """Over a bar that holds C E G, whatever its chord is called, C# beside C counts and D, between, does not."""
+        import choose
+        beats = [500.0 * k for k in range(9)]
+        bars, row = [[0, 2000, "A"], [2000, 4000, "A"]], [99, 5, 20, 10, 90, 20, 30, 95, 10, 20, 10, 5]
+        line = lambda pcs: [[250 * k, 250 * k + 250, 60 + pcs[k % len(pcs)], 70, 1] for k in range(16)]
+        x = lambda pcs, pitch=(row, row): choose.numbers(line(pcs), bars, beats, 0, 4000, pitch)["clash"]
+        self.assertEqual((x([0, 4, 7]), x([1, 1, 1]), x([0, 1]), x([2, 9])), (0, 1, 0.5, 0))
+        self.assertEqual(x([1], None), 0)
+        a, b = (choose.numbers(line(p), bars, beats, 0, 4000, (row, row)) for p in ([1, 3, 4, 6, 8, 11], [0, 2, 4, 5, 7, 9]))
+        self.assertEqual(choose.rank([{**b, "clash": a["clash"]}, b]), [1, 0])
+
+    def test_pitches_that_fit_the_bar(self):
+        """Called F# by mistake, C major by its pitches. With all seven known the others are wrong; with fewer only what rubs is."""
+        import choose
+        beats = [500.0 * k for k in range(9)]
+        bars, row = [[0, 2000, "F#"], [2000, 4000, "F#"]], [99, 5, 20, 10, 90, 20, 30, 95, 10, 20, 10, 5]
+        x = lambda pcs, use: choose.numbers([[250 * k, 250 * k + 250, 60 + pcs[k % len(pcs)], 70, 1] for k in range(16)], bars, beats, 0, 4000, (row, row), use and (use, use))["inside"]
+        self.assertLess(x([0, 2, 4, 7], None), 0.5)
+        self.assertEqual(x([0, 2, 4, 7], [0, 2, 4, 5, 7, 9, 11]), 1)
+        self.assertEqual(x([0, 10], [0, 2, 4, 5, 7, 9, 11]), 0.5)
+        self.assertEqual(x([0, 10], [0, 7]), 1)                      # nobody knows whether Bb belongs here
+        self.assertEqual(x([0, 1], [0, 7]), 0.5)                     # C# beside a loud C does not
+
+
+class SceneTest(unittest.TestCase):
+    def test_chords_of_the_user_go_before_the_heard_ones(self):
+        import make
+        beats = [500.0 * k for k in range(161)]
+        a = {"file": "x.wav", "bpm": 120.0, "key": "C", "beats": beats, "bars": list(range(0, 160, 4)), "chords": ["C"] * 40}
+        s = make.scene(a, 16, chords="Am7 F")
+        self.assertEqual([c[2] for c in s["chords"]], ["Am7", "F"] * 4 + ["Am7"])
+        self.assertEqual(s["land"], sorted({9, 0, 4, 7}))
+        self.assertEqual({c[2] for c in make.scene(a, 16)["chords"]}, {"C"})
+        with self.assertRaises(make.Wrong):
+            make.scene(a, 16, chords="Am7 what")
 
 
 if __name__ == "__main__":
