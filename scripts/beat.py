@@ -10,31 +10,42 @@ CLICK = 84                        # what sounds when it is struck. The player br
                                   # needs until it is heard is in the taps already
 
 
-HAND, SAID = 15, 0.001            # how far taps lie from the beat (ms), and how far the tempo that was typed in from the real one (a part of it)
+HAND, SAID = 15, 0.005            # how far the middle of some taps lies from the beat (ms), and how far a tempo typed in may be from the real one
 
 
 class Beat:
     def __init__(self, bpm, steps=4):
-        self.steps, self.taps, self.zero = steps, [], None
+        self.steps = steps
         self.tempo(bpm)
 
     def tempo(self, bpm):
         """Another record: where its beats lie is not known yet."""
         if not 60 <= float(bpm) <= 200:
             raise ValueError(f"빠르기는 60에서 200 사이: {bpm}")
-        self.said, self.taps, self.zero = 60000 / float(bpm), [], None
+        self.said, self.runs, self.zero = 60000 / float(bpm), [], None         # runs: taps struck one after the other, [(beat, time), ...] each
         self.gap, self.step = self.said, self.said / self.steps
 
     def tap(self, t):
-        """A key struck with the beat. All are averaged; one far from where the beat was means the player begins anew. A few in a row
-        tell only where the beat lies. Some more a minute later tell the tempo too: 126 typed in for 126.1 is 50 ms off by then."""
+        """A key struck with the beat. The last taps tell where the beat lies; one far from it means the player begins anew. Taps at three
+        moments tell the tempo too, if they lie on a line: 126 typed in for 126.1 is 50 ms off after a minute. At two moments it may as well
+        be the record that was touched, and then the tempo that was typed in is right."""
         if self.zero is not None and abs(self.off(t)) > self.gap / 6:
-            self.taps, self.gap = [], self.said
-        self.taps = (self.taps + [(self.taps[-1][0] + round((t - self.taps[-1][1]) / self.gap) if self.taps else 0, t)])[-64:]
-        k0, t0 = (sum(x[i] for x in self.taps) / len(self.taps) for i in (0, 1))
-        sure = (HAND / (SAID * self.said)) ** 2                    # what was typed in counts as much as this spread of taps
-        self.gap = (sum((k - k0) * (x - t0) for k, x in self.taps) + self.said * sure) / (sum((k - k0) ** 2 for k, _ in self.taps) + sure)
-        self.zero, self.step = t0 - self.gap * k0, self.gap / self.steps
+            self.runs, self.gap = [], self.said
+        k = round((t - self.zero) / self.gap) if self.runs else 0
+        if self.runs and t - self.runs[-1][-1][1] < 8.5 * self.gap:
+            self.runs[-1] = (self.runs[-1] + [(k, t)])[-8:]
+        else:
+            self.runs = (self.runs + [[(k, t)]])[-3:]
+        middle = [[sum(x[i] for x in r) / len(r) for i in (0, 1)] for r in self.runs]
+        if len(self.runs) == 3 and len(self.runs[-1]) > 2:
+            k0, t0 = (sum(m[i] for m in middle) / 3 for i in (0, 1))
+            gap = sum((k - k0) * (x - t0) for k, x in middle) / sum((k - k0) ** 2 for k, _ in middle)
+            if max(abs(x - t0 - gap * (k - k0)) for k, x in middle) < HAND and abs(gap / self.said - 1) < SAID:
+                self.gap = gap
+        k, x = middle[-1]
+        first = round(k)                                   # beats are counted from here: numbers stay small, and so does what an error in `gap` does
+        self.zero, self.step = x - self.gap * (k - first), self.gap / self.steps
+        self.runs = [[(k - first, x) for k, x in r] for r in self.runs]
 
     def off(self, t):
         """How far t lies from the nearest beat."""

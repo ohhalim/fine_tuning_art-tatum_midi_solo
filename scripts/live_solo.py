@@ -905,7 +905,7 @@ def write_session(path, **d):
 
 
 def liked(folder, out_json):
-    """Training songs from the stretches the player marked with Enter: both hands of the last LIKED_MS and 4 s before, no
+    """Training songs from the stretches the player marked with Enter: both hands of the last LIKED_MS and 4 s before, as they were heard, no
     music in two of them. Times are places in the music (the plan), not the moments of sound (first value of a `right` row)."""
     songs, marks_all = [], 0
     for f in sorted(x for x in os.listdir(folder) if x.endswith(".json")):
@@ -919,14 +919,15 @@ def liked(folder, out_json):
         end = max([a[1] for a in d["left"]] + [p[2] for p in d["right"]] + marks, default=0)
         notes = notes_of(d["left"], end) + [list(p[1:]) for p in d["right"]]
         parts = []
+        k = d.get("pace", 1)                                          # over a record the music's time runs slower than the clock
         for m in marks:
-            a = max(0, m - LIKED_MS)
+            a = max(0, m - LIKED_MS * k)
             if parts and a <= parts[-1][1]:
                 parts[-1][1] = m
             else:
                 parts.append([a, m])
         for (a, b), before in zip(parts, [0] + [x[1] for x in parts]):
-            ns = h.order([n for n in notes if max(before, a - 4000) <= n[0] < b])
+            ns = h.order([n for n in notes if max(before, a - 4000 * k) <= n[0] < b])
             if sum(n[4] for n in ns) >= 10 and any(not n[4] for n in ns):
                 songs.append({"title": f"{f[:-5]} {a}", "artist": "me", "held": False, "notes": ns})
     json.dump(songs, open(out_json, "w"))

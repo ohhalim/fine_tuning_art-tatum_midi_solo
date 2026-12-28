@@ -47,6 +47,17 @@ class BeatTest(unittest.TestCase):
             worst.append(max(abs(b.off(500 + real * k)) for k in range(128, 260)))
         self.assertLess(sorted(worst)[180], s.BESIDE)
 
+    def test_a_record_that_was_touched_keeps_its_tempo(self):
+        """50 ms further on when the player taps again, as after a nudge of the platter: the tempo that was typed in was right."""
+        r, real, worst = random.Random(5), 60000 / 126, []
+        for _ in range(200):
+            b = Beat(126)
+            for start, moved in ((0, 0), (64, 50)):
+                for k in range(start, start + 4):
+                    b.tap(500 + moved + real * k + r.gauss(0, 12))
+            worst.append(max(abs(b.off(550 + real * k)) for k in range(64, 196)))
+        self.assertLess(sorted(worst)[180], s.BESIDE)
+
     def test_a_few_taps_do_not_bend_the_tempo(self):
         r, real, worst = random.Random(4), 60000 / 126, []
         for _ in range(200):
