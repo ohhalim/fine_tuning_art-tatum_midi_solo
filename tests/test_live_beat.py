@@ -45,7 +45,7 @@ class BeatTest(unittest.TestCase):
                 for k in range(start, start + 4):
                     b.tap(500 + real * k + r.gauss(0, 12))
             worst.append(max(abs(b.off(500 + real * k)) for k in range(128, 260)))
-        self.assertLess(sorted(worst)[180], 20)
+        self.assertLess(sorted(worst)[180], s.BESIDE)
 
     def test_a_few_taps_do_not_bend_the_tempo(self):
         r, real, worst = random.Random(4), 60000 / 126, []
@@ -54,7 +54,7 @@ class BeatTest(unittest.TestCase):
             for k in range(4):
                 b.tap(500 + real * k + r.gauss(0, 15))
             worst.append(max(abs(b.off(500 + real * k)) for k in range(0, 130)))
-        self.assertLess(sorted(worst)[180], 20)
+        self.assertLess(sorted(worst)[180], s.BESIDE)
 
     def test_a_new_beginning(self):
         b = Beat(125)
@@ -120,6 +120,33 @@ class LiveBeatTest(unittest.TestCase):
             wait = sorted(x[0] - x[1] for x in out)
             self.assertAlmostEqual(wait[len(wait) // 2], 30, delta=6)
             self.assertLess(wait[-1], 30 + s.LATE_MS + 6)
+
+    def test_no_hole_where_a_place_lies_just_before_a_segment(self):
+        """A note drawn at the start of a segment of 5 s belongs to a place at the end of the one before. It was thrown away, and with it
+        everything up to the next segment."""
+        class Even(Fake):
+            """One note every 240 ms, and one at the very start of a segment."""
+            def feed(self, tokens):
+                super().feed(tokens)
+                lp, at, new = torch.full((len(self.vocab),), -30.0), 0, True
+                for t in self.seq[:self.n]:
+                    at, new = (0, True) if t == "<T>" else (t[1], False) if t[0] == "onset" else (at, new)
+                due = 0 if new else at + 190
+                lp[self.rh if due < s.h.SEG else self.id["<T>"]] = 0.0
+                for v in range(0, s.h.SEG, 10):
+                    lp[self.id[("onset", v)]] = -abs(v - due) / 10
+                lp[self.id[("dur", 100)]] = 0.0
+                return lp
+        for shift in (-60, -40, -20, -10, 0, 20):
+            beat = Beat(126)
+            beat.zero = (5000 + shift) / 1.6
+            p = s.Plan(Even(), temp=TEMP, beat=beat, pace=1.6)
+            p.put([[0, 400, 48, 60, 0]])
+            while p.step(12000) is not None:
+                pass
+            on = [e[0][0] for e in p.ev]
+            self.assertEqual(on, sorted(on))
+            self.assertLess(max(b - a for a, b in zip(on, on[1:])) / 1.6, 400, shift)
 
     def test_order(self):
         """The context stays in order of time, or the model would read nonsense."""

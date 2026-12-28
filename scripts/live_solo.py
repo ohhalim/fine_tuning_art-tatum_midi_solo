@@ -379,6 +379,8 @@ class Plan:
             g = on(self.beat.after(last[0] / k + 10))
         if g < self.low:
             g = on(self.beat.after(self.low / k)) if s - g > BESIDE * k else g if not last or last[0] <= g else s
+        if (g - self.t0) // h.SEG < self.seg:                        # drawn at the start of a segment, and the nearest place lies before it
+            g = on(self.beat.after(max(self.low, self.t0 + self.seg * h.SEG) / k))
         return g if (g - self.t0) // h.SEG == self.seg else None
 
     def event(self, m, S, until, emit):
