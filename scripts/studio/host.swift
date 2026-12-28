@@ -126,6 +126,86 @@ func start() throws {
     try engine.start()
 }
 
+// ---------- notes into a file (docs/DJ_SOLO.md)
+
+/// Plays each of `jobs` through an instrument of its own into a WAV file, without the sound card: the player's sound goes on meanwhile.
+/// A job is {"out": path, "seconds": length, "notes": [[start, length, pitch, velocity], ...], "sets": [[time, knob, 0..1], ...], "sound": a
+/// sound for this one and those after it}, times in seconds.
+/// The engine is asked for exactly the frames up to the next event, so every note begins on its own sample.
+func render(_ m: [String: Any], _ done: @escaping (Error?, [String: Any]) -> Void) {
+    let rate = m["rate"] as? Double ?? 44100, kind = m["path"] as? String ?? "", p = Part("file"), e = AVAudioEngine()
+    let f = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+    func go(_ u: AVAudioUnit) throws {
+        try e.enableManualRenderingMode(.offline, format: f, maximumFrameCount: 512)
+        e.attach(u)
+        e.connect(u, to: e.mainMixerNode, format: f)
+        p.unit = u
+        if kind.hasSuffix(".sf2") {
+            try (u as! AVAudioUnitSampler).loadSoundBankInstrument(at: URL(fileURLWithPath: kind), program: UInt8(m["program"] as? Int ?? 0), bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB), bankLSB: 0)
+        }
+        if let x = m["sound"] as? String { try loadSound(p, x) }
+        try e.start(); defer { e.stop() }
+        let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 512)!, knobs = u.auAudioUnit.parameterTree?.allParameters ?? []
+        func run(_ frames: Int, _ to: AVAudioFile?, _ skip: inout Int) throws {
+            var left = frames
+            while left > 0 {
+                switch try e.renderOffline(AVAudioFrameCount(min(512, left)), to: b) {
+                case .success:
+                    left -= Int(b.frameLength)
+                    if skip >= Int(b.frameLength) { skip -= Int(b.frameLength); continue }
+                    if skip > 0, let x = b.floatChannelData {
+                        let n = Int(b.frameLength) - skip
+                        for c in 0..<2 { memmove(x[c], x[c] + skip, n * 4) }
+                        b.frameLength = AVAudioFrameCount(n); skip = 0
+                    }
+                    try to?.write(from: b)
+                case .cannotDoInCurrentContext: usleep(500)
+                default: throw Failure(text: "소리를 파일로 만들다가 멈춤")
+                }
+            }
+        }
+        let late = Int(u.auAudioUnit.latency * rate)
+        for j in m["jobs"] as? [[String: Any]] ?? [] {
+            if let x = j["sound"] as? String { try loadSound(p, x) }
+            var todo: [(Int, Int, () -> Void)] = []                               // frame, order within it, what to do
+            for n in j["notes"] as? [[Double]] ?? [] where n.count == 4 {
+                let a = Int((n[0] * rate).rounded()), z = max(a + 1, Int(((n[0] + n[1]) * rate).rounded())), q = UInt8(n[2]), v = UInt8(max(1, min(127, n[3])))
+                todo.append((a, 2, { p.midi(0x90, q, v) }))
+                todo.append((z, 1, { p.midi(0x80, q, 0) }))
+            }
+            for x in j["sets"] as? [[Any]] ?? [] where x.count == 3 {
+                guard let t = x[0] as? Double, let v = x[2] as? Double, let k = knobs.first(where: { $0.displayName == x[1] as? String }) else { throw Failure(text: "없는 조절값: \(x)") }
+                todo.append((Int(t * rate), 0, { AudioUnitSetParameter(u.audioUnit, AudioUnitParameterID(truncatingIfNeeded: k.address), kAudioUnitScope_Global, 0, k.minValue + (k.maxValue - k.minValue) * Float(v), 0) }))
+            }
+            let total = Int((j["seconds"] as? Double ?? 0) * rate) + late
+            let out = try AVAudioFile(forWriting: URL(fileURLWithPath: j["out"] as? String ?? ""), settings: f.settings)
+            var now = 0, skip = late, none = 0
+            for (at, _, what) in todo.sorted(by: { ($0.0, $0.1) < ($1.0, $1.1) }) where at < total {
+                if at > now { try run(at - now, out, &skip); now = at }
+                what()
+            }
+            try run(total - now, out, &skip)
+            for q in p.down { p.midi(0x80, q, 0) }
+            p.midi(0xB0, 123, 0)
+            try run(Int(3 * rate), nil, &none)                                    // the next file begins in silence
+        }
+    }
+    func about(_ u: AVAudioUnit) -> [String: Any] {                               // the knobs as the last sound has them, 0..1
+        let all = u.auAudioUnit.parameterTree?.allParameters ?? []
+        return ["latency": u.auAudioUnit.latency * 1000, "knobs": m["knobs"] as? Bool == true ? values(p, all.map { $0.displayName }) : []]
+    }
+    func begin(_ u: AVAudioUnit) { DispatchQueue.global().async { do { try go(u); done(nil, about(u)) } catch { done(error, [:]) }; e.detach(u) } }
+    if kind.hasSuffix(".sf2") {
+        guard FileManager.default.isReadableFile(atPath: kind) else { return done(Failure(text: "음색 파일이 없음: \(kind)"), [:]) }
+        return begin(AVAudioUnitSampler())
+    }
+    do {
+        AVAudioUnit.instantiate(with: try register(kind), options: []) { u, x in
+            DispatchQueue.main.async { if let u = u { begin(u) } else { done(x ?? Failure(text: "플러그인이 켜지지 않음"), [:]) } }
+        }
+    } catch { done(error, [:]) }
+}
+
 // ---------- a plug-in's own window
 
 /// AUCocoaUIBase of AudioToolbox/AUCocoaUIView.h, which Swift does not see.
@@ -218,9 +298,9 @@ func title(_ e: MIDIObjectRef) -> String {
 
 func sources() -> [(MIDIEndpointRef, String)] { (0..<MIDIGetNumberOfSources()).map { let e = MIDIGetSource($0); return (e, title(e)) } }
 
-func isKeyboard(_ n: String) -> Bool {
+func isKeyboard(_ n: String) -> Bool {                                          // the buttons of a DJ controller (DDJ) send notes too
     let x = n.lowercased()
-    return !["live solo", "web keys", "iac", "fl studio", "transport"].contains { x.contains($0) }
+    return !["live solo", "web keys", "iac", "fl studio", "transport", "ddj"].contains { x.contains($0) }
 }
 
 func key(_ a: UInt8, _ b: UInt8, _ c: UInt8) {
@@ -311,6 +391,7 @@ func act(_ m: [String: Any]) {
                 if let e = e { return fail(e) }
                 do { try start(); ok() } catch { fail(error) }
             }
+        case "render": render(m) { e, x in if let e = e { fail(e) } else { ok(x) } }
         case "keys":                                                              // [[1 or 0, pitch, velocity], ...]; pedal: [2, value, 0]
             for k in m["keys"] as? [[Int]] ?? [] where k.count == 3 && k[1] >= 0 && k[1] < 128 && k[2] >= 0 && k[2] < 128 {
                 if k[0] == 2 { key(0xB0, 64, UInt8(k[1])) } else { key(k[0] == 1 ? 0x90 : 0x80, UInt8(k[1]), UInt8(k[2])) }
@@ -354,7 +435,9 @@ for p in parts.values { engine.attach(p.mixer); engine.connect(p.mixer, to: engi
 NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in      // headphones put in or taken out
     again(true)
 }
-do { try midi() } catch { say(["event": "error", "text": (error as? Failure)?.text ?? "\(error)"]); exit(1) }
+if !CommandLine.arguments.contains("--files") {                                  // with it: renders only, and takes no part in the Mac's MIDI
+    do { try midi() } catch { say(["event": "error", "text": (error as? Failure)?.text ?? "\(error)"]); exit(1) }
+}
 Thread.detachNewThread {
     while let l = readLine() {
         guard let m = (try? JSONSerialization.jsonObject(with: Data(l.utf8))) as? [String: Any] else { continue }
