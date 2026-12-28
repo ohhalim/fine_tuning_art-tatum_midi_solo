@@ -1,7 +1,7 @@
 """Which of several solos to play. docs/DJ_SOLO.md
 
 The solo is made before its time comes, so there can be many; each gets numbers, those that fail a limit go, the rest are ranked.
-Notes [onset ms, end ms, pitch, velocity, hand]; `sound`: what the track itself contains, a row of 12 a beat (track.py).
+Notes [onset ms, end ms, pitch, velocity, hand].
 """
 from __future__ import annotations
 
@@ -39,20 +39,27 @@ def scale_of(name):
     return {(root + i) % 12 for i in s}, pcs
 
 
-def numbers(notes, bars, beats, start, end):
-    """What can be said about one solo. `bars`: [[start ms, end ms, chord name], ...]."""
+STRONG, WEAK = 70, 35                                                  # of 99: a pitch class that a bar of the track plainly holds, and one it hardly does
+
+
+def numbers(notes, bars, beats, start, end, pitch=None):
+    """What can be said about one solo. `bars`: [[start ms, end ms, chord name], ...]. `pitch`: what sounds in each of these bars of
+    the track, 12 numbers from 0 to 99 (track.py): the names of the chords may be wrong, these are what the solo is heard against."""
     a = attacks(notes)
     gap = (beats[-1] - beats[0]) / (len(beats) - 1)
     if len(a) < 4:
         return {"notes": len(a)}
     at = [b[0] for b in bars]
-    inside = held = strong = good = 0.0
+    inside = held = strong = good = heard = clash = 0.0
     for n in notes:
         k = bisect.bisect(at, n[0] + 1) - 1
+        w = min(n[1] - n[0], gap)
+        if pitch and 0 <= k < len(pitch):
+            heard += w
+            clash += w * (pitch[k][n[2] % 12] < WEAK and max(pitch[k][(n[2] + 1) % 12], pitch[k][(n[2] - 1) % 12]) >= STRONG)       # a semitone beside what is heard
         if k < 0 or bars[k][2] == "N":
             continue
         s, pcs = scale_of(bars[k][2])
-        w = min(n[1] - n[0], gap)
         held += w
         inside += w * (n[2] % 12 in s)
         i = min(range(max(0, bisect.bisect(beats, n[0]) - 1), min(len(beats), bisect.bisect(beats, n[0]) + 1)), key=lambda i: abs(beats[i] - n[0]))
@@ -66,6 +73,7 @@ def numbers(notes, bars, beats, start, end):
     part = [[x for x in a if start + third * k <= x[0] < start + third * (k + 1)] for k in range(3)]
     mean = lambda x: sum(x) / len(x) if x else 0.0
     return {"notes": len(a), "rate": len(a) / (end - start) * 1000, "inside": inside / held if held else 1.0, "goal": good / strong if strong else 1.0,
+            "clash": clash / heard if heard else 0.0,
             "loop": 1 - len(set(tri)) / len(tri) if tri else 0.0, "same": sum(i == 0 for i in iv) / len(iv), "leap": sum(abs(i) > 12 for i in iv) / len(iv),
             "hole": max(io) / gap, "kinds": len({x[1] % 12 for x in a}), "top": max(x[1] for x in a), "low": min(x[1] for x in a),
             "climb": mean([x[1] for x in part[2]]) - mean([x[1] for x in part[0]]), "push": (len(part[2]) + 1) / (len(part[0]) + 1)}
@@ -83,6 +91,6 @@ def rank(items, like=None):
     can tell), then the better arc towards the drop."""
     def key(k):
         x = items[k]
-        arc = math.tanh(x.get("climb", 0) / 6) + math.tanh(math.log(max(0.1, x.get("push", 1)))) + x.get("inside", 0) + 0.5 * x.get("goal", 0) - x.get("loop", 1)
+        arc = math.tanh(x.get("climb", 0) / 6) + math.tanh(math.log(max(0.1, x.get("push", 1)))) + x.get("inside", 0) + 0.5 * x.get("goal", 0) - x.get("loop", 1) - 3 * x.get("clash", 0)
         return len(failed(x)), -(like[k] if like else 0.0), -arc
     return sorted(range(len(items)), key=key)

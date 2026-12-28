@@ -182,6 +182,21 @@ class RekordboxTest(unittest.TestCase):
 
 
 
+
+class ClashTest(unittest.TestCase):
+    def test_a_semitone_beside_the_track(self):
+        """Over a bar that holds C E G, whatever its chord is called, C# beside C counts and D, between, does not."""
+        import choose
+        beats = [500.0 * k for k in range(9)]
+        bars, row = [[0, 2000, "A"], [2000, 4000, "A"]], [99, 5, 20, 10, 90, 20, 30, 95, 10, 20, 10, 5]
+        line = lambda pcs: [[250 * k, 250 * k + 250, 60 + pcs[k % len(pcs)], 70, 1] for k in range(16)]
+        x = lambda pcs, pitch=(row, row): choose.numbers(line(pcs), bars, beats, 0, 4000, pitch)["clash"]
+        self.assertEqual((x([0, 4, 7]), x([1, 1, 1]), x([0, 1]), x([2, 9])), (0, 1, 0.5, 0))
+        self.assertEqual(x([1], None), 0)
+        a, b = (choose.numbers(line(p), bars, beats, 0, 4000, (row, row)) for p in ([1, 3, 4, 6, 8, 11], [0, 2, 4, 5, 7, 9]))
+        self.assertEqual(choose.rank([{**b, "clash": a["clash"]}, b]), [1, 0])
+
+
 class SceneTest(unittest.TestCase):
     def test_chords_of_the_user_go_before_the_heard_ones(self):
         import make

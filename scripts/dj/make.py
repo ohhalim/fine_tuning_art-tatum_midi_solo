@@ -94,7 +94,7 @@ def scene(a, bar, place="before", bars=8, clock=CLOCK, chords=""):
     return {"file": a["file"], "bpm": a["bpm"], "key": a["key"], "place": place, "bars": bars, "bar": bar, "first": first, "clock": clock,
             "beats": beats[b0:b1 + 1], "chords": [[beats[p], beats[q], n] for p, q, n in zip(ends, ends[1:], names)],
             "start": beats[b0], "end": beats[one[first + bars]], "rest": beats[one[first + bars]] - beats[one[first + bars] - 1],
-            "land": sorted(c[1]) if c else None}
+            "land": sorted(c[1]) if c else None, "pitch": a["pitch"][first:first + bars + 1] if a.get("pitch") else None}
 
 
 def solos(m, s, many=16, temp=1.0, otemp=None, seed=0, tell=None):
@@ -103,7 +103,7 @@ def solos(m, s, many=16, temp=1.0, otemp=None, seed=0, tell=None):
     clock = tuple(s["clock"]) if isinstance(s["clock"], (list, tuple)) else s["clock"]
     for k in range(many):
         notes = d.on_clock(m, grid, left, s["start"], s["end"], clock=clock, seed=seed + k, temp=temp, otemp=otemp, land=set(s["land"]) if s["land"] else None, rest=s["rest"])
-        x = choose.numbers([n for n in notes if n[0] < s["end"]], s["chords"], s["beats"], s["start"], s["end"])
+        x = choose.numbers([n for n in notes if n[0] < s["end"]], s["chords"], s["beats"], s["start"], s["end"], s.get("pitch"))
         out.append({"seed": seed + k, "notes": notes, "numbers": x, "failed": choose.failed(x)})
         if tell:
             tell(k + 1, many)
