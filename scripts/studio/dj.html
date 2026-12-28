@@ -154,6 +154,7 @@ ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
       <select id="preset" class="grow" style="max-width:420px"></select>
       <span id="modelbox" class="row"><label for="model" class="soft">모델</label><select id="model"></select></span>
     </div>
+    <label id="likebox" title="내가 만든 솔로 라인에서 음 고르는 버릇을 배운 채점기로 순서를 매깁니다. 끄면 드롭으로 올라가는 모양이 좋은 순서입니다."><input type="checkbox" id="like" checked> 기준을 지킨 솔로를 내 라인과 닮은 순서로</label>
     <div class="row">
       <button id="make" class="main">솔로 16개 만들기</button>
       <span id="why" class="soft grow"></span>
@@ -424,7 +425,7 @@ function showHow() {
   $('why').textContent = no || `${from[0] + 1}마디 ${clock(at(from[0]))}부터 ${from[1]}마디까지, ${Math.round((at(from[1]) - at(from[0])) / 1000)}초`
 }
 for (const e of document.querySelectorAll('[name=place], [name=bars]')) e.onchange = () => { store(e.name, e.value); drawShape(); showHow() }
-$('make').onclick = act(async () => { $('make').disabled = true; try { await api('dj/solo', {track, bar: bar + 1, place: place(), bars: bars(), sound: sound(), model: $('model').value, chords: $('chords').value}) } catch (e) { showHow(); throw e } })
+$('make').onclick = act(async () => { $('make').disabled = true; try { await api('dj/solo', {track, bar: bar + 1, place: place(), bars: bars(), sound: sound(), model: $('model').value, chords: $('chords').value, like: $('like').checked}) } catch (e) { showHow(); throw e } })
 
 let chosen = ''
 const sound = () => chosen
@@ -439,6 +440,7 @@ function showSounds() {
 $('look').oninput = showSounds
 $('preset').onchange = () => { if (!$('preset').value) return; chosen = $('preset').value; store('sound', chosen); showPlan() }
 $('model').onchange = () => store('model', $('model').value)
+$('like').onchange = () => store('like', $('like').checked ? 'yes' : 'no')
 
 // ---------- 4. choosing
 async function openPlan(id, scroll) {
@@ -470,7 +472,7 @@ function showPlan() {
   $('choose').hidden = !plan
   $('result').hidden = !plan || !plan.takes.some(t => t.files.track)
   if (!plan) return
-  $('about').textContent = `${spot(plan)}. 잘된 순서로 ${plan.takes.length}개. 코드 ${plan.chords.join(' ')}`
+  $('about').textContent = `${spot(plan)}. ${plan.liked ? '기준을 지킨 것부터, 내 라인과 닮은' : '잘된'} 순서로 ${plan.takes.length}개. 코드 ${plan.chords.join(' ')}`
   const best = plan.takes.slice(0, 6), none = best.some(t => !t.files.heard), other = best.some(t => t.sound && t.sound !== chosen)
   $('changed').hidden = !!job.going || !(none || other)
   $('changedtext').textContent = none ? '아직 소리가 없는 솔로가 있습니다.' : '솔로 소리를 바꿨습니다. 곡 파일도 바꾼 소리로 만들어집니다.'
@@ -529,6 +531,8 @@ async function load() {
   $('model').replaceChildren(...s.models.map(m => el('option', {value: m.id, textContent: m.name})))
   $('model').value = s.models.some(m => m.id === store('model')) ? store('model') : ''
   $('modelbox').hidden = s.models.length < 2
+  $('likebox').hidden = !s.mine
+  $('like').checked = store('like') !== 'no'
   chosen = sounds.some(x => x.id === store('sound')) ? store('sound') : s.sound
   showSounds(); showJob(); showPlans()
   if (plan) return openPlan(plan.id)                               // the connection was lost for a while
