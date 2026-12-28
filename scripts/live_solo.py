@@ -3,7 +3,7 @@
   merge <ckpt> <lora or -> <aria repo> <out safetensors>        adapter and right-hand rows written into plain Aria weights
   gen   <aria repo> <merged> <data json> <out json> [bits] [start] [every] [temp]    offline windows on MLX, same procedure as two_hand.gen
   sim   <aria repo> <merged> <data json> <out json> [bits] [every] [temp]     held-out left hands fed in real time
-  play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp] [bpm] [pace]   a real keyboard; "auto" picks
+  play  <aria repo> <merged> <input port> <output port> [bits] [minutes] [temp] [bpm] [pace] [split]   a real keyboard; "auto" picks
                      the keyboard (it asks when there are several) and the IAC bus "버스 2", "virtual" makes a port; with
                      HOLD (see temps) the left hand sounds from the port "live solo left". The output "sound" is this computer
                      itself, see Synth; with it the input "keys" is the computer's own keyboard (typing_keyboard.py --window)
@@ -47,6 +47,7 @@ AGAIN = 50                        # ms: no hand strikes one key twice so fast (n
 LOUD = 1.15                       # `play`: see Loud
 PACE = 1.6                        # with a record: how much slower time passes for the model, whose solos have four or five notes a second
 BESIDE = 25                       # ms after a place of the beat within which the left hand is on it: the answer sounds with the hand
+TURN = 500                        # ms: with SPLIT, the player's own solo is over after this long without a key of it
 BREATH, LONGER = 400, 2000        # it ends at the first gap this long, or this much later: at once would be inside a phrase two times in three
 
 
@@ -283,15 +284,21 @@ class Gate:
         return self.m.feed(tokens)
 
 
+class Mine(list):
+    """A right-hand note of the player: part of the music, never taken back."""
+
+
 class Plan:
     """Token sequence of what was played plus the right-hand notes planned ahead. Times in ms on one clock."""
 
-    def __init__(self, model, seed=0, temp="1.0", silent=0, beat=None, pace=1):
+    def __init__(self, model, seed=0, temp="1.0", silent=0, beat=None, pace=1, split=0):
         """`beat`: see beat.py. `pace`: how many ms of the model pass in one; all times here are the model's, so what is meant for
-        the player's hands and ears is multiplied by it."""
+        the player's hands and ears is multiplied by it. `split`: from this pitch on the player's keys are a solo of their own. The
+        model hears it as the right hand and is silent meanwhile; when it ends, the model goes on from it."""
         self.m, (self.temp, self.otemp, _, *wait) = model, temps(temp)
         self.join, _, self.keep, self.lag, self.snap, self.hold = (round(x * pace) for x in wait)
         self.phrase, self.chords, self.silent = phrase_of(temp), chords_of(temp), round(silent_of(temp, silent) * pace)
+        self.split = split or 128
         self.beat, self.pace, self.near = beat, pace, round(CHORD_MS * pace / 10) * 10         # onsets are tens of ms
         self.gen, self.seed = model.torch.Generator().manual_seed(seed), seed
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
@@ -332,7 +339,8 @@ class Plan:
         self.seg = max(seg, (n[0] - self.t0) // 10 * 10 // h.SEG)      # a <T> written ahead of its time goes too, or the
         self.m.cut(at + 3 + self.seg - seg)                            # model would read these notes 5 s too late
         stay = max(t + self.keep, sure)
-        keep = [e[0] for e in back if not e[0][4] or e[0][0] <= stay]
+        own = any(isinstance(n, Mine) for n in notes)                  # nothing planned sounds any more
+        keep = [e[0] for e in back if not e[0][4] or isinstance(e[0], Mine) or (e[0][0] <= stay and not own)]
         if any(e[0] is self.open for e in back) and not any(n is self.open for n in keep):
             self.open = None
         self.low = self.ev[-1][0][0] if self.ev else self.t0
@@ -444,9 +452,9 @@ class Plan:
         self.logp = self.m.feed([("dur", d)])
         return n
 
-    def trim(self, now):
+    def trim(self, now, sure=False):
         """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did."""
-        if self.m.n < CAP:
+        if self.m.n < CAP and not sure:
             return False
         notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
         low = self.low
@@ -465,7 +473,8 @@ class Live:
         self.near = plan.near
         self.after, self.roll, self.held, self.breath, self.longer = (round(x * plan.pace) for x in (LATE_MS, ROLL_MS, HELD_MS, BREATH, LONGER))
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
-        self.down, self.lens = {}, []
+        self.down, self.lens, self.solos = {}, [], []      # lens, solos: lengths of the player's finished notes below and above the split
+        self.own, self.ended, self.gap = False, 0, round(TURN * plan.pace)      # own: the player's solo goes on; ended: its last key
         self.keys, self.pedal, self.ring, self.gone = set(), False, False, 0       # see hand and over
         self.heard = -self.breath                             # place of the last right-hand attack that sounded
         self.waiting = False                               # a left-hand note is in the inbox
@@ -486,6 +495,13 @@ class Live:
         after every left-hand attack, and the model took the hole for a rest."""
         c = sorted(self.cost[reacting][-40:])
         return min(round(200 * self.plan.pace), max(10, int(c[len(c) // 2]))) if c else round(40 * self.plan.pace)
+
+    def solo_key(self, kind, t):
+        """The player's own solo: the planned one ends at once."""
+        with self.lock:
+            self.ended = t
+            if kind == "on":
+                self.own, self.future, self.moved = True, [], []
 
     def key_down(self, t):
         """Called the moment a left-hand key goes down: a right-hand note about to sound sounds now. The model, which may be
@@ -533,13 +549,17 @@ class Live:
             if kind == "pedal":
                 continue
             if kind == "on":
-                est = sorted(self.lens[-24:])[len(self.lens[-24:]) // 2] if self.lens else self.held
+                own = p >= self.plan.split
+                lens = (self.solos if own else self.lens)[-24:]
+                est = sorted(lens)[len(lens) // 2] if lens else self.held // 3 if own else self.held
                 on = t // 10 * 10
-                if self.plan.snap:
+                if own:
+                    pass
+                elif self.plan.snap:
                     # a chord comes in over some ms; written so, its later notes tell the model that no right-hand note
                     # came with the first one, though it had no time to choose one
                     self.chord = on = self.chord if t - self.chord <= self.near else on
-                n = [on, on + est, p, v, 0]
+                n = Mine([on, on + est, p, v, 1]) if own else [on, on + est, p, v, 0]
                 if p in self.down:                         # struck again without a release: the first one ends here
                     old = self.down[p]
                     old[1] = max(old[0] + 20, min(old[1], t))
@@ -548,7 +568,7 @@ class Live:
             elif p in self.down:
                 n = self.down.pop(p)
                 n[1] = max(n[0] + 20, t + self.plan.lag)   # seen by the model at the next rebuild
-                self.lens.append(n[1] - n[0])
+                (self.solos if n[4] else self.lens).append(n[1] - n[0])
         return got
 
     def turn(self):
@@ -558,6 +578,18 @@ class Live:
         if self.plan.lag:
             return self.turn_delayed()
         got, start, heard = self.take(), self.clock(), None
+        if self.own:
+            if got:
+                self.write(got, start)
+            if start - self.ended < self.gap or any(p >= self.plan.split for p in list(self.keys)):
+                return bool(got)
+            with self.lock:
+                self.own = start - self.ended < self.gap                   # a key may have come in just now
+            if self.own:
+                return True
+            self.plan.trim(start, sure=True)               # read once more, now with the lengths the player gave the notes
+            self.log["turns"] = self.log.get("turns", 0) + 1
+            start, got = self.clock(), []
         while got:                                         # the rest of a chord comes in while its first notes are answered
             heard = min(n[0] for n in got) if heard is None else heard
             if self.plan.snap and heard != self.answered:
@@ -683,7 +715,9 @@ class Inbox(queue.Queue):
 
     def put(self, a):
         self.live.hand(*a[:3])
-        if a[0] == "on":
+        if a[0] != "pedal" and a[2] >= self.live.plan.split:
+            self.live.solo_key(a[0], a[1])
+        elif a[0] == "on":
             self.live.key_down(a[1])
         super().put(a)
         if a[0] == "on" and self.first is None:
@@ -916,6 +950,8 @@ def liked(folder, out_json):
         marks_all += len(marks)
         end = max([a[1] for a in d["left"]] + [p[2] for p in d["right"]] + marks, default=0)
         notes = notes_of(d["left"], end) + [list(p[1:]) for p in d["right"]]
+        for n in notes:
+            n[4] = n[4] or int(n[2] >= d.get("split", 128))          # the player's own solo is a right hand too
         parts = []
         for m in marks:
             a = max(0, m - LIKED_MS)
@@ -1160,12 +1196,12 @@ def present(name):
 OPEN = []                                                    # MIDI inputs of `play`, see main
 
 
-def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", pace=PACE):
-    """`bpm`: a record of that tempo plays along; the solo keeps to its beat once the lowest key has been struck with it."""
+def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", pace=PACE, split=""):
+    """`split`: see Plan. `bpm`: a record of that tempo plays along; the solo keeps to its beat once the lowest key has been struck with it."""
     import mido
     from beat import CLICK, TAP, Beat
     from rt_play import display_name
-    beat, pace = (Beat(bpm), float(pace)) if bpm else (None, 1)
+    beat, pace, split = *((Beat(bpm), float(pace)) if bpm else (None, 1)), int(split or 0)
     temp = temp or setting(weights)
     os.makedirs(SESSIONS, exist_ok=True)
     alone = os.open(SESSIONS, os.O_RDONLY)                   # two at once: two solos, and the left hand sounds twice
@@ -1204,7 +1240,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", p
 
     def save(log):
         write_session(path, weights=weights, temp=temp, left=list(heard), right=[[t, *n] for t, n in list(right)], marks=marks,
-                      react=stats(log["react_ms"]), late=log["late"], refused=log.get("refused"), echo=echo.dropped, **({"bpm": float(bpm), "pace": pace, "taps": tapped} if beat else {}))
+                      react=stats(log["react_ms"]), late=log["late"], refused=log.get("refused"), echo=echo.dropped, **({"bpm": float(bpm), "pace": pace, "taps": tapped} if beat else {}), **({"split": split} if split else {}))
 
     def feed(inbox, clock, stop):
         def listen():
@@ -1285,6 +1321,8 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", p
     silent = silent_of(temp, SILENT)
     if beat:
         print(f"{float(bpm):g} BPM. 맨 왼쪽 건반을, 그 소리가 음악의 박과 겹치게 네 번쯤 누르면 솔로가 그 박자를 따릅니다.", flush=True)
+    if split:
+        print(f"{'C C#D D#E F F#G G#A A#B '[split % 12 * 2:][:2].strip()}{split // 12 - 1} 건반부터 위는 내 솔로로 듣습니다. 치는 동안 AI는 쉬고, 멈추면 이어받습니다.", flush=True)
     print("준비 완료. 왼손을 치면 오른손 솔로가 나옵니다. " + (f"왼손이 {silent / 1000:g}초 쉬면 솔로도 멈추고, 다시 치면 이어집니다. " if silent else "") +
           ("자판 창에서 마음에 들면 Enter, 끝내기는 Esc" if typed else "마음에 들면 Enter, 끝내기는 Ctrl+C"), flush=True)
     stops, log = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP), {"react_ms": [], "late": None}
@@ -1299,7 +1337,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", p
     before, begun = [signal.signal(x, end) for x in stops], time.perf_counter()
     try:
         with Awake():
-            _, log = run(Plan(m, seed=int(time.time()), temp=temp, silent=SILENT, beat=beat, pace=pace), feed, float(minutes) * 60, send, played=right, wait=True)
+            _, log = run(Plan(m, seed=int(time.time()), temp=temp, silent=SILENT, beat=beat, pace=pace, split=split), feed, float(minutes) * 60, send, played=right, wait=True)
         if time.perf_counter() - begun >= float(minutes) * 60:
             print(f"정한 시간 {float(minutes):g}분이 지나 끝났습니다. " + ("이제 왼손 소리도 나지 않습니다. " if left else "") +
                   "더 치려면 다시 실행하세요. 시간은 명령 끝에 분으로 적습니다(예: play.sh 60).", flush=True)
