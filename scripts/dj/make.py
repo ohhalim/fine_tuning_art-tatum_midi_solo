@@ -2,8 +2,11 @@
 
     make.py show <track>                                        beats, key, chords and the places where it drops
     make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 16] [--clock 1.6 | 1.2-2.0] [--model W] [--out DIR]
+    make.py hear <plan.json> [--take K] [--sound S]              the best six (or one) as short pieces of the track with the solo, to compare
     make.py mix  <plan.json> [--take K] [--sound S]              the chosen solo as sound: the track with it, a sampler loop, MIDI
-<track>: a file, or part of its name as rekordbox lists it. Bars count from 1, as on the screen of a player.
+    make.py list                                                 the tracks rekordbox has analysed and whose files are here
+<track>: a file, or part of its name as rekordbox lists it. Bars count from 1, as on the screen of a player. Take 1 is the best.
+With --json every line is an object: {"step", "part"} on the way, {"done": ...} or {"error": ...} at the end. The studio page uses it.
 """
 from __future__ import annotations
 
@@ -102,28 +105,53 @@ def sound_file(name):
     return p
 
 
-def mixed(s, notes, folder, name, sound=SOUND, tell=print):
+LEAD = 100.0                                                           # ms of silence before the first place, for the filter
+
+
+def played(s, takes, sound):
+    """[(notes as played, their sound from LEAD ms before the scene on)] for a sound of Serum."""
+    import mix
+    fxp = sound_file(sound)
+    volume = mix.knobs(fxp).get("MasterVol", 0.5)
+    plays = [d.play_times(lifted(t["notes"])) for t in takes]
+    jobs = []
+    for play in plays:
+        part = [(n[0] - s["start"] + LEAD, n[1] - s["start"] + LEAD, n[2], n[3]) for n in play]
+        jobs.append((part, (s["end"] - s["start"] + LEAD) / 1000 + 4, mix.dynamics(part, volume)))
+    return list(zip(plays, mix.render(jobs, sound=fxp)))
+
+
+def pieces(s, takes, names, folder, sound=SOUND, around=4, tell=None):
+    """A short file for each take: `around` bars of the track, the solo in it, and as many bars after the drop."""
+    import mix
+    beat = 60000 / s["bpm"]
+    track, side = mix.decode(s["file"]), around * 4 * beat / 1000
+    whole, a = mix.loudness(track), max(0.0, s["start"] / 1000 - side)
+    part, out = track[int(a * mix.RATE):int((s["end"] / 1000 + side) * mix.RATE)], []
+    for k, ((play, dry), name) in enumerate(zip(played(s, takes, sound), names)):
+        here = [[n[0] - a * 1000, n[1] - a * 1000, *n[2:]] for n in play]
+        x, levels = mix.into(part, dry, (s["start"] - LEAD) / 1000 - a, here, beat, drop=s["end"] / 1000 - a if s["place"] == "before" else None, whole=whole)
+        mix.write(f"{folder}/{name}.wav", x)
+        out.append({"file": f"{folder}/{name}.wav", "levels": levels})
+        if tell:
+            tell(k + 1, len(takes))
+    return out
+
+
+def mixed(s, notes, folder, name, sound=SOUND):
     """Files of one solo: the track with it, the solo alone for a sampler pad (as many bars again of silence, so that a pad on repeat
     comes back in time), and MIDI. -> {what: path, "levels": numbers}"""
+    import numpy as np
     import mix
     os.makedirs(folder, exist_ok=True)
-    fxp = sound_file(sound)
-    play = d.play_times(lifted(notes))
-    beat = 60000 / s["bpm"]
-    lead = 100.0                                                       # ms of silence before the first place, for the filter
-    part = [(n[0] - s["start"] + lead, n[1] - s["start"] + lead, n[2], n[3]) for n in play]
-    volume = mix.knobs(fxp).get("MasterVol", 0.5)
-    seconds = (s["end"] - s["start"] + lead) / 1000 + 4
-    dry, = mix.render([(part, seconds, mix.dynamics(part, volume))], sound=fxp)
-    base = f"{folder}/{name}"
-    out = {"midi": base + ".mid", "track": base + ".wav", "sampler": base + " (샘플러).wav"}
+    beat, base = 60000 / s["bpm"], f"{folder}/{name}"
+    (play, dry), = played(s, [{"notes": notes}], sound)
+    out = {"track": base + ".wav", "sampler": base + " (샘플러).wav", "midi": base + ".mid"}
     midi(out["midi"], play, s["start"], s["bpm"])
-    track = mix.decode(s["file"])
-    done, out["levels"] = mix.into(track, dry, (s["start"] - lead) / 1000, play, beat, drop=s["end"] / 1000 if s["place"] == "before" else None)
+    done, out["levels"] = mix.into(mix.decode(s["file"]), dry, (s["start"] - LEAD) / 1000, play, beat, drop=s["end"] / 1000 if s["place"] == "before" else None)
     mix.write(out["track"], done)
     n = round(2 * s["bars"] * 4 * beat / 1000 * mix.RATE)              # exactly twice the bars: the pad's loop
-    alone = dry[round(lead / 1000 * mix.RATE):][:n]
-    import numpy as np
+    alone = dry[round(LEAD / 1000 * mix.RATE):][:n]
     alone = np.vstack([alone, np.zeros((n - len(alone), 2), alone.dtype)])
     alone = alone + mix.echo(alone, beat)
     mix.write(out["sampler"], mix.limit(alone * 10 ** ((-14 - mix.loudness(alone[:n // 2])) / 20)))
@@ -136,47 +164,99 @@ def safe(x):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("what", choices=("show", "solo", "mix")); p.add_argument("name")
+    p.add_argument("what", choices=("list", "show", "solo", "hear", "mix")); p.add_argument("name", nargs="?", default="")
     p.add_argument("--bar", type=int); p.add_argument("--place", choices=("before", "on"), default="before"); p.add_argument("--bars", type=int, default=8)
     p.add_argument("--many", type=int, default=16); p.add_argument("--clock", default=""); p.add_argument("--model", default=""); p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--take", type=int, default=1); p.add_argument("--sound", default=SOUND); p.add_argument("--out", default=f"{BOX}/out")
+    p.add_argument("--take", type=int, default=0); p.add_argument("--sound", default=SOUND); p.add_argument("--out", default=f"{BOX}/out"); p.add_argument("--json", action="store_true")
     o = p.parse_args(argv)
-    if o.what == "mix":
-        with open(o.name, encoding="utf-8") as f:
-            x = json.load(f)
-        take = x["takes"][x["order"][o.take - 1]]
-        out = mixed(x["scene"], take["notes"], os.path.dirname(os.path.abspath(o.name)), f"{x['name']} [솔로 {o.take}]", o.sound)
-        print("만들었습니다."); [print(f"  {k}: {v}") for k, v in out.items()]
-        return
+    say = lambda **x: print(json.dumps(x, ensure_ascii=False), flush=True) if o.json else None
+    text = lambda x: None if o.json else print(x, flush=True)
+    try:
+        {"list": listed, "show": show, "solo": solo, "hear": hear, "mix": mix_down}[o.what](o, say, text)
+    except Wrong as e:
+        say(error=str(e))
+        sys.exit(1 if o.json else str(e))
+    except Exception as e:
+        say(error=f"{type(e).__name__}: {e}")
+        raise
+
+
+def listed(o, say, text):
+    import rekordbox
+    seen = {}
+    for x in rekordbox.tracks():
+        if x["path"] not in seen and x["beats"] and os.path.isfile(x["path"]):
+            seen[x["path"]] = {"file": x["path"], "name": os.path.splitext(os.path.basename(x["path"]))[0], "bpm": x["beats"][0][2]}
+    out = sorted(seen.values(), key=lambda x: x["name"].lower())
+    say(done=out)
+    [text(f"{x['bpm']:6.1f}  {x['name']}") for x in out]
+
+
+def show(o, say, text):
     import track
     file = track_of(o.name)
+    say(step="곡 분석")
     a = track.cached(file, f"{BOX}/tracks")
-    print(f"{os.path.basename(file)}: {a['bpm']} BPM, 조 {a['key']}, {len(a['bars'])}마디")
+    text(f"{os.path.basename(file)}: {a['bpm']} BPM, 조 {a['key']}, {len(a['bars'])}마디")
     for q in a["drops"]:
         t = a["beats"][a["bars"][q["bar"]]] / 1000
-        print(f"  드롭 후보 {q['bar'] + 1}마디 ({int(t // 60)}:{t % 60:04.1f}) 뚜렷함 {q['score']:.2f}  앞 8마디 코드: {' '.join(a['chords'][max(0, q['bar'] - 8):q['bar'] + 1])}")
+        text(f"  드롭 후보 {q['bar'] + 1}마디 ({int(t // 60)}:{t % 60:04.1f}) 뚜렷함 {q['score']:.2f}  앞 8마디 코드: {' '.join(a['chords'][max(0, q['bar'] - 8):q['bar'] + 1])}")
     if o.what == "show":
-        return
+        say(done={**{k: a[k] for k in ("file", "length", "bpm", "key", "chords", "low", "full", "bars", "grid")}, "beats": a["beats"],
+                  "drops": [{**q, "bar": q["bar"] + 1, "ms": a["beats"][a["bars"][q["bar"]]]} for q in a["drops"]]})
+    return a
+
+
+def solo(o, say, text):
+    a = show(o, say, text)
     if o.bar is None and not a["drops"]:
         raise Wrong("드롭을 찾지 못했습니다. --bar로 마디를 정해 주세요.")
     clock = CLOCK if not o.clock else tuple(map(float, o.clock.split("-"))) if "-" in o.clock else float(o.clock)
     s = scene(a, o.bar - 1 if o.bar else a["drops"][0]["bar"], o.place, o.bars, clock)
+    say(step="모델 여는 중")
     import live_solo as live
     w = o.model or open("/Users/ohhalim/git_box/two_hand/best.txt").read().strip()
     m, t = live.MlxModel(ARIA, w), time.time()
     temp, otemp = live.temps(live.setting(w))[:2]
-    takes = solos(m, s, o.many, temp, otemp, o.seed)
+    takes = solos(m, s, o.many, temp, otemp, o.seed, lambda k, n: say(step="솔로 만드는 중", part=k / n))
     order = choose.rank([x["numbers"] for x in takes])
-    name = safe(os.path.splitext(os.path.basename(file))[0])
-    folder = f"{o.out}/{name} {s['bar'] + 1}마디"
+    name = safe(os.path.splitext(os.path.basename(a["file"]))[0])
+    folder = f"{o.out}/{name} {s['bar'] + 1}마디{'' if o.place == 'before' else ' 드롭부터'}"
     os.makedirs(folder, exist_ok=True)
     with open(f"{folder}/plan.json", "w", encoding="utf-8") as f:
         json.dump({"name": name, "model": w, "made": time.strftime("%Y-%m-%d %H:%M"), "scene": s, "takes": takes, "order": order}, f, ensure_ascii=False)
-    print(f"솔로 {len(takes)}개를 {time.time() - t:.0f}초에 만들었습니다. 기준을 모두 지킨 것 {sum(not x['failed'] for x in takes)}개\n  {folder}/plan.json")
+    text(f"솔로 {len(takes)}개를 {time.time() - t:.0f}초에 만들었습니다. 기준을 모두 지킨 것 {sum(not x['failed'] for x in takes)}개\n  {folder}/plan.json")
+    say(done=f"{folder}/plan.json")
+
+
+def plan_of(o):
+    try:
+        with open(o.name, encoding="utf-8") as f:
+            x = json.load(f)
+        if not 0 <= o.take <= len(x["order"]):
+            raise Wrong(f"솔로는 1부터 {len(x['order'])}까지입니다.")
+        return x, os.path.dirname(os.path.abspath(o.name))
+    except (OSError, ValueError, KeyError):
+        raise Wrong("plan.json이 아닙니다. 먼저 solo로 솔로를 만들어 주세요.") from None
+
+
+def hear(o, say, text):
+    x, folder = plan_of(o)
+    ks = [o.take] if o.take else list(range(1, min(6, len(x["order"])) + 1))
+    say(step="소리 만드는 중")
+    out = pieces(x["scene"], [x["takes"][x["order"][k - 1]] for k in ks], [f"듣기 {k}" for k in ks], folder, o.sound, tell=lambda k, n: say(step="소리 만드는 중", part=k / n))
+    say(done=[{"take": k, **y} for k, y in zip(ks, out)])
+    [text(f"  {y['file']}  {y['levels']}") for y in out]
+
+
+def mix_down(o, say, text):
+    x, folder = plan_of(o)
+    k = o.take or 1
+    say(step="곡에 솔로를 넣는 중")
+    out = mixed(x["scene"], x["takes"][x["order"][k - 1]]["notes"], folder, f"{x['name']} [솔로 {k}]", o.sound)
+    say(done=out)
+    [text(f"  {a}: {b}") for a, b in out.items()]
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Wrong as e:
-        sys.exit(str(e))
+    main()

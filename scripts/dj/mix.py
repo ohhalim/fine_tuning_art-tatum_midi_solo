@@ -184,14 +184,14 @@ def limit(x, top=TOP, rate=RATE, ahead=.004, back=.08):
     return x * g[:, None]
 
 
-def into(track, dry, start, notes, beat, under=UNDER, dip=DIP, floor=9.0, drop=None, rate=RATE):
+def into(track, dry, start, notes, beat, under=UNDER, dip=DIP, floor=9.0, drop=None, whole=None, rate=RATE):
     """The track with the solo in it. dry: the solo's sound, whose first sample belongs at `start` (s); notes in ms of the track.
-    drop: the time (s) at which the echoes stop. -> (new track, numbers)"""
+    drop: the time (s) at which the echoes stop; whole: how loud all of the track is, when `track` is a piece of it. -> (new track, numbers)"""
     a, z = int(start * rate), min(len(track), int(start * rate) + len(dry))
     dry = dry[:z - a]
     solo = dry - band(dry, 0, 180, rate)                                      # the lowest octaves are the bass's and the kick's
     old, spans = track[a:z], [[max(0, x / 1000 - start), y / 1000 - start] for x, y in phrases(notes)]
-    here, whole = loudness(old, rate), loudness(track[:min(len(track), 480 * rate)], rate)
+    here, whole = loudness(old, rate), loudness(track, rate) if whole is None else whole
     want = max(here, whole - floor) - under                                   # a break can be nearly silent: do not follow it all the way down
     mine = loudness(solo, rate)
     if not np.isfinite(mine):
@@ -209,7 +209,24 @@ def into(track, dry, start, notes, beat, under=UNDER, dip=DIP, floor=9.0, drop=N
     out = track.copy()
     out[a:z] = new
     top = max(TOP, float(np.abs(track).max()))
-    out[a:z] = limit(new, min(top, .999), rate)
+    out[a:z] = limit(new, min(top, .999), rate)                               # a loud record is above full scale already: no lower than it was
     g = np.abs(out[a:z]).max(1) / np.maximum(np.abs(new).max(1), 1e-9)
-    return out, {"track": round(here, 1), "whole": round(whole, 1), "solo": round(want, 1), "both": round(loudness(out[a:z], rate), 1), "down": round(down, 1),
+    return out, {"heard": round(heard(room, solo, notes, a / rate, rate), 2), "track": round(here, 1), "whole": round(whole, 1), "solo": round(want, 1), "both": round(loudness(out[a:z], rate), 1), "down": round(down, 1),
                  "limited": round(float(-20 * np.log10(max(1e-3, g[np.abs(new).max(1) > .05].min(initial=1)))), 1)}
+
+
+def heard(old, dry_in, notes, start, rate=RATE, need=3.0):
+    """Share of the notes that stand out: at least one third of an octave between 200 Hz and 8 kHz in which the solo alone is `need` dB
+    above the track in the note's first 150 ms. `old`: the track there, `dry_in`: the solo as loud as it is in the mix, both from `start` (s)."""
+    edge = 200 * 2 ** (np.arange(17) / 3)
+    size = int(.15 * rate); w = np.hanning(size)[:, None]; f = np.fft.rfftfreq(size, 1 / rate)
+    k = [np.flatnonzero((f >= a) & (f < b)) for a, b in zip(edge, edge[1:])]
+    good = total = 0
+    for n in notes:
+        i = int((n[0] / 1000 - start) * rate)
+        if i < 0 or i + size > min(len(old), len(dry_in)):
+            continue
+        p, q = ((np.abs(np.fft.rfft(x[i:i + size] * w, axis=0)) ** 2).sum(1) for x in (dry_in, old))
+        total += 1
+        good += any(len(j) and p[j].sum() > 10 ** (need / 10) * q[j].sum() and p[j].sum() > 1e-3 * p.sum() for j in k)
+    return good / total if total else 0.0
