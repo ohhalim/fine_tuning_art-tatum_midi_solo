@@ -7,6 +7,7 @@ import json
 import os
 import struct
 import sys
+import unicodedata
 
 ROOT = os.path.expanduser("~/Library/Pioneer/rekordbox/share/PIONEER/USBANLZ")
 MASK = bytes((0xCB, 0xE1, 0xEE, 0xFA, 0xE5, 0xEE, 0xAD, 0xEE, 0xE9, 0xD2, 0xE9, 0xEB, 0xE1, 0xE9, 0xF3, 0xE8, 0xE9, 0xF4, 0xE1))
@@ -108,11 +109,12 @@ def tracks(root=ROOT):
 
 def find(path, root=ROOT):
     """The analysis of an audio file. The stored path may begin with another folder, so the name decides between equals."""
-    name, best = os.path.basename(path), None
+    same = lambda p: unicodedata.normalize("NFC", os.path.basename(p))      # Korean names come in two spellings
+    name, best = same(path), None
     for x in tracks(root):
         if x["path"] == path:
             return x
-        if os.path.basename(x["path"]) == name:
+        if same(x["path"]) == name:
             best = best or x
     return best
 

@@ -19,7 +19,8 @@ import rekordbox
 from solo import NAMES
 
 RATE = 22050
-VERSION = 1
+VERSION = 2
+EARLY = 14.0                                               # ms by which the rise of a spectrum frame shows a kick before it begins
 
 
 def decode(path, rate=RATE):
@@ -28,6 +29,16 @@ def decode(path, rate=RATE):
     if p.returncode or not p.stdout:
         raise ValueError(f"소리를 읽지 못함: {p.stderr.decode(errors='replace').strip()[-200:]}")
     return np.frombuffer(p.stdout, np.float32)
+
+
+def lead(path):
+    """ms at the beginning of a compressed file that `decode` leaves out and rekordbox counts (the encoder's delay, 25 ms for most
+    MP3 files). Measured on 85 MP3 files: without it the beats of rekordbox lie that much behind the sound."""
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", path], capture_output=True, text=True)
+    try:
+        return max(0.0, float(p.stdout.strip().split(",")[0]) * 1000)
+    except ValueError:
+        return 0.0
 
 
 def frames(x, size, hop):
@@ -85,7 +96,7 @@ def tempo(x):
         step, wide = step / 5, step
     if abs(guess - round(guess)) < 0.03:                   # producers type whole numbers
         guess = float(round(guess))
-    return float(guess), float(comb(e, 60 / guess, rate)[0] * 1000)
+    return float(guess), float(comb(e, 60 / guess, rate)[0] * 1000) + EARLY
 
 
 def first_beats(novel):
@@ -210,7 +221,8 @@ def analyse(path, grid=None):
     x = decode(path)
     length = len(x) / RATE * 1000
     if grid:
-        beats, count = [float(b[0]) for b in grid], [b[1] for b in grid]
+        skip = lead(path)
+        beats, count = [b[0] - skip for b in grid], [b[1] for b in grid]
         gap = 60000 / grid[-1][2]
         while beats[-1] + gap < length:
             beats.append(beats[-1] + gap)

@@ -111,13 +111,15 @@ class SoloTest(unittest.TestCase):
         """The model's time runs slower; what comes back is on the real grid, and denser."""
         n = {}
         for clock in (1.0, 2.0, (1.0, 2.0)):
-            out = d.on_clock(Fake(), self.grid, self.left, self.beats[0], self.beats[32], clock=clock, seed=2, land={0, 4, 7}, rest=BEAT)
-            self.assertTrue(all(x[0] in self.grid.at for x in out))
-            self.assertAlmostEqual(out[-1][0], self.beats[32], places=6)
-            self.assertTrue(all(x[1] > x[0] for x in out))
-            n[clock] = len({x[0] for x in out})
+            n[clock] = 0
+            for seed in (2, 3, 4):                          # the toy model now and then rests for a whole segment: one seed says little
+                out = d.on_clock(Fake(), self.grid, self.left, self.beats[0], self.beats[32], clock=clock, seed=seed, land={0, 4, 7}, rest=BEAT)
+                self.assertTrue(all(x[0] in self.grid.at for x in out))
+                self.assertAlmostEqual(out[-1][0], self.beats[32], places=6)
+                self.assertTrue(all(x[1] > x[0] for x in out))
+                n[clock] += len({x[0] for x in out})
         self.assertGreater(n[2.0], n[1.0] * 1.2)
-        self.assertLess(n[1.0], n[(1.0, 2.0)])
+        self.assertGreater(n[(1.0, 2.0)], n[1.0])
 
     def test_slowed_grid_and_back(self):
         slow = self.grid.slowed((1.0, 2.0), self.beats[0], self.beats[32])
