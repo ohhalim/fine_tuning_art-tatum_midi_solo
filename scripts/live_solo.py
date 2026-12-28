@@ -742,8 +742,8 @@ def run(plan, feed, seconds, send, look=LOOK, played=None, wait=False):
     finally:
         stop.set()
         ts[0].join(5)
-    for x in ("react_ms", "late_ms", "answer_ms", "roll_ms"):            # what the player waits for, in the player's time
-        live.log[x] = [v / pace for v in live.log[x]] if pace != 1 else live.log[x]
+    for x in ("react_ms", "late_ms", "answer_ms", "roll_ms") if pace != 1 else ():        # what the player waits for, in the player's time
+        live.log[x] = [v / pace for v in live.log[x]]
     return [[t, *n] for t, n in played], live.log
 
 
