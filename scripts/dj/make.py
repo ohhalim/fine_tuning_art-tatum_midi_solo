@@ -29,7 +29,7 @@ BOX = os.environ.get("DJ_BOX", "/Users/ohhalim/git_box/two_hand/dj")
 ARIA = "/Users/ohhalim/git_box/t3_aria/aria"
 FACTORY = "/Library/Audio/Presets/Xfer Records/Serum Presets/Presets"
 SOUND = next(iter(SOUNDS))
-CLOCK = (1.2, 2.0)
+CLOCK, OFTEN = (1.2, 2.0), 1             # CLOCK 0: the solo is not bound to the beat
 
 
 class Wrong(Exception):
@@ -104,8 +104,9 @@ def scene(a, bar, place="before", bars=8, clock=CLOCK, chords=""):
 
 def solos(m, s, many=16, temp=1.0, otemp=None, seed=0, tell=None):
     """`many` solos for a scene, each with its numbers."""
-    grid, left, out = d.Grid(s["beats"]), d.left_hand(s["chords"]), []
-    clock = tuple(s["clock"]) if isinstance(s["clock"], (list, tuple)) else s["clock"]
+    left, out = d.left_hand(s["chords"], times=s.get("often", OFTEN)), []
+    clock = tuple(s["clock"]) if isinstance(s["clock"], (list, tuple)) else s["clock"] or 1.0
+    grid = d.Grid(s["beats"], 0 if s["clock"] else round((s["end"] - s["start"]) / s["count"] / 10))         # places 10 ms apart, as many as the model knows
     for k in range(many):
         notes = d.on_clock(m, grid, left, s["start"], s["end"], clock=clock, seed=seed + k, temp=temp, otemp=otemp, land=set(s["land"]) if s["land"] else None, rest=s["rest"])
         x = choose.numbers([n for n in notes if n[0] < s["end"]], s["chords"], s["beats"], s["start"], s["end"], s.get("pitch"), s.get("use"))

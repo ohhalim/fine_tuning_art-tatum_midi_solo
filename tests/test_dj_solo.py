@@ -6,6 +6,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "scripts", "dj"), os.path.join(ROOT, "scripts"), os.path.dirname(os.path.abspath(__file__))]
+import choose as ch
 import rekordbox as r
 import solo as d
 import two_hand as h
@@ -28,6 +29,22 @@ class ChordTest(unittest.TestCase):
         for bad in ("Hm", "Cfoo", "C/x", "C/Gm"):
             with self.assertRaises(ValueError):
                 d.chord(bad)
+
+    def test_the_model_may_hear_a_chord_twice_in_its_bar(self):
+        bars = [(0, 1920, "Dm7"), (1920, 3840, "G7")]
+        once, twice = d.left_hand(bars), d.left_hand(bars, times=2)
+        self.assertEqual(sorted({n[0] for n in twice}), [0, 960, 1920, 2880])
+        self.assertEqual([n[2] for n in twice if n[0] < 960], [n[2] for n in once if n[0] < 960])
+        self.assertTrue(all(n[1] == n[0] + 940 for n in twice))
+
+    def test_a_figure_that_goes_round_and_round(self):
+        self.assertEqual(ch.again([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 0)
+        self.assertEqual(ch.again([1, 2, 1, 2, 1, 2, 7, 8, 9, 10]), 0.4)
+        beats, bars = [500 * k for k in range(9)], [[0, 2000, "C"], [2000, 4000, "C"]]
+        line = [60, 64, 62, 67, 65, 69, 71, 72, 74, 72, 69, 67, 71, 64, 65, 62]
+        tell = lambda p: ch.failed(ch.numbers([[250 * k, 250 * k + 200, x, 80, 1] for k, x in enumerate(p)], bars, beats, 0, 4000))
+        self.assertNotIn("again", tell(line))
+        self.assertIn("again", tell(line[:8] + [60, 64, 60, 64, 60, 64, 60, 64]))
 
     def test_voicing_holds_the_chord_and_moves_little(self):
         for name in ("Cmaj7", "F#m7", "Bb7", "Ebm7b5", "Dm7/G", "A5"):

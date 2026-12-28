@@ -33,12 +33,12 @@ def voicing(name, last=None):
     return [low] + sorted(set(up))
 
 
-def left_hand(bars, vel=62):
-    """[[start ms, end ms, chord name], ...] as held chords. The model hears them; whether they sound is another matter."""
+def left_hand(bars, vel=62, times=1):
+    """[[start ms, end ms, chord name], ...] as held chords, each struck `times` times. The model hears them; whether they sound is another matter."""
     out, last = [], None
     for a, b, name in bars:
-        v = voicing(name, last)
-        out += [[int(round(a)), int(round(b)) - 20, p, vel, 0] for p in v]
+        v, long = voicing(name, last), (b - a) / times
+        out += [[int(round(a + k * long)), int(round(a + (k + 1) * long)) - 20, p, vel, 0] for k in range(times) for p in v]
         last = v or last
     return out
 

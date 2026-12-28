@@ -39,6 +39,17 @@ def scale_of(name):
     return {(root + i) % 12 for i in s}, pcs
 
 
+def again(p, most=8):
+    """Longest stretch of `p` that repeats the 1 to `most` values before it, as a share of `p`. Three in four 17 s of pianists have .071 or less."""
+    best = 0
+    for per in range(1, most + 1):
+        run = 0
+        for i in range(per, len(p)):
+            run = run + 1 if p[i] == p[i - per] else 0
+            best = max(best, run)
+    return best / max(1, len(p))
+
+
 STRONG, WEAK = 70, 35                                                  # of 99: a pitch class that a bar of the track plainly holds, and one it hardly does
 
 
@@ -83,12 +94,12 @@ def numbers(notes, bars, beats, start, end, pitch=None, use=None):
     mean = lambda x: sum(x) / len(x) if x else 0.0
     return {"notes": len(a), "rate": len(a) / (end - start) * 1000, "inside": inside / held if held else 1.0, "goal": good / strong if strong else 1.0,
             "clash": clash / heard if heard else 0.0,
-            "loop": 1 - len(set(tri)) / len(tri) if tri else 0.0, "same": sum(i == 0 for i in iv) / len(iv), "leap": sum(abs(i) > 12 for i in iv) / len(iv),
+            "loop": 1 - len(set(tri)) / len(tri) if tri else 0.0, "again": again([x[1] for x in a]), "same": sum(i == 0 for i in iv) / len(iv), "leap": sum(abs(i) > 12 for i in iv) / len(iv),
             "hole": max(io) / gap, "kinds": len({x[1] % 12 for x in a}), "top": max(x[1] for x in a), "low": min(x[1] for x in a),
             "climb": mean([x[1] for x in part[2]]) - mean([x[1] for x in part[0]]), "push": (len(part[2]) + 1) / (len(part[0]) + 1)}
 
 
-LIMITS = {"rate": (2.0, 11.0), "inside": (0.70, 1.0), "goal": (0.45, 1.0), "loop": (0.0, 0.30), "same": (0.0, 0.25), "leap": (0.0, 0.15), "hole": (0.0, 6.0), "kinds": (6, 12)}
+LIMITS = {"rate": (2.0, 11.0), "inside": (0.70, 1.0), "goal": (0.45, 1.0), "loop": (0.0, 0.30), "again": (0.0, 0.071), "same": (0.0, 0.25), "leap": (0.0, 0.15), "hole": (0.0, 6.0), "kinds": (6, 12)}
 
 
 def failed(x):
