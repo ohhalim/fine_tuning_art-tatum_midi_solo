@@ -48,6 +48,33 @@ class TradeTest(unittest.TestCase):
                 self.assertGreater(len([t for t in on if t > 9000]), 10)
                 self.assertEqual(log["turns"], 1)
 
+    def test_a_solo_that_begins_with_a_chord(self):
+        """The model is already answering the chord when the first key of the solo comes 5 to 40 ms after it."""
+        for step in (150, 480):
+            for late in (0, 5, 20, 40):
+                for seed in range(3):
+                    out, log, plan = play(Fake(), chords(12000, pace=1.6) + line(4500 + late, 7500 + late, step, pace=1.6), 9, pace=1.6, seed=seed)
+                    self.assertEqual([x[0] for x in out if 4503 + late < x[0] < 7500 + late], [], (step, late, seed))
+                    self.assertTrue([x for x in out if x[0] > 8200])
+
+    def test_what_sounds_ends_with_the_first_key(self):
+        plan = s.Plan(Fake(), temp=TEMP, split=60)
+        live = s.Live(plan, lambda: 0, s.Inbox())
+        note = [1000, 4000, 76, 80, 1]
+        live.future = [note]
+        self.assertEqual(live.due(1100), [note])
+        live.solo_key("on", 1500)
+        self.assertEqual(note[1], 1500)
+
+    def test_a_solo_of_a_minute(self):
+        """Without a rest in it nothing used to be forgotten, and the model's memory holds 2048 tokens."""
+        m, most = Fake(), []
+        feed = m.feed
+        m.feed = lambda t: (most.append(m.n + len(t)), feed(t))[1]
+        out, log, plan = play(m, chords(66000, 500) + line(3000, 63000, 125), 66)
+        self.assertLess(max(most), 1400)
+        self.assertGreater(len([x for x in out if x[0] > 63600]), 5)
+
     def test_the_model_hears_the_solo_as_its_own(self):
         out, log, plan = play(Fake(), chords(9000) + line(4000, 6000), 6.2)
         mine = [e[0] for e in plan.ev if isinstance(e[0], s.Mine)]

@@ -477,6 +477,7 @@ class Live:
         self.lock, self.future = threading.Lock(), []      # planned right-hand notes not yet started
         self.down, self.lens, self.solos = {}, [], []      # lens, solos: lengths of the player's finished notes below and above the split
         self.own, self.ended, self.gap = False, 0, round(TURN * plan.pace)      # own: the player's solo goes on; ended: its last key
+        self.sounding = []                                 # notes of the solo that sound, only with a split
         self.keys, self.pedal, self.ring, self.gone = set(), False, False, 0       # see hand and over
         self.heard = -self.breath                             # place of the last right-hand attack that sounded
         self.waiting = False                               # a left-hand note is in the inbox
@@ -484,7 +485,7 @@ class Live:
         self.quiet = False                                 # the first answer to a chord is not stopped by the rest of it
         self.answered = -1000                              # onset of the last chord the right hand had a chance to answer
         self.struck = -1000, -1000                         # last right-hand attack: its place, and when its first note sounds
-        plan.stop = lambda: self.waiting and not self.quiet
+        plan.stop = lambda: self.own or self.waiting and not self.quiet
         self.last, self.moved = None, []                   # last right-hand onset sent; notes moved onto a left-hand attack
         self.cost = {True: [], False: []}                  # ms a turn takes to its note, recent: after a left-hand note, and else
         self.log = {"react_ms": [], "trim_ms": [], "late": 0, "late_ms": [], "notes": 0,
@@ -499,11 +500,14 @@ class Live:
         return min(round(200 * self.plan.pace), max(10, int(c[len(c) // 2]))) if c else round(40 * self.plan.pace)
 
     def solo_key(self, kind, t):
-        """The player's own solo: the planned one ends at once."""
+        """The player's own solo: the planned one ends at once, with what still sounds of it."""
         with self.lock:
             self.ended = t
             if kind == "on":
                 self.own, self.future, self.moved = True, [], []
+                for n in self.sounding:
+                    n[1] = min(n[1], max(n[0] + 20, t))
+                self.sounding = []
 
     def key_down(self, t):
         """Called the moment a left-hand key goes down: a right-hand note about to sound sounds now. The model, which may be
@@ -581,6 +585,7 @@ class Live:
             return self.turn_delayed()
         got, start, heard = self.take(), self.clock(), None
         if self.own:
+            self.plan.trim(start)                          # a solo of a minute would fill the model's memory
             if got:
                 self.write(got, start)
             if start - self.ended < self.gap or any(p >= self.plan.split for p in list(self.keys)):
@@ -683,6 +688,10 @@ class Live:
         if self.plan.snap and now >= self.limit(n[0]):
             self.log["cut" if 0 <= n[0] - self.struck[0] <= self.near else "refused"] += 1
             return False
+        with self.lock:
+            if self.own:                                   # planned for a chord with which the player's own solo began
+                return False
+            self.future.append(n)
         self.log["notes"] += 1
         late = now - n[0] - self.plan.hold
         if 0 <= n[0] - self.struck[0] <= self.near:
@@ -692,8 +701,6 @@ class Live:
             if late > 0:
                 self.log["late"] += 1
                 self.log["late_ms"].append(late)
-        with self.lock:
-            self.future.append(n)
 
     def due(self, now):
         """Notes to sound now. Both hands sound HOLD ms after their place in the music (the left hand after its key), so that
@@ -703,6 +710,8 @@ class Live:
             self.future = [n for n in self.future if n[0] + self.plan.hold > now]
             if out:
                 self.last = max(n[0] for n in out)
+                if self.plan.split < 128:
+                    self.sounding = [n for n in self.sounding if n[1] > now] + out
         sound = []
         for n in out:
             if not self.over(now, n[0]):
