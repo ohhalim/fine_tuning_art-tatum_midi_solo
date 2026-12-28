@@ -402,7 +402,7 @@ const sound = () => chosen
 function showSounds() {
   const f = $('look').value.trim().toLowerCase(), groups = new Map()
   for (const s of sounds) if (!f || (s.name + ' ' + s.group).toLowerCase().includes(f)) groups.set(s.group, [...(groups.get(s.group) || []), s])
-  const order = g => g === '내 소리' ? 0 : g.startsWith('세럼 Lead') ? 1 : 2
+  const order = g => g === '추천' ? 0 : g === '내 소리' ? 1 : g.startsWith('세럼 Lead') ? 2 : 3
   $('preset').replaceChildren(el('option', {value: '', textContent: groups.size ? '소리 고르기' : '찾는 소리가 없음'}), ...[...groups].sort((a, b) => order(a[0]) - order(b[0])).map(([g, l]) => el('optgroup', {label: g}, ...l.map(s => el('option', {value: s.id, textContent: s.name})))))
   $('preset').value = chosen
   if ($('preset').selectedIndex < 0) $('preset').value = ''
@@ -424,7 +424,7 @@ async function visit(id) {                                         // with its t
   pick('place', plan.place); pick('bars', plan.bars)
   await setTrack(plan.track, plan.bar - 1)
 }
-const soundName = id => id.split(/[:/]/).pop()
+const soundName = id => sounds.find(x => x.id === id)?.name || id.split(/[:/]/).pop()
 function takeCard(t) {
   const mine = job.going && job.plan === plan.id && (!job.take || job.take === t.take), making = mine && job.what === 'hear' && (job.take || t.take <= 6)
   const c = el('canvas', {id: 'roll' + t.take, className: t.files.heard ? 'sounds' : ''}), other = t.files.heard && t.sound && t.sound !== chosen
@@ -496,6 +496,7 @@ function listen() {
 async function load() {
   const s = await api('dj')
   job = s.job; plans = s.plans
+  sounds = [...s.good.filter(g => sounds.some(x => x.id === g.id)), ...sounds.filter(x => !s.good.some(g => g.id === x.id))]      // the good ones first, under a name that says what they are
   $('model').replaceChildren(...s.models.map(m => el('option', {value: m.id, textContent: m.name})))
   $('model').value = s.models.some(m => m.id === store('model')) ? store('model') : ''
   $('modelbox').hidden = s.models.length < 2

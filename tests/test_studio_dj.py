@@ -53,7 +53,8 @@ say(step=a[0], part=0.5)
 while os.path.exists(box + "/slow"):
     time.sleep(0.02)
 if os.path.exists(box + "/fail"):
-    say(error=open(box + "/fail").read()); sys.exit(1)
+    said = open(box + "/fail").read()
+    say(error=said, ours=not said.startswith("KeyError")); sys.exit(1)
 songs = [box + "/one.mp3", box + "/two.mp3"]
 if a[0] == "list":
     say(done=[{"file": f, "name": n, "bpm": 125.0} for f, n in zip(songs, ("One", "Two"))])

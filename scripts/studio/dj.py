@@ -22,8 +22,11 @@ import unicodedata
 from urllib.parse import parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.join(os.path.dirname(HERE), "dj"))
+from sounds import SOUNDS  # noqa: E402
+
+SOUND = f"factory:{next(iter(SOUNDS))}"
 MANY, HEARD = 16, 6                                          # solos made for a place; those that become sound without being asked for
-SOUND = "factory:Leads/LD 8bitcycle [AF]"
 KINDS = {"heard": "듣기 {k}.wav", "track": "{name} [솔로 {k}].wav", "sampler": "{name} [솔로 {k}] (샘플러).wav", "midi": "{name} [솔로 {k}].mid"}      # as make.py names them
 SAYS = {"rate": ("음이 너무 적음", "음이 너무 많음"), "inside": "코드와 안 어울리는 음이 많음", "goal": "길게 머무는 음이 코드와 안 맞음", "loop": "같은 모양 되풀이가 많음",
         "same": "같은 음 되풀이가 많음", "leap": "크게 뛰는 곳이 많음", "hole": "중간이 오래 비어 있음", "kinds": "쓰는 음의 종류가 적음"}        # the limits of choose.py
@@ -105,13 +108,13 @@ class Desk:
             threading.Thread(target=self.watch, args=(self.job, what, then), daemon=True).start()
 
     def watch(self, p, what, then):
-        errors, got, wrong, after = [], None, "", None
+        errors, got, wrong, ours, after = [], None, "", False, None
         t = threading.Thread(target=lambda: errors.extend(p.stderr), daemon=True)
         t.start()
         for line in p.stdout:
             with contextlib.suppress(ValueError, AttributeError):
                 x = json.loads(line)
-                got, wrong = x.get("done", got), x.get("error", wrong)
+                got, wrong, ours = x.get("done", got), x.get("error", wrong), x.get("ours", ours)
                 if "step" in x:
                     self.now.update(step=x["step"], part=x.get("part"))
                     self.tell()
@@ -120,7 +123,7 @@ class Desk:
         if self.stopped:
             failed = "멈췄습니다."
         elif code or got is None:
-            failed = self.reason(what, wrong, errors)
+            failed = wrong if ours else self.reason(what, wrong, errors)
         else:
             failed = ""
             try:
@@ -139,9 +142,7 @@ class Desk:
                     after()
 
     def reason(self, what, wrong, errors):
-        """What make.py says to a person is shown; what Python says goes to a file."""
-        if wrong and not re.match(r"[A-Za-z_]\w*: ", wrong):
-            return wrong
+        """What make.py says to a person is shown (`ours`); this is for the rest, which goes to a file."""
         with contextlib.suppress(OSError):
             os.makedirs(self.box, exist_ok=True)
             with open(f"{self.box}/error.txt", "w") as f:
@@ -307,7 +308,7 @@ class Desk:
         try:
             what = u.path.removeprefix("/api/dj").strip("/")
             if what == "":
-                web.answer({"job": dict(self.now), "plans": self.plans(), "models": [{"id": m["id"], "name": m["name"]} for m in self.studio.models()], "sound": SOUND})
+                web.answer({"job": dict(self.now), "plans": self.plans(), "models": [{"id": m["id"], "name": m["name"]} for m in self.studio.models()], "sound": SOUND, "good": [{"id": f"factory:{k}", "name": v, "group": "추천"} for k, v in SOUNDS.items()]})
             elif what == "tracks":
                 web.answer(self.tracks("again" in q))
             elif what == "plan":

@@ -6,7 +6,7 @@
     make.py mix  <plan.json> [--take K] [--sound S]              the chosen solo as sound: the track with it, a sampler loop, MIDI
     make.py list                                                 the tracks rekordbox has analysed and whose files are here
 <track>: a file, or part of its name as rekordbox lists it. Bars count from 1, as on the screen of a player. Take 1 is the best.
-With --json every line is an object: {"step", "part"} on the way, {"done": ...} or {"error": ...} at the end. The studio page uses it.
+With --json every line is an object: {"step", "part"} on the way, {"done": ...} or {"error": ..., "ours"} at the end; ours: said for the user. The studio page uses it.
 """
 from __future__ import annotations
 
@@ -16,15 +16,17 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
 import choose
 import solo as d
+from sounds import SOUNDS
 
 BOX = os.environ.get("DJ_BOX", "/Users/ohhalim/git_box/two_hand/dj")
 ARIA = "/Users/ohhalim/git_box/t3_aria/aria"
 FACTORY = "/Library/Audio/Presets/Xfer Records/Serum Presets/Presets"
-SOUND = "Leads/LD 8bitcycle [AF]"
+SOUND = next(iter(SOUNDS))
 CLOCK = (1.2, 2.0)
 
 
@@ -32,17 +34,42 @@ class Wrong(Exception):
     pass
 
 
+def plain(x):
+    """A name for comparing: Korean letters come whole or in parts."""
+    return unicodedata.normalize("NFC", x).lower()
+
+
+def library():
+    """[(name, file, BPM)] of the tracks rekordbox has analysed and whose files are here. Its analysis keeps the name of a file without
+    the folder, so the folders of <DJ_BOX>/music.json are looked through."""
+    import rekordbox
+    try:
+        with open(f"{BOX}/music.json", encoding="utf-8") as f:
+            folders = json.load(f)
+    except (OSError, ValueError):
+        raise Wrong(f"음악 폴더를 알 수 없습니다. {BOX}/music.json에 폴더를 적어 주세요. 예: [\"/Users/이름/Music\"]") from None
+    files = {}
+    for top in folders:
+        for d, _, names in os.walk(top):
+            for n in names:
+                files.setdefault(plain(n), f"{d}/{n}")
+    out = {}
+    for x in rekordbox.tracks():
+        p = files.get(plain(os.path.basename(x["path"])))
+        name = os.path.splitext(os.path.basename(p or ""))[0].strip()
+        if name and x["beats"]:
+            out.setdefault(p, (name, p, x["beats"][0][2]))
+    return sorted(out.values(), key=lambda x: plain(x[0]))
+
+
 def track_of(what):
     """The file a name means."""
     if os.path.isfile(what):
         return os.path.abspath(what)
-    import unicodedata
-    import rekordbox
-    same = lambda x: unicodedata.normalize("NFC", x).lower()
-    hits = sorted({x["path"] for x in rekordbox.tracks() if all(w in same(os.path.basename(x["path"])) for w in same(what).split()) and os.path.isfile(x["path"])})
+    hits = [x for x in library() if all(w in plain(x[0]) for w in plain(what).split())]
     if len(hits) != 1:
-        raise Wrong("그런 곡이 없습니다." if not hits else "여러 곡이 맞습니다. 더 길게 적어 주세요:\n  " + "\n  ".join(os.path.basename(x) for x in hits[:12]))
-    return hits[0]
+        raise Wrong("그런 곡이 없습니다." if not hits else "여러 곡이 맞습니다. 더 길게 적어 주세요:\n  " + "\n  ".join(x[0] for x in hits[:12]))
+    return hits[0][1]
 
 
 def scene(a, bar, place="before", bars=8, clock=CLOCK):
@@ -114,10 +141,15 @@ def played(s, takes, sound):
     fxp = sound_file(sound)
     volume = mix.volume_of(fxp)
     plays = [d.play_times(lifted(t["notes"])) for t in takes]
+    try:                                                               # how much the sound itself follows the velocity: only the rest is added
+        with open(f"{BOX}/sounds.json", encoding="utf-8") as f:
+            own = json.load(f)[os.path.relpath(fxp, FACTORY)[:-4]]["velocity_db"] / 65
+    except (OSError, ValueError, KeyError):
+        own = 0.0
     jobs = []
     for play in plays:
         part = [(n[0] - s["start"] + LEAD, n[1] - s["start"] + LEAD, n[2], n[3]) for n in play]
-        jobs.append((part, (s["end"] - s["start"] + LEAD) / 1000 + 4, mix.dynamics(part, volume)))
+        jobs.append((part, (s["end"] - s["start"] + LEAD) / 1000 + 4, mix.dynamics(part, volume, max(0.0, 0.14 - max(0.0, own)))))
     return list(zip(plays, mix.render(jobs, sound=fxp)))
 
 
@@ -132,7 +164,7 @@ def pieces(s, takes, names, folder, sound=SOUND, around=4, tell=None):
         here = [[n[0] - a * 1000, n[1] - a * 1000, *n[2:]] for n in play]
         x, levels = mix.into(part, dry, (s["start"] - LEAD) / 1000 - a, here, beat, drop=s["end"] / 1000 - a if s["place"] == "before" else None, whole=whole)
         mix.write(f"{folder}/{name}.wav", x)
-        out.append({"file": f"{folder}/{name}.wav", "levels": levels})
+        out.append({"file": f"{folder}/{name}.wav", "levels": levels, "start": s["start"] / 1000 - a, "end": s["end"] / 1000 - a})
         if tell:
             tell(k + 1, len(takes))
     return out
@@ -174,25 +206,20 @@ def main(argv=None):
     try:
         {"list": listed, "show": show, "solo": solo, "hear": hear, "mix": mix_down}[o.what](o, say, text)
     except Wrong as e:
-        say(error=str(e))
+        say(error=str(e), ours=True)
         sys.exit(1 if o.json else str(e))
     except Exception as e:
         ours = type(e).__name__ == "Failed"                             # mix.Failed: said in words already
-        say(error=str(e) if ours else f"{type(e).__name__}: {e}")
+        say(error=str(e) if ours else f"{type(e).__name__}: {e}", ours=ours)
         if ours:
             sys.exit(1 if o.json else str(e))
         raise
 
 
 def listed(o, say, text):
-    import rekordbox
-    seen = {}
-    for x in rekordbox.tracks():
-        if x["path"] not in seen and x["beats"] and os.path.isfile(x["path"]):
-            seen[x["path"]] = {"file": x["path"], "name": os.path.splitext(os.path.basename(x["path"]))[0], "bpm": x["beats"][0][2]}
-    out = sorted(seen.values(), key=lambda x: x["name"].lower())
-    say(done=out)
-    [text(f"{x['bpm']:6.1f}  {x['name']}") for x in out]
+    out = library()
+    say(done=[{"file": p, "name": n, "bpm": b} for n, p, b in out])
+    [text(f"{b:6.1f}  {n}") for n, p, b in out]
 
 
 def show(o, say, text):
