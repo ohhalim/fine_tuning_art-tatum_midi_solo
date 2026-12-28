@@ -137,11 +137,11 @@ def in_use(c):
 
 def gaps(d):
     """Marks for the music of a session that its own marks do not cover, one per SPAN."""
-    out, t = [], 0
+    out, t, span = [], 0, SPAN * d.get("pace", 1)                 # as liked() reads it
     end = max([a[1] for a in d["left"]] + [p[2] for p in d["right"]], default=0)
-    for m in sorted(d["marks"]) + [end + SPAN]:
-        while t + SPAN <= m - SPAN:
-            t += SPAN
+    for m in sorted(d["marks"]) + [end + span]:
+        while t + span <= m - span:
+            t += span
             out.append(t)
         t = max(t, m)
     return out
