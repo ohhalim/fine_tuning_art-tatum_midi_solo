@@ -343,7 +343,7 @@ def main(*args):
         rec.aim = 0 if "both" in args else None
         if rec.ask("건반을 쳐서 소리를 확인하세요." + ("" if iac or "both" in args else " 가운데 도부터 위는 오른손 소리입니다.") + " 준비되면 Enter", ("",)) is not None:
             session(rec, folder, "both" in args)
-        port.close()
+        s.OPEN.append(port)                                      # not closed: see live_solo.main
     finally:
         done.set()
         left.close()
@@ -357,3 +357,6 @@ def main(*args):
 
 if __name__ == "__main__":
     main(*sys.argv[1:])
+    if s.OPEN:
+        sys.stdout.flush()
+        os._exit(0)

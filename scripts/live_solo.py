@@ -1129,6 +1129,9 @@ def present(name):
     return p.returncode != 0 or name in json.loads(p.stdout)
 
 
+OPEN = []                                                    # MIDI inputs of `play`, see main
+
+
 def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     import mido
     from rt_play import display_name
@@ -1210,6 +1213,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
             once(f'"{display_name(in_port)}" 입력을 열지 못해 끝냅니다({e}). 전원과 USB 연결을 확인하고 다시 실행하세요.')
             stop.set()
             return
+        OPEN.append(port)
         threading.Thread(target=listen, daemon=True).start()
         seen = 0
         while not stop.wait(HINT_S):
@@ -1221,7 +1225,6 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
                      "FL Studio 창이 앞에 있는지, 채널 랙에서 MIDI Out이 선택됐는지 확인하세요." if iac else
                      f'"{display_name(in_port)}"이(가) 지금 치는 건반인지 확인하세요.'))
             seen = len(heard)
-        port.close()
         if left:
             left.close()
 
@@ -1275,5 +1278,12 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp=""):
     print("notes", len(right), "react", stats(log["react_ms"]), "late", log["late"], "refused", log.get("refused"), path)
 
 
+def main(what, *args):
+    {"merge": merge, "gen": gen, "sim": sim, "play": play, "liked": liked}[what](*args)
+    if OPEN:                                                 # closing a MIDI input holds Python's lock and waits for a message that is just
+        sys.stdout.flush()                                   # coming in, which waits for that lock: a key let go at the end froze the
+        os._exit(0)                                          # program for good. Everything is saved and closed by now, so end without it
+
+
 if __name__ == "__main__":
-    {"merge": merge, "gen": gen, "sim": sim, "play": play, "liked": liked}[sys.argv[1]](*sys.argv[2:])
+    main(*sys.argv[1:])
