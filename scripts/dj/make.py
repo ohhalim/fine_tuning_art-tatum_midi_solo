@@ -2,6 +2,7 @@
 
     make.py show <track>                                        beats, key, chords and the places where it drops
     make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 16] [--clock 1.6 | 1.2-2.0] [--model W] [--out DIR]
+                         [--chords "Am7 F C G"]              its chords as you know them, a bar each, from the first bar of the solo on
     make.py hear <plan.json> [--take K] [--sound S]              the best six (or one) as short pieces of the track with the solo, to compare
     make.py mix  <plan.json> [--take K] [--sound S]              the chosen solo as sound: the track with it, a sampler loop, MIDI
     make.py list                                                 the tracks rekordbox has analysed and whose files are here
@@ -20,6 +21,7 @@ import unicodedata
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
 import choose
+import chords as names_of
 import solo as d
 from sounds import SOUNDS
 
@@ -72,9 +74,9 @@ def track_of(what):
     return hits[0][1]
 
 
-def scene(a, bar, place="before", bars=8, clock=CLOCK):
+def scene(a, bar, place="before", bars=8, clock=CLOCK, chords=""):
     """Where in the track the solo goes. `a`: track.analyse; `bar`: the bar of the drop, from 0. "before": the last `bars` bars up to
-    the drop, silent on the very last beat, one note of the chord on the drop itself; "on": from the drop on, ending the same way."""
+    the drop, silent on the very last beat, one note of the chord on the drop itself; "on": from the drop on, ending the same way. `chords`: what the user says they are."""
     first = bar - bars if place == "before" else bar
     one = list(a["bars"])
     if first < 0 or first + bars >= len(one):
@@ -83,7 +85,10 @@ def scene(a, bar, place="before", bars=8, clock=CLOCK):
     ends = one[first:first + bars + 2]
     if len(ends) < bars + 2:
         ends.append(min(len(beats) - 1, ends[-1] + 4))
-    names = a["chords"][first:first + bars + 1]
+    try:
+        names = names_of.line(chords, bars + 1) if chords.strip() else a["chords"][first:first + bars + 1]
+    except ValueError as e:
+        raise Wrong(f"{e}. 예: Am7 F C G") from None
     c = d.chord(names[-1])
     b0, b1 = one[first], ends[-1]
     return {"file": a["file"], "bpm": a["bpm"], "key": a["key"], "place": place, "bars": bars, "bar": bar, "first": first, "clock": clock,
@@ -198,7 +203,7 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("what", choices=("list", "show", "solo", "hear", "mix")); p.add_argument("name", nargs="?", default="")
     p.add_argument("--bar", type=int); p.add_argument("--place", choices=("before", "on"), default="before"); p.add_argument("--bars", type=int, default=8)
-    p.add_argument("--many", type=int, default=16); p.add_argument("--clock", default=""); p.add_argument("--model", default=""); p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--many", type=int, default=16); p.add_argument("--clock", default=""); p.add_argument("--chords", default=""); p.add_argument("--model", default=""); p.add_argument("--seed", type=int, default=0)
     p.add_argument("--take", type=int, default=0); p.add_argument("--sound", default=SOUND); p.add_argument("--out", default=f"{BOX}/out"); p.add_argument("--json", action="store_true")
     o = p.parse_args(argv)
     say = lambda **x: print(json.dumps(x, ensure_ascii=False), flush=True) if o.json else None
@@ -242,7 +247,7 @@ def solo(o, say, text):
     if o.bar is None and not a["drops"]:
         raise Wrong("드롭을 찾지 못했습니다. --bar로 마디를 정해 주세요.")
     clock = CLOCK if not o.clock else tuple(map(float, o.clock.split("-"))) if "-" in o.clock else float(o.clock)
-    s = scene(a, o.bar - 1 if o.bar else a["drops"][0]["bar"], o.place, o.bars, clock)
+    s = scene(a, o.bar - 1 if o.bar else a["drops"][0]["bar"], o.place, o.bars, clock, o.chords)
     say(step="모델 여는 중")
     import live_solo as live
     w = o.model or open("/Users/ohhalim/git_box/two_hand/best.txt").read().strip()

@@ -181,5 +181,19 @@ class RekordboxTest(unittest.TestCase):
             self.assertEqual(r.phrases(t, 32), {"mood": 1, "end": 129, "list": [[1, 1], [65, 5]]})
 
 
+
+class SceneTest(unittest.TestCase):
+    def test_chords_of_the_user_go_before_the_heard_ones(self):
+        import make
+        beats = [500.0 * k for k in range(161)]
+        a = {"file": "x.wav", "bpm": 120.0, "key": "C", "beats": beats, "bars": list(range(0, 160, 4)), "chords": ["C"] * 40}
+        s = make.scene(a, 16, chords="Am7 F")
+        self.assertEqual([c[2] for c in s["chords"]], ["Am7", "F"] * 4 + ["Am7"])
+        self.assertEqual(s["land"], sorted({9, 0, 4, 7}))
+        self.assertEqual({c[2] for c in make.scene(a, 16)["chords"]}, {"C"})
+        with self.assertRaises(make.Wrong):
+            make.scene(a, 16, chords="Am7 what")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -143,6 +143,12 @@ ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
       <label><input type="radio" name="bars" value="16">16마디</label>
     </fieldset>
     <div class="row">
+      <label for="chords" class="soft">코드</label>
+      <input type="text" id="chords" class="grow" autocomplete="off" spellcheck="false" aria-describedby="chordsay">
+      <button id="catch" aria-pressed="false">건반으로 적기</button>
+    </div>
+    <p id="chordsay" class="soft" style="margin:0"></p>
+    <div class="row">
       <label for="preset" class="soft">솔로 소리</label>
       <input type="search" id="look" placeholder="소리 찾기" aria-label="소리 찾기" style="width:130px">
       <select id="preset" class="grow" style="max-width:420px"></select>
@@ -337,7 +343,7 @@ const choose = act(async id => {
 })
 async function setTrack(id, b = null) {
   if (track && track !== id && !job.going) { job.failed = ''; showJob() }                       // of the track before
-  if (track !== id) { track = id; shape = null; store('track', id) }
+  if (track !== id) { track = id; shape = null; store('track', id); $('chords').value = store('chords.' + id) || '' }
   bar = b
   showSongs(); showWhere()
   await getShape()
@@ -383,7 +389,30 @@ function showWhere() {
 $('retry').onclick = () => getShape()
 
 // ---------- 3. making
+let catching = null, held = [], waitKeys
+function showChords() {                                              // what the analysis heard in the bars of the solo and in the one after it
+  const [a, b] = shape && bar !== null ? reach() : [0, 0], heard = shape ? shape.chords.slice(Math.max(0, a), b + 1) : []
+  $('chords').placeholder = heard.join(' ') || 'Am7 F C G'
+  $('chordsay').textContent = catching ? '스튜디오에 연결된 건반에서 코드를 하나씩 누르세요. 한 마디에 하나씩 적힙니다.' : '비워 두면 분석한 코드를 씁니다. 분석은 자주 틀리니 아는 코드가 있으면 적으세요. 솔로 첫 마디부터 한 마디에 하나, 끝나면 처음부터 되풀이됩니다.'
+}
+$('chords').oninput = () => store('chords.' + track, $('chords').value)
+$('catch').onclick = () => {
+  if (catching) { catching.close(); catching = null }
+  else {
+    $('chords').value = ''; held = []
+    catching = new EventSource('/api/events')
+    catching.onmessage = m => { for (const x of JSON.parse(m.data)) if (x.event === 'note' && x.on) { held.push(x.pitch); clearTimeout(waitKeys); waitKeys = setTimeout(caught, 150) } }
+  }
+  $('catch').setAttribute('aria-pressed', !!catching); $('catch').textContent = catching ? '다 적음' : '건반으로 적기'
+  $('chords').oninput(); showChords()
+}
+const caught = act(async () => {                                   // the keys of one chord come in over some ms
+  const keys = held; held = []
+  const {name} = await api('dj/chord', {keys})
+  if (name && catching) { $('chords').value = ($('chords').value + ' ' + name).trim(); $('chords').oninput() }
+})
 function showHow() {
+  showChords()
   let no = ''
   if (shape && bar !== null) {
     const [a, b] = reach()
@@ -395,7 +424,7 @@ function showHow() {
   $('why').textContent = no || `${from[0] + 1}마디 ${clock(at(from[0]))}부터 ${from[1]}마디까지, ${Math.round((at(from[1]) - at(from[0])) / 1000)}초`
 }
 for (const e of document.querySelectorAll('[name=place], [name=bars]')) e.onchange = () => { store(e.name, e.value); drawShape(); showHow() }
-$('make').onclick = act(async () => { $('make').disabled = true; try { await api('dj/solo', {track, bar: bar + 1, place: place(), bars: bars(), sound: sound(), model: $('model').value}) } catch (e) { showHow(); throw e } })
+$('make').onclick = act(async () => { $('make').disabled = true; try { await api('dj/solo', {track, bar: bar + 1, place: place(), bars: bars(), sound: sound(), model: $('model').value, chords: $('chords').value}) } catch (e) { showHow(); throw e } })
 
 let chosen = ''
 const sound = () => chosen
@@ -441,7 +470,7 @@ function showPlan() {
   $('choose').hidden = !plan
   $('result').hidden = !plan || !plan.takes.some(t => t.files.track)
   if (!plan) return
-  $('about').textContent = `${spot(plan)}. 잘된 순서로 ${plan.takes.length}개`
+  $('about').textContent = `${spot(plan)}. 잘된 순서로 ${plan.takes.length}개. 코드 ${plan.chords.join(' ')}`
   const best = plan.takes.slice(0, 6), none = best.some(t => !t.files.heard), other = best.some(t => t.sound && t.sound !== chosen)
   $('changed').hidden = !!job.going || !(none || other)
   $('changedtext').textContent = none ? '아직 소리가 없는 솔로가 있습니다.' : '솔로 소리를 바꿨습니다. 곡 파일도 바꾼 소리로 만들어집니다.'
