@@ -1,5 +1,6 @@
 """A solo into a track: loudness, room for the solo, and nothing changed elsewhere (scripts/dj/mix.py, make.py). No sound, no plug-in."""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -92,6 +93,7 @@ class MixTest(unittest.TestCase):
         self.assertAlmostEqual(x["track"], mix.loudness(old[int(3.9 * R):int(7.68 * R)]), delta=.11)
         self.assertAlmostEqual(x["both"], mix.loudness(old[int(3.9 * R):int(8.9 * R)]), delta=1.0)
 
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffmpeg가 필요함")
     def test_one_channel(self):
         import wave
         with tempfile.TemporaryDirectory() as d:
@@ -114,6 +116,7 @@ class MixTest(unittest.TestCase):
         self.assertTrue(np.allclose(y[:R - 1000], x[:R - 1000]))
         self.assertIs(mix.limit(x * .3)[0, 0].dtype, x.dtype)
 
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffmpeg가 필요함")
     def test_file(self):
         with tempfile.TemporaryDirectory() as d:
             x = record(1)
