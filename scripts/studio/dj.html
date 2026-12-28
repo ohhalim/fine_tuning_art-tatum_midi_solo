@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="darkreader-lock">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>재즈 파트너: 디제잉</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --ground: #e9ebe6; --panel: #f7f8f4; --line: #cdd2c8; --ink: #1d2320; --soft: #5f6a63;
+  --left: #1f6f78; --left-wash: #d3e6e6; --solo: #b8501c; --solo-wash: #f6dfcf; --bad: #a3262a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #151a18; --panel: #1e2522; --line: #36403b; --ink: #e8ece6; --soft: #9aa69f;
+    --left: #63b7bd; --left-wash: #1d3c3f; --solo: #ec8a50; --solo-wash: #46291a; --bad: #ef8584;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; word-break: keep-all; }
+button, select, input { font: inherit; color: inherit; }
+button, select, input[type=search] { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 11px; min-height: 36px; }
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--soft); }
+button:disabled { opacity: .45; cursor: default; }
+button.main { background: var(--solo); border-color: var(--solo); color: var(--panel); font-weight: 650; }
+:focus-visible { outline: 2px solid var(--left); outline-offset: 2px; }
+h2 { font-size: 17px; margin: 0; font-weight: 650; }
+h3 { font-size: 14px; margin: 0; font-weight: 600; color: var(--soft); }
+.num { font-variant-numeric: tabular-nums; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.grow { flex: 1 1 160px; min-width: 0; }
+.soft { color: var(--soft); }
+.bad { color: var(--bad); }
+
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 10px 20px; }
+header h1 { font-size: 18px; margin: 0 10px 0 0; font-weight: 700; }
+nav { display: flex; gap: 14px; margin-right: 10px; }
+nav a { color: var(--soft); text-decoration: none; padding: 6px 0; }
+nav a:hover { color: var(--ink); }
+nav a[aria-current] { color: var(--ink); font-weight: 650; box-shadow: 0 2px var(--ink); }
+progress { height: 8px; accent-color: var(--left); flex: 1 1 120px; max-width: 320px; }
+
+main { padding: 18px 20px 60px; display: grid; gap: 18px; max-width: 1480px; margin: 0 auto; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; scroll-margin-top: 76px; }
+.stack { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; align-items: start; }
+@media (max-width: 960px) { .two { grid-template-columns: minmax(0, 1fr); } }
+
+.list { height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.list button { display: grid; grid-template-columns: minmax(0, 1fr) auto 48px; gap: 10px; width: 100%; border: 0; border-radius: 0; background: none; text-align: left; min-height: 34px; padding: 5px 11px; }
+.list button > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list button > :last-child { text-align: right; }
+.list button:hover { background: var(--ground); }
+.list button:focus-visible { outline-offset: -2px; }
+.list button[aria-pressed=true] { background: var(--left-wash); font-weight: 600; }
+.list p { margin: 12px; }
+.tag { color: var(--solo); font-size: 13px; }
+#recent button { grid-template-columns: minmax(0, 1fr) auto; }
+@media (max-width: 960px) { #recent { height: auto; max-height: 300px; } }
+#recent small { display: block; font-size: 13px; font-weight: 400; color: var(--soft); }
+
+#shape { display: block; width: 100%; height: 190px; cursor: pointer; touch-action: manipulation; }
+.key { display: inline-flex; align-items: center; gap: 6px; color: var(--soft); font-size: 13px; margin-right: 8px; }
+.key i { width: 12px; height: 12px; border-radius: 2px; }
+.chip { border-radius: 18px; padding: 4px 13px; min-height: 32px; }
+.chip[aria-pressed=true] { background: var(--solo-wash); border-color: var(--solo); }
+fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 20px; }
+fieldset label { cursor: pointer; padding: 4px 0; }
+input[type=radio] { accent-color: var(--solo); margin: 0 5px 0 0; }
+
+.takes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 960px) { .takes { grid-template-columns: minmax(0, 1fr); } }
+.take { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px 12px; display: grid; gap: 8px; min-width: 0; }
+.take.on { border-color: var(--solo); }
+.take canvas { display: block; width: 100%; height: 104px; }
+.take canvas.sounds { cursor: pointer; }
+.files { display: grid; grid-template-columns: minmax(110px, auto) auto 1fr; gap: 8px; align-items: center; justify-items: start; }
+ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+#toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--ground); padding: 9px 17px; border-radius: 6px; max-width: min(620px, 92vw); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>재즈 파트너</h1>
+    <nav><a href="/">연주</a><a href="/dj" aria-current="page">디제잉</a></nav>
+    <progress id="bar" max="1" hidden></progress>
+    <span id="now" class="soft grow" aria-live="polite"></span>
+    <button id="stop" hidden>멈추기</button>
+  </div>
+</header>
+<main>
+  <div class="two">
+    <section class="stack">
+      <div class="row">
+        <h2 class="grow">1. 곡 고르기</h2>
+        <span id="count" class="soft num"></span>
+        <button id="again">목록 새로 읽기</button>
+      </div>
+      <input type="search" id="find" placeholder="곡 이름이나 BPM" aria-label="곡 찾기" autocomplete="off" spellcheck="false">
+      <div class="list" id="songs"><p class="soft">rekordbox의 곡 목록을 읽는 중입니다.</p></div>
+    </section>
+    <section class="stack">
+      <h2>전에 만든 솔로</h2>
+      <div class="list" id="recent"></div>
+    </section>
+  </div>
+
+  <section class="stack" id="where" hidden>
+    <div class="row">
+      <h2>2. 드롭 자리 고르기</h2>
+      <span id="song" class="soft grow" style="overflow-wrap:anywhere"></span>
+    </div>
+    <p id="wait" class="soft" style="margin:0"></p>
+    <button id="retry" style="justify-self:start" hidden>다시 분석하기</button>
+    <div class="stack" id="drops">
+      <div class="row">
+        <span id="chips" class="row"></span>
+        <button id="back" aria-label="드롭을 한 마디 앞으로">◀ 한 마디</button>
+        <button id="on" aria-label="드롭을 한 마디 뒤로">한 마디 ▶</button>
+        <span id="picked" class="num" aria-live="polite"></span>
+      </div>
+      <canvas id="shape" tabindex="0" role="slider" aria-label="드롭 자리. 왼쪽·오른쪽 화살표로 한 마디씩 옮김" aria-valuemin="1"></canvas>
+      <div class="row">
+        <span class="grow"><span class="key"><i style="background:var(--left)"></i>저음</span><span class="key"><i style="background:color-mix(in srgb, var(--soft) 45%, var(--panel))"></i>전체 소리</span><span class="key"><i style="background:var(--solo)"></i>솔로 자리</span><span class="key">▼ 드롭 같은 곳</span></span>
+        <span id="hover" class="soft num"></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="stack" id="how" hidden>
+    <h2>3. 솔로 만들기</h2>
+    <fieldset aria-label="솔로 자리">
+      <label><input type="radio" name="place" value="before" checked>드롭 앞에서 쌓다가 드롭에 떨어짐</label>
+      <label><input type="radio" name="place" value="on">드롭부터 솔로</label>
+    </fieldset>
+    <fieldset aria-label="솔로 길이">
+      <label><input type="radio" name="bars" value="8" checked>8마디</label>
+      <label><input type="radio" name="bars" value="16">16마디</label>
+    </fieldset>
+    <div class="row">
+      <label for="preset" class="soft">솔로 소리</label>
+      <input type="search" id="look" placeholder="소리 찾기" aria-label="소리 찾기" style="width:130px">
+      <select id="preset" class="grow" style="max-width:420px"></select>
+      <span id="modelbox" class="row"><label for="model" class="soft">모델</label><select id="model"></select></span>
+    </div>
+    <div class="row">
+      <button id="make" class="main">솔로 16개 만들기</button>
+      <span id="why" class="soft grow"></span>
+    </div>
+  </section>
+
+  <section class="stack" id="choose" hidden>
+    <div class="row">
+      <h2>4. 솔로 고르기</h2>
+      <span id="about" class="soft grow num"></span>
+    </div>
+    <div class="row" id="changed"><span id="changedtext"></span><button id="rehear"></button></div>
+    <div class="takes" id="takes"></div>
+  </section>
+
+  <section class="stack" id="result" hidden>
+    <h2>5. rekordbox에 넣기</h2>
+    <div class="stack" id="made"></div>
+    <ol>
+      <li><b>곡 파일</b>을 rekordbox로 끌어다 놓기</li>
+      <li>분석이 끝나면 원래 곡 대신 이 파일을 틀기</li>
+      <li><b>샘플러 파일</b>은 샘플러 칸에 넣고 반복과 SYNC 켜기</li>
+    </ol>
+  </section>
+</main>
+<audio id="player" preload="none"></audio>
+<div id="toast" role="alert" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id)
+const api = async (what, body) => {
+  const r = await fetch('/api/' + what, body === undefined ? {} : {method: 'POST', headers: {'X-Studio': '1'}, body: JSON.stringify(body)})
+  const x = await r.json()
+  if (!r.ok) throw new Error(x.error)
+  return x
+}
+let toastTimer
+const toast = text => { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 6000) }
+const say = e => e instanceof TypeError ? '스튜디오 프로그램이 꺼져 있습니다. 메뉴에서 다시 여세요.' : e.message
+const act = f => async (...a) => { try { return await f(...a) } catch (e) { toast(say(e)) } }
+const el = (tag, set = {}, ...kids) => { const e = Object.assign(document.createElement(tag), set); e.append(...kids); return e }
+const store = (k, v) => { try { return v === undefined ? localStorage.getItem('dj.' + k) : localStorage.setItem('dj.' + k, v) } catch { return null } }
+const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') }
+const q = encodeURIComponent
+let job = {}, plans = [], songs = [], sounds = [], first = ''
+let track = null, shape = null, bar = null, plan = null            // the track chosen, its beats, the bar of the drop from 0, the solos shown
+const choice = name => document.querySelector(`[name=${name}]:checked`).value
+const place = () => choice('place'), bars = () => +choice('bars')
+const pick = (name, value) => { const e = document.querySelector(`[name=${name}][value="${value}"]`); if (e) e.checked = true }
+
+// ---------- the drawing
+let colors = {}
+const readColors = () => { const c = getComputedStyle(document.documentElement); for (const k of ['ground', 'panel', 'line', 'ink', 'soft', 'left', 'solo', 'solo-wash']) colors[k] = c.getPropertyValue('--' + k).trim() }
+readColors()
+matchMedia('(prefers-color-scheme: dark)').onchange = () => { readColors(); drawAll() }
+function canvas(c) {
+  const w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio
+  if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d) }
+  const g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h); g.font = '12px -apple-system, "Apple SD Gothic Neo", sans-serif'
+  return [g, w, h]
+}
+const at = b => b < shape.bars.length ? shape.beats[shape.bars[b]] : shape.length
+const reach = () => { const a = place() === 'before' ? bar - bars() : bar; return [a, a + bars()] }                // bars of the solo
+const TOP = 18, FOOT = 18
+let over = null
+function drawShape() {
+  if (!shape || !$('shape').clientWidth) return
+  const [g, w, h] = canvas($('shape')), x = ms => ms / shape.length * w, H = h - TOP - FOOT, n = shape.beats.length
+  const sorted = [...shape.low].sort((a, b) => a - b), hi = shape.loudest, lo = Math.min(hi - 10, Math.max(hi - 30, sorted[Math.floor(n / 10)] - 4))
+  const y = v => TOP + H * (1 - Math.min(1, Math.max(0, (v - lo) / (hi - lo))))
+  const area = (row, color, alpha) => {
+    g.beginPath(); g.moveTo(x(shape.beats[0]), TOP + H)
+    for (let k = 0; k < n; k++) { const v = y(row[k]); g.lineTo(x(shape.beats[k]), v); g.lineTo(x(k + 1 < n ? shape.beats[k + 1] : shape.length), v) }
+    g.lineTo(w, TOP + H); g.closePath(); g.globalAlpha = alpha; g.fillStyle = color; g.fill(); g.globalAlpha = 1
+  }
+  area(shape.full, colors.soft, .45); area(shape.low, colors.left, 1)
+  if (bar !== null) {                                              // where the solo goes, over all of it
+    const [a, b] = reach(), l = x(at(Math.max(0, a)))
+    g.save(); g.beginPath(); g.rect(l, 0, x(at(Math.min(b, shape.bars.length))) - l, h - FOOT); g.clip()
+    g.fillStyle = colors['solo-wash']; g.fillRect(0, 0, w, h); area(shape.full, colors.solo, .4); area(shape.low, colors.solo, .75); g.restore()
+  }
+  g.fillStyle = colors.line; g.fillRect(0, TOP + H, w, 1)
+  g.fillStyle = colors.soft; g.textBaseline = 'alphabetic'
+  for (let m = 0; m * 60000 < shape.length; m++) { const t = x(m * 60000); if (t > w - 30) break; g.fillRect(t, TOP + H, 1, 4); g.fillText(m + ':00', t + 3, h - 4) }
+  g.fillStyle = colors.ink; g.textAlign = 'center'
+  for (const d of shape.drops) if (d.bar - 1 !== bar) g.fillText('▼', x(d.ms), 12)
+  if (over !== null) { g.globalAlpha = .5; g.fillRect(x(at(over)), 0, 1, h - FOOT); g.globalAlpha = 1 }
+  if (bar !== null) {
+    const t = x(at(bar)); g.fillStyle = colors.solo; g.fillRect(t - 1, 0, 2, h - FOOT)
+    g.fillStyle = colors.ink; g.textAlign = t > w - 40 ? 'right' : 'left'; g.fillText('드롭', t + (t > w - 40 ? -5 : 5), 12)
+  }
+  g.textAlign = 'left'
+}
+const barAt = ev => {                                              // the bar line nearest to the pointer
+  const b = $('shape').getBoundingClientRect(), ms = (ev.clientX - b.left) / b.width * shape.length
+  let k = 0
+  while (k + 1 < shape.bars.length && Math.abs(at(k + 1) - ms) <= Math.abs(at(k) - ms)) k++
+  return k
+}
+$('shape').onpointermove = ev => { if (!shape) return; over = barAt(ev); $('hover').textContent = `${over + 1}마디 ${clock(at(over))}`; drawShape() }
+$('shape').onpointerleave = () => { over = null; $('hover').textContent = ''; drawShape() }
+$('shape').onclick = ev => { if (shape) setBar(barAt(ev)) }
+$('shape').onkeydown = ev => { const d = {ArrowLeft: -1, ArrowRight: 1, PageDown: -8, PageUp: 8}[ev.key]; if (d) { ev.preventDefault(); move(d) } }
+const move = d => { if (shape) setBar(Math.min(shape.bars.length - 1, Math.max(0, (bar === null ? 0 : bar) + d))) }
+$('back').onclick = () => move(-1); $('on').onclick = () => move(1)
+
+function drawRoll(t) {
+  const c = $('roll' + t.take)
+  if (!c || !c.clientWidth) return
+  const [g, w, h] = canvas(c), all = plan.before + plan.length + plan.after, x = ms => (ms + plan.before) / all * w, top = 16
+  const p = t.notes.map(n => n[2]), mid = (Math.min(...p) + Math.max(...p)) / 2, half = Math.max(9, (Math.max(...p) - Math.min(...p)) / 2 + 2), y = v => top + (h - top) * (.5 - (v - mid) / half / 2)
+  g.fillStyle = colors.ground; g.fillRect(0, top, x(0), h - top); g.fillRect(x(plan.length), top, w, h - top)
+  g.fillStyle = colors.line
+  const one = plan.length / plan.bars
+  for (let k = -4; k <= plan.bars + 4; k++) if (x(k * one) >= 0) g.fillRect(Math.round(x(k * one)), top, 1, h - top)
+  g.fillStyle = colors.solo
+  for (const n of t.notes) g.fillRect(x(n[0]), y(n[2]) - 1.5, Math.max(2, x(n[1]) - x(n[0]) - .5), 3)
+  const drop = x(plan.place === 'before' ? plan.length : 0)
+  g.fillStyle = colors.ink; g.fillRect(drop - 1, 0, 2, h); g.fillText('드롭', drop + 5, 11)
+  if (playing === 'heard' + t.take) { g.fillStyle = colors.left; g.fillRect($('player').currentTime * 1000 / all * w - 1, 0, 2, h) }
+}
+function drawAll() { drawShape(); if (plan) plan.takes.forEach(drawRoll) }
+new ResizeObserver(() => drawAll()).observe(document.querySelector('main'))
+
+// ---------- listening: one player for the page
+let playing = null, showing = false
+function play(key, url, from = 0, seek = false) {
+  const a = $('player')
+  const same = playing === key && a.getAttribute('src') === url
+  if (same && !seek) { a.paused ? a.play() : a.pause(); return }
+  if (!same) { const was = playing; playing = key; a.src = url; redraw(was) }
+  a.currentTime = from
+  a.play().catch(e => { if (e.name !== 'AbortError') { playing = null; toast('소리를 틀지 못했습니다.'); buttons() } })
+  buttons()
+}
+const redraw = key => { const t = plan && plan.takes.find(t => 'heard' + t.take === key); if (t) drawRoll(t) }
+function silence() { $('player').pause(); $('player').removeAttribute('src'); playing = null }
+function buttons() {
+  const on = !$('player').paused
+  for (const b of document.querySelectorAll('[data-play]')) b.textContent = on && b.dataset.play === playing ? '잠깐 멈추기' : b.dataset.say
+  for (const e of document.querySelectorAll('.take')) e.classList.toggle('on', on && 'heard' + e.dataset.take === playing)
+}
+function follow() { redraw(playing); showing = !$('player').paused; if (showing) requestAnimationFrame(follow) }
+$('player').onplay = () => { buttons(); if (!showing) follow() }
+$('player').onpause = $('player').onended = $('player').onseeked = () => { buttons(); redraw(playing) }
+const soundOf = (kind, t) => `/api/dj/sound?plan=${q(plan.id)}&kind=${kind}&take=${t.take}&v=${t.files[kind]}`
+const listenTo = (say, kind, t, from) => { const b = el('button', {textContent: say, onclick: () => play(kind + t.take, soundOf(kind, t), from)}); b.dataset.play = kind + t.take; b.dataset.say = say; return b }
+
+// ---------- 1. tracks
+const words = x => x.normalize('NFC').toLowerCase()
+function showSongs() {
+  if (!songs.length) return
+  const f = words($('find').value).split(/\s+/).filter(Boolean)
+  let n = 0
+  for (const s of songs) { s.row.hidden = !f.every(w => s.key.includes(w)); s.row.setAttribute('aria-pressed', s.id === track); n += !s.row.hidden }
+  $('none').hidden = n > 0
+  $('count').textContent = `${n}곡`
+}
+async function readSongs(again) {
+  $('again').disabled = true
+  try {
+    const top = $('songs').scrollTop, found = await api('dj/tracks' + (again ? '?again=1' : ''))
+    songs = found.map(s => ({...s, key: words(s.name) + ' ' + s.bpm, row: el('button', {title: s.name, onclick: () => choose(s.id)}, el('span', {textContent: s.name}), el('span', {className: 'tag', textContent: s.made ? '솔로 있음' : ''}), el('span', {className: 'soft num', textContent: +s.bpm.toFixed(1)}))}))
+    $('songs').replaceChildren(...songs.map(s => s.row), el('p', {id: 'none', className: 'soft', textContent: songs.length ? '맞는 곡이 없습니다.' : 'rekordbox에서 분석한 곡을 찾지 못했습니다. rekordbox에 곡을 넣고 분석한 뒤 목록을 새로 읽어 주세요.'}))
+    $('count').textContent = ''
+    showSongs(); showWhere(); $('songs').scrollTop = top
+  } catch (e) { $('songs').replaceChildren(el('p', {className: 'bad', textContent: say(e)})) }
+  $('again').disabled = false
+}
+$('find').oninput = showSongs
+$('find').onkeydown = ev => { if (ev.key === 'Enter') { const s = songs.find(s => !s.row.hidden); if (s) s.row.click() } }
+$('again').onclick = () => readSongs(true)
+const when = x => { const m = /^\d+-(\d+)-(\d+) (.*)$/.exec(x); return m ? `${+m[1]}월 ${+m[2]}일 ${m[3]}` : x }
+const spot = p => `${p.bar}마디 드롭${p.place === 'before' ? ' 앞' : '부터'} ${p.bars}마디`
+function showPlans() {
+  $('recent').replaceChildren(...plans.map(p => { const b = el('button', {onclick: act(() => visit(p.id))}, el('span', {}, p.name, el('small', {className: 'num', textContent: `${spot(p)}, ${when(p.made)}`})), el('span', {className: 'tag', textContent: p.mixed ? '곡 파일 있음' : ''})); b.setAttribute('aria-pressed', !!plan && plan.id === p.id); return b }),
+    ...(plans.length ? [] : [el('p', {className: 'soft', textContent: '아직 없습니다. 곡을 고르면 시작됩니다.'})]))
+  for (const s of songs) { s.made = plans.some(p => p.track === s.id); s.row.children[1].textContent = s.made ? '솔로 있음' : '' }
+}
+
+// ---------- 2. the drop
+const choose = act(async id => {
+  const p = plans.find(p => p.track === id)
+  if (p) return visit(p.id)
+  plan = null; silence(); store('plan', ''); showPlan(); showPlans()
+  await setTrack(id)
+})
+async function setTrack(id, b = null) {
+  if (track && track !== id && !job.going) { job.failed = ''; showJob() }                       // of the track before
+  if (track !== id) { track = id; shape = null; store('track', id) }
+  bar = b
+  showSongs(); showWhere()
+  await getShape()
+}
+let trouble = ''
+async function getShape() {
+  const id = track, best = () => setBar(bar === null && shape.drops.length ? shape.drops[0].bar - 1 : bar)
+  if (shape) return best()
+  if (!id) return
+  trouble = ''
+  try {
+    const x = await api('dj/show', {track: id})
+    if (id !== track || !x.track) return showWhere()
+    shape = x.track
+    shape.loudest = Math.max(...shape.full)
+    best()
+  } catch (e) { trouble = say(e); showWhere() }
+}
+function setBar(b) {
+  bar = b
+  const d = [...shape.drops].sort((a, b) => a.bar - b.bar)
+  $('chips').replaceChildren(...d.map(d => { const c = el('button', {className: 'chip num', textContent: `${d.bar}마디 ${clock(d.ms)}`, onclick: () => setBar(d.bar - 1)}); c.setAttribute('aria-pressed', d.bar - 1 === bar); return c }))
+  showWhere()
+}
+function showWhere() {
+  $('where').hidden = $('how').hidden = !track
+  if (!track) return
+  const s = songs.find(s => s.id === track) || plans.find(p => p.track === track)
+  $('song').textContent = s ? s.name : ''
+  $('drops').hidden = !shape
+  $('wait').hidden = !!shape
+  const busy = job.going && !(job.what === 'show' && job.track === track)
+  $('wait').textContent = shape ? '' : busy ? '지금 하는 일이 끝나면 이 곡을 분석합니다.' : trouble || '곡을 분석하는 중입니다. 처음 한 번만 15초쯤 걸립니다.'
+  $('retry').hidden = !!shape || busy || !trouble
+  if (shape) {
+    $('picked').textContent = bar === null ? '드롭을 찾지 못했습니다. 그림을 눌러 정해 주세요.' : `드롭: ${bar + 1}마디 ${clock(at(bar))}`
+    if (bar !== null) { $('shape').setAttribute('aria-valuenow', bar + 1); $('shape').setAttribute('aria-valuetext', $('picked').textContent) }
+    $('shape').setAttribute('aria-valuemax', shape.bars.length)
+    drawShape()
+  }
+  showHow()
+}
+$('retry').onclick = () => getShape()
+
+// ---------- 3. making
+function showHow() {
+  let no = ''
+  if (shape && bar !== null) {
+    const [a, b] = reach()
+    if (a < 0) no = `드롭 앞에 ${bars()}마디가 없습니다. 더 뒤를 고르세요.`
+    else if (b >= shape.bars.length) no = '곡이 끝나기 전에 솔로가 다 들어가지 않습니다. 더 앞을 고르세요.'
+  } else no = shape ? '드롭 자리를 먼저 골라 주세요.' : '곡 분석이 끝나면 만들 수 있습니다.'
+  $('make').disabled = !!no || !!job.going
+  const from = shape && bar !== null && !no ? reach() : null
+  $('why').textContent = no || `${from[0] + 1}마디 ${clock(at(from[0]))}부터 ${from[1]}마디까지, ${Math.round((at(from[1]) - at(from[0])) / 1000)}초`
+}
+for (const e of document.querySelectorAll('[name=place], [name=bars]')) e.onchange = () => { store(e.name, e.value); drawShape(); showHow() }
+$('make').onclick = act(async () => { $('make').disabled = true; try { await api('dj/solo', {track, bar: bar + 1, place: place(), bars: bars(), sound: sound(), model: $('model').value}) } catch (e) { showHow(); throw e } })
+
+let chosen = ''
+const sound = () => chosen
+function showSounds() {
+  const f = $('look').value.trim().toLowerCase(), groups = new Map()
+  for (const s of sounds) if (!f || (s.name + ' ' + s.group).toLowerCase().includes(f)) groups.set(s.group, [...(groups.get(s.group) || []), s])
+  const order = g => g === '내 소리' ? 0 : g.startsWith('세럼 Lead') ? 1 : 2
+  $('preset').replaceChildren(el('option', {value: '', textContent: groups.size ? '소리 고르기' : '찾는 소리가 없음'}), ...[...groups].sort((a, b) => order(a[0]) - order(b[0])).map(([g, l]) => el('optgroup', {label: g}, ...l.map(s => el('option', {value: s.id, textContent: s.name})))))
+  $('preset').value = chosen
+  if ($('preset').selectedIndex < 0) $('preset').value = ''
+}
+$('look').oninput = showSounds
+$('preset').onchange = () => { if (!$('preset').value) return; chosen = $('preset').value; store('sound', chosen); showPlan() }
+$('model').onchange = () => store('model', $('model').value)
+
+// ---------- 4. choosing
+async function openPlan(id, scroll) {
+  const x = await api('dj/plan?id=' + q(id))
+  if (!plan || plan.id !== id) silence()
+  plan = x; store('plan', id)
+  showPlan(); showPlans()
+  if (scroll) $(scroll).scrollIntoView({block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'})
+}
+async function visit(id) {                                         // with its track and its place
+  await openPlan(id)
+  pick('place', plan.place); pick('bars', plan.bars)
+  await setTrack(plan.track, plan.bar - 1)
+}
+const soundName = id => id.split(/[:/]/).pop()
+function takeCard(t) {
+  const mine = job.going && job.plan === plan.id && (!job.take || job.take === t.take), making = mine && job.what === 'hear' && (job.take || t.take <= 6)
+  const c = el('canvas', {id: 'roll' + t.take, className: t.files.heard ? 'sounds' : ''}), other = t.files.heard && t.sound && t.sound !== chosen
+  c.setAttribute('role', 'img'); c.setAttribute('aria-label', `솔로 ${t.take}의 음 ${t.count}개`)
+  if (t.files.heard) c.onclick = ev => { const b = c.getBoundingClientRect(); play('heard' + t.take, soundOf('heard', t), (ev.clientX - b.left) / b.width * (plan.before + plan.length + plan.after) / 1000, true) }
+  const hear = t.files.heard && !making ? listenTo('듣기', 'heard', t) : el('button', {textContent: making ? '소리 만드는 중' : '소리 만들기', disabled: !!job.going, onclick: act(() => api('dj/hear', {plan: plan.id, sound: chosen, take: t.take}))})
+  const mix = el('button', {textContent: mine && job.what === 'mix' ? '곡 파일 만드는 중' : t.files.track ? '곡 파일 다시 만들기' : '이걸로 곡 파일 만들기', disabled: !!job.going, onclick: act(() => api('dj/mix', {plan: plan.id, take: t.take, sound: chosen}))})
+  const e = el('div', {className: 'take'}, el('div', {className: 'row'}, el('b', {className: 'num', textContent: `솔로 ${t.take}`}), el('span', {className: 'soft num grow', textContent: `음 ${t.count}개${other ? `, 소리 ${soundName(t.sound)}` : ''}`}), hear, mix), c,
+    el('div', {className: 'soft', textContent: t.why.length ? t.why.join(', ') : '기준을 모두 통과'}))
+  e.dataset.take = t.take
+  return e
+}
+function showPlan() {
+  $('choose').hidden = !plan
+  $('result').hidden = !plan || !plan.takes.some(t => t.files.track)
+  if (!plan) return
+  $('about').textContent = `${spot(plan)}. 잘된 순서로 ${plan.takes.length}개`
+  const best = plan.takes.slice(0, 6), none = best.some(t => !t.files.heard), other = best.some(t => t.sound && t.sound !== chosen)
+  $('changed').hidden = !!job.going || !(none || other)
+  $('changedtext').textContent = none ? '아직 소리가 없는 솔로가 있습니다.' : '솔로 소리를 바꿨습니다. 곡 파일도 바꾼 소리로 만들어집니다.'
+  $('rehear').textContent = none ? `위의 ${best.length}개 소리 만들기` : '바꾼 소리로 다시 듣기'
+  $('takes').replaceChildren(...plan.takes.map(takeCard))
+  plan.takes.forEach(drawRoll)
+  const show = (t, kind) => el('button', {textContent: 'Finder에서 보기', onclick: act(() => api('dj/reveal', {plan: plan.id, kind, take: t.take}))})
+  $('made').replaceChildren(...plan.takes.filter(t => t.files.track).sort((a, b) => b.files.track - a.files.track).map(t => el('div', {className: 'stack', style: 'gap:8px'}, el('h3', {className: 'num', textContent: `솔로 ${t.take}` + (t.mixed ? `, 소리 ${soundName(t.mixed)}` : '')}),
+    el('div', {className: 'files'}, el('b', {textContent: '곡 파일'}), listenTo('솔로 앞부터 듣기', 'track', t, (plan.start - plan.before) / 1000), show(t, 'track'),
+      ...(t.files.sampler ? [el('b', {textContent: '샘플러 파일'}), listenTo('듣기', 'sampler', t), show(t, 'sampler')] : []), ...(t.files.midi ? [el('b', {textContent: 'MIDI 파일'}), el('span'), show(t, 'midi')] : [])))))
+  buttons()
+}
+$('rehear').onclick = act(() => api('dj/hear', {plan: plan.id, sound: chosen}))
+
+// ---------- what is being done
+function showJob() {
+  const on = !!job.going, text = {show: '곡을 분석하는 중입니다.', solo: '모델을 여는 중입니다.', hear: '소리를 만드는 중입니다.', mix: '곡에 솔로를 넣는 중입니다.'}[job.what] || ''
+  $('stop').hidden = !on
+  $('bar').hidden = !on
+  if (job.part == null) $('bar').removeAttribute('value'); else $('bar').value = job.part
+  $('now').textContent = !on ? job.failed || '' : job.paused ? '연주하는 동안 쉬는 중입니다.' : job.what === 'solo' && job.part != null ? `솔로 ${job.many}개 중 ${Math.round(job.part * job.many)}개를 만들었습니다.` : text
+  $('now').classList.toggle('bad', !on && !!job.failed && !job.stopped)
+}
+$('stop').onclick = act(async () => { $('stop').disabled = true; try { await api('dj/stop', {}) } finally { $('stop').disabled = false } })
+async function changed(x) {
+  const was = job
+  job = x
+  showJob()
+  if (was.going === x.going && was.what === x.what && was.plan === x.plan) return                    // only a step further
+  showWhere()
+  if (x.going) { if (plan) showPlan(); return }
+  if (x.what === 'show') {
+    if (plan) showPlan()
+    if (x.track === track && x.failed) { trouble = x.failed; return showWhere() }
+  } else {
+    const s = await api('dj')
+    plans = s.plans; showPlans()
+    if (x.what === 'solo' && !x.failed) { if (x.track === track) await openPlan(x.plan, 'choose'); else toast("솔로가 다 됐습니다. '전에 만든 솔로'에서 고르세요.") }
+    else if (plan && plan.id === x.plan) await openPlan(x.plan, x.what === 'mix' && !x.failed ? 'result' : '')
+    else if (plan) showPlan()
+  }
+  if (!shape) await getShape()
+}
+let turn = Promise.resolve()                                       // events one after another: some of them ask the server for more
+function listen() {
+  const es = new EventSource('/api/dj/events')
+  let lost = false
+  es.onmessage = m => { for (const x of JSON.parse(m.data)) if (x.event === 'dj') turn = turn.then(act(() => changed(x))) }
+  es.onopen = () => { if (lost) { lost = false; turn = turn.then(act(load)) } }
+  es.onerror = () => { lost = true; $('now').textContent = '스튜디오 프로그램과 연결이 끊겼습니다.'; $('now').classList.add('bad') }
+}
+async function load() {
+  const s = await api('dj')
+  job = s.job; plans = s.plans
+  $('model').replaceChildren(...s.models.map(m => el('option', {value: m.id, textContent: m.name})))
+  $('model').value = s.models.some(m => m.id === store('model')) ? store('model') : ''
+  $('modelbox').hidden = s.models.length < 2
+  chosen = sounds.some(x => x.id === store('sound')) ? store('sound') : s.sound
+  showSounds(); showJob(); showPlans()
+  if (plan) return openPlan(plan.id)                               // the connection was lost for a while
+  if (job.going) await (job.plan ? visit(job.plan) : setTrack(job.track, job.bar ? job.bar - 1 : null))
+  else if (plans.some(p => p.id === store('plan'))) await visit(store('plan'))
+  else if (store('track')) await setTrack(store('track'))
+}
+pick('place', store('place')); pick('bars', store('bars'))
+listen()
+turn = turn.then(act(async () => { sounds = await api('sounds'); await load() }))
+readSongs()
+</script>
+</body>
+</html>
