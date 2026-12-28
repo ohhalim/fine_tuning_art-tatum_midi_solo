@@ -169,6 +169,14 @@ class PersonalizeTest(unittest.TestCase):
             plan = p.read(p.collect(self.c) + "/plan.json")
         self.assertEqual((plan["data"], plan["keys"], plan["teacher"]), (f"{self.d}/plain3.json", 1, f"{self.d}/m0/lora_10.pt"))
 
+    def test_model_that_learned_from_pairs_twice_keeps_the_songs_of_the_first(self):
+        p.save(f"{self.d}/plain3.json", p.read(self.c.songs))
+        p.save(f"{self.d}/first/train.json", {"guide": 0.5, "files": f"{self.d}/plain3.json", "heldout": {"0": {"kl": 0.04}}})
+        p.save(f"{self.d}/before/train.json", {"init": f"{self.d}/first/lora_5.pt", "pairs": [9, 1], "heldout": {"0": {"wins": 0.5}}})
+        p.save(f"{self.d}/m0/train.json", {"init": f"{self.d}/before/lora_7.pt", "pairs": [8, 2], "heldout": {"0": {"wins": 0.6}}})
+        _, _, log, _, data = p.in_use(self.c)
+        self.assertEqual((data, log["guide"], log["heldout"]), (f"{self.d}/plain3.json", 0.5, {"0": {"wins": 0.6}}))
+
     def test_models_taught_another_way_of_hearing_are_refused(self):
         p.save(f"{self.d}/m0/train.json", {"songs": 1, "lag": 150})
         with self.assertRaisesRegex(SystemExit, "미지원"):
