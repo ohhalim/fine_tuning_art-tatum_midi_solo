@@ -1,0 +1,183 @@
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "scripts", "dj"), os.path.join(ROOT, "scripts"), os.path.dirname(os.path.abspath(__file__))]
+import rekordbox as r
+import solo as d
+import two_hand as h
+
+try:
+    import torch
+except ImportError:
+    torch = None
+from test_two_hand import Fake
+
+BEAT = 60000 / 126
+
+
+class ChordTest(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(d.chord("F#m7"), (6, frozenset((6, 9, 1, 4)), 6))
+        self.assertEqual(d.chord("Bb"), (10, frozenset((10, 2, 5)), 10))
+        self.assertEqual(d.chord("Dm7/G")[2], 7)
+        self.assertIsNone(d.chord("N"))
+        for bad in ("Hm", "Cfoo", "C/x", "C/Gm"):
+            with self.assertRaises(ValueError):
+                d.chord(bad)
+
+    def test_voicing_holds_the_chord_and_moves_little(self):
+        for name in ("Cmaj7", "F#m7", "Bb7", "Ebm7b5", "Dm7/G", "A5"):
+            v = d.voicing(name)
+            _, pcs, bass = d.chord(name)
+            self.assertEqual(v[0] % 12, bass)
+            self.assertEqual({p % 12 for p in v} | {bass}, set(pcs) | {bass})
+            self.assertTrue(all(41 <= p < 70 for p in v))
+        a = d.voicing("Dm7")
+        b = d.voicing("G7", a)
+        self.assertLess(abs(sum(a[1:]) / len(a[1:]) - sum(b[1:]) / len(b[1:])), 4)
+
+
+class GridTest(unittest.TestCase):
+    def test_steps_follow_the_tempo(self):
+        for bpm, steps in ((126, 4), (90, 6), (174, 4), (75, 8), (60, 8)):
+            g = d.Grid([k * 60000 / bpm for k in range(9)])
+            self.assertEqual(g.steps, steps, bpm)
+
+    def test_near(self):
+        g = d.Grid([k * 500 for k in range(5)])
+        self.assertEqual([g.at[g.near(t)] for t in (0, 60, 70, 490, 1130)], [0, 0, 125, 500, 1125])
+
+
+@unittest.skipIf(torch is None, "torch")
+class SoloTest(unittest.TestCase):
+    def setUp(self):
+        self.beats = [1000 + k * BEAT for k in range(33)]
+        self.grid = d.Grid(self.beats)
+        self.left = d.left_hand([(self.beats[k], self.beats[k + 4], c) for k, c in ((0, "Dm7"), (4, "G7"), (8, "Cmaj7"), (12, "A7"), (16, "Dm7"), (20, "G7"), (24, "Cmaj7"), (28, "Cmaj7"))])
+
+    def run_solo(self, **k):
+        self.m = Fake()
+        return d.solo(self.m, self.grid, self.left, self.beats[0], self.beats[32], **k)
+
+    def test_every_note_is_on_the_grid(self):
+        for seed in range(4):
+            out = self.run_solo(seed=seed)
+            self.assertGreater(len(out), 40)
+            self.assertTrue(all(n[0] in self.grid.at for n in out))
+            self.assertTrue(all(self.beats[0] <= n[0] < self.beats[32] for n in out))
+            self.assertEqual(out, sorted(out, key=lambda n: n[0]))
+            self.assertEqual(len({(n[0], n[2]) for n in out}), len(out))
+
+    def test_context_is_what_sounded(self):
+        """What the model was fed is the chords and its own notes, at the times they sound, in order."""
+        out = self.run_solo(seed=1)
+        seg, notes, kind = 0, [], None
+        for t in self.m.seq[:self.m.n]:
+            if t == "<T>":
+                seg += 1
+            elif isinstance(t, tuple) and t[0] in h.INST:
+                kind = t
+            elif isinstance(t, tuple) and t[0] == "onset":
+                notes.append((seg * h.SEG + t[1], kind[0] == h.INST[1], kind[1]))
+        self.assertEqual([n[0] for n in notes], sorted(n[0] for n in notes))
+        t0 = int(self.beats[0] // 10 * 10)
+        self.assertEqual([(n[0], n[2]) for n in notes if n[1]], [(int((n[0] - t0) // 10 * 10), n[2]) for n in out])
+        heard = [(n[0], n[2]) for n in notes if not n[1]]
+        self.assertEqual(heard, [(int((n[0] - t0) // 10 * 10), n[2]) for n in h.order(self.left)][:len(heard)])
+        self.assertGreaterEqual(len(heard), len(self.left) - 5)
+
+    def test_landing(self):
+        for seed in range(5):
+            out = self.run_solo(seed=seed, land={0, 4, 7}, rest=BEAT)
+            self.assertAlmostEqual(out[-1][0], self.beats[32], places=6)
+            self.assertIn(out[-1][2] % 12, {0, 4, 7})
+            self.assertLess(out[-2][0], self.beats[31])
+
+    def test_goes_on_from_the_player(self):
+        past = [[k * 100, k * 100 + 90, 60 + k % 5, 70, 1] for k in range(9)]
+        out = self.run_solo(past=past)
+        self.assertGreaterEqual(out[0][0], self.beats[0])
+        self.assertEqual([t[1] for t in self.m.seq[:40] if isinstance(t, tuple) and t[0] == h.INST[1]][:9], [n[2] for n in past])
+
+    def test_seed_repeats(self):
+        self.assertEqual(self.run_solo(seed=3), self.run_solo(seed=3))
+        self.assertNotEqual(self.run_solo(seed=3), self.run_solo(seed=4))
+
+    def test_clock(self):
+        """The model's time runs slower; what comes back is on the real grid, and denser."""
+        n = {}
+        for clock in (1.0, 2.0, (1.0, 2.0)):
+            out = d.on_clock(Fake(), self.grid, self.left, self.beats[0], self.beats[32], clock=clock, seed=2, land={0, 4, 7}, rest=BEAT)
+            self.assertTrue(all(x[0] in self.grid.at for x in out))
+            self.assertAlmostEqual(out[-1][0], self.beats[32], places=6)
+            self.assertTrue(all(x[1] > x[0] for x in out))
+            n[clock] = len({x[0] for x in out})
+        self.assertGreater(n[2.0], n[1.0] * 1.2)
+        self.assertLess(n[1.0], n[(1.0, 2.0)])
+
+    def test_slowed_grid_and_back(self):
+        slow = self.grid.slowed((1.0, 2.0), self.beats[0], self.beats[32])
+        for t in (self.beats[0], self.beats[7] + 33, self.beats[31] + 400):
+            self.assertAlmostEqual(slow.moved(self.grid, self.grid.moved(slow, t)), t, places=6)
+        self.assertAlmostEqual((slow.at[-1] - slow.at[0]) / (self.grid.at[-1] - self.grid.at[0]), 1.5, delta=0.03)
+
+    def test_register_curve(self):
+        m = Fake()
+        b = d.shape(m, 0, 1000, low=-6, high=6, centre=63, width=3)
+        first, last = b(0), b(1000)
+        lowest, highest = m.id[("guitar", 60, 60)], m.id[("guitar", 65, 60)]
+        self.assertGreater(first[lowest], first[highest])
+        self.assertGreater(last[highest], last[lowest])
+        self.assertEqual(float(first[m.id["<T>"]]), 0)
+
+    def test_play_times(self):
+        out = d.play_times([[0, 500, 60, 80, 1], [120, 200, 60, 80, 1], [120, 400, 64, 80, 1]], late=10)
+        self.assertEqual(out[0][:2], [10, 125])
+        self.assertEqual(out[2][:2], [130, 410])
+
+
+def tag(kind, head, body):
+    """A section with `head` bytes of header, the first 12 of them the usual ones."""
+    return kind.encode() + struct.pack(">II", head, 12 + len(body)) + body
+
+
+class RekordboxTest(unittest.TestCase):
+    def file(self, *sections):
+        b = b"".join(sections)
+        return b"PMAI" + struct.pack(">II", 28, 28 + len(b)) + bytes(16) + b
+
+    def test_reads_path_grid_and_cues(self):
+        name = "?/노래.mp3\0".encode("utf-16-be")
+        path = tag("PPTH", 16, struct.pack(">I", len(name)) + name)
+        beats = tag("PQTZ", 24, struct.pack(">III", 0, 0x80000, 3) + b"".join(struct.pack(">HHI", 1 + k, 12600, 100 + 476 * k) for k in range(3)))
+        text = "drop\0".encode("utf-16-be")
+        entry = struct.pack(">IBBHII", 1, 1, 0, 1000, 60500, 0xFFFFFFFF) + bytes(12) + struct.pack(">I", len(text)) + text
+        cue = b"PCP2" + struct.pack(">II", 16, 12 + len(entry)) + entry
+        more = tag("PCO2", 20, struct.pack(">IHH", 1, 1, 0) + cue)
+        with tempfile.TemporaryDirectory() as t:
+            with open(os.path.join(t, "ANLZ0000.DAT"), "wb") as f:
+                f.write(self.file(path, beats))
+            with open(os.path.join(t, "ANLZ0000.EXT"), "wb") as f:
+                f.write(self.file(path, more) + b"PWV4\0\0")            # a damaged end
+            got = r.read(t)
+            self.assertEqual(got["path"], "?/노래.mp3")
+            self.assertEqual(got["beats"], [[100, 1, 126.0], [576, 2, 126.0], [1052, 3, 126.0]])
+            self.assertEqual(got["cues"], [{"ms": 60500, "hot": 1, "name": "drop"}])
+            self.assertEqual(r.find("/다른/폴더/노래.mp3", t)["beats"], got["beats"])
+
+    def test_reads_masked_phrases(self):
+        """Mood high, two phrases: the bytes after the count are masked with it."""
+        entries = [(1, 1, 1), (2, 65, 5)]
+        body = struct.pack(">H6xH2xBx", 1, 129, 0) + b"".join(struct.pack(">HHH18x", *e) for e in entries)
+        hidden = bytes(x ^ ((r.MASK[k % 19] + 2) & 255) for k, x in enumerate(body))
+        for raw in (body, hidden):
+            t = b"PSSI" + struct.pack(">IIHHH", 32, 18 + len(raw), 1, 24, 2) + raw
+            self.assertEqual(r.phrases(t, 32), {"mood": 1, "end": 129, "list": [[1, 1], [65, 5]]})
+
+
+if __name__ == "__main__":
+    unittest.main()
