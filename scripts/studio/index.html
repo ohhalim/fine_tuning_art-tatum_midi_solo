@@ -364,7 +364,7 @@ function showPlay(why, bad = true) {
   $('try').hidden = on !== 'off'
   $('bpm').disabled = $('split').disabled = on !== 'off'
   $('tap').hidden = on !== 'on' || !$('bpm').value
-  $('tapsay').textContent = on === 'on' && $('bpm').value ? '이 단추나 맨 왼쪽 건반을 네 번 누르세요. 누를 때 나는 소리가 음악의 박과 겹치면 됩니다.' : $('bpm').value ? '솔로가 이 빠르기의 박에 맞춰 나옵니다.' : '적으면 솔로가 그 곡의 박에 맞춰 나옵니다. 비우면 자유롭게 연주합니다.'
+  $('tapsay').textContent = on === 'on' && $('bpm').value ? '이 단추나 맨 왼쪽 건반을 네 번 누르세요. 누를 때 나는 소리가 음악의 박과 겹치면 됩니다.' : $('bpm').value ? '솔로가 이 빠르기의 박에 맞춰 나옵니다.' : '덱에서 지금 재생되는 빠르기를 적으면 솔로가 그 곡의 박에 맞춰 나옵니다. 비우면 자유롭게 연주합니다.'
   $('now').textContent = why || {off: '', loading: '모델을 준비하는 중입니다.', on: '코드를 치면 솔로가 나옵니다.'}[on]
   $('now').classList.toggle('bad', !!why && bad)
   $('wake').hidden = S.host
