@@ -398,6 +398,36 @@ class LiveSoloTest(unittest.TestCase):
         self.assertGreater(beats, 50)
         self.assertGreater(whole / beats, 0.9)
 
+    def test_a_solo_that_has_climbed_comes_down(self):
+        """Lower notes get likelier while the slow mean is too high, right-hand notes as a whole do not, and starting the context
+        again changes nothing."""
+        temp = "0.8/1/0/0/0/0/0/60/30/0/0/1/1/0/1/"
+        self.assertEqual([s.high_of(t) for t in ("1/1", temp + "78-0.01", temp + "0", temp + "78-0")], [0, (78, 0.01), 0, 0])
+        run = lambda high, notes: (p := s.Plan(Fake(), seed=1, temp=temp + high), p.put([[t, t + 90, v, 60, r] for t, v, r in notes]))[0]
+        line = lambda v, r=1: [(100 * i, v, r) for i in range(100)]
+        for high, notes in (("0", line(65)), ("66-0.05", line(65)), ("61-0.05", line(65, 0)), ("61-0.05", [])):
+            p = run(high, notes)
+            self.assertIs(p.lean(p.logp), p.logp)
+        p = run("61-0.05", line(65))
+        logp = p.logp - p.logp.logsumexp(0)
+        a, b = (torch.softmax(x / 0.8, 0) for x in (logp, p.lean(logp)))
+        self.assertAlmostEqual(float(a[p.rh].sum()), float(b[p.rh].sum()), places=5)
+        self.assertTrue(torch.allclose(a[p.m.lh], b[p.m.lh]))
+        self.assertTrue(bool((b[p.rh].diff() < 0).all()))
+        before, few = p.lean(logp), len(p.ev)
+        with mock.patch.object(s, "CAP", 0):
+            self.assertTrue(p.trim(p.low + 100))
+        p.low = 9900
+        self.assertLess(len(p.ev), few)
+        self.assertTrue(torch.allclose(before, p.lean(logp), atol=1e-3))
+        mean = {}
+        for high in ("0", "61-0.2"):
+            acts = sorted([(k, t + d, 60, 70) for t in range(300, 40000, 500) for k, d in (("on", 0), ("off", 200))], key=lambda x: x[1])
+            out, _ = s.run_virtual(s.Plan(Fake(), seed=2, temp=temp + high), acts, 40, s.call_cost("9.5,12.8,35,37"))
+            mean[high] = sum(x[3] for x in out) / len(out), len(out)
+        self.assertLess(mean["61-0.2"][0], mean["0"][0] - 0.2)
+        self.assertAlmostEqual(mean["61-0.2"][1] / mean["0"][1], 1, delta=0.1)
+
     def test_fewer_chords_away_from_the_left_hand(self):
         """Only chords that do not sound with the left hand lose notes, and only while the left hand is busy."""
         def share(value, every):

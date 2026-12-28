@@ -44,6 +44,7 @@ ROLL_MS = 40         # but the notes of a chord may follow its first one by this
 SILENT = 8000                     # `play` ends the solo after this long without a left hand. Recorded pianists play on for longer 0.8 times an hour, for 3 s
                                   # 4.8 times; a solo cut short is worse than one that goes on for a few bars, so two slow bars (60 a minute) are let through
 AGAIN = 50                        # ms: no hand strikes one key twice so fast (none in 490 recorded windows within 30 ms)
+HIGH_MS, HIGH_FEW = 15000, 40    # Plan.lean: how slowly the mean height forgets, and notes at `high` it begins with
 LOUD = 1.15                       # `play`: see Loud
 BREATH, LONGER = 400, 2000        # it ends at the first gap this long, or this much later: at once would be inside a phrase two times in three
 
@@ -133,6 +134,13 @@ def loud_of(temp, absent=0.0):
     When absent, `play` takes LOUD and everything else 0."""
     t = str(temp).split("/")
     return float(t[14]) if len(t) > 14 else absent
+
+
+def high_of(temp):
+    """Sixteenth value of the temperature string (live only): "78-0.01", see Plan.lean; 0 when absent."""
+    t = str(temp).split("/")
+    top, _, pull = t[15].partition("-") if len(t) > 15 else ("0", "", "")
+    return (float(top), float(pull)) if pull and float(pull) else 0
 
 
 class Loud:
@@ -256,7 +264,7 @@ def temps(x):
     only), the ms within which a planned right-hand note joins a left-hand attack (two_hand.joins), and (offline only) how
     long after the attack it sounds when its pitch is chosen again; sixth (live only): KEEP;
     seventh (live only): how much later than struck the model was taught to hear the left hand (two_hand.delayed);
-    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth and thirteenth: see `chords_of`; fourteenth: see `silent_of`; fifteenth: see `loud_of`.
+    eighth (live only): SNAP, see Live.turn; ninth (live only): HOLD, see Live.due; tenth: see `guide_of`; eleventh: see `phrase_of`; twelfth and thirteenth: see `chords_of`; fourteenth: see `silent_of`; fifteenth: see `loud_of`; sixteenth: see `high_of`.
     The first two may be pairs like "0.7-0.9": over a busy left hand and over held chords, see two_hand.heat."""
     t = [tuple(float(v) for v in a.split("-")) if "-" in a else float(a) for a in str(x).split("/")]
     return t[0], t[1] if len(t) > 1 else max(t[0]) if isinstance(t[0], tuple) else t[0], t[2] if len(t) > 2 else 0.0, *(int(t[k]) if len(t) > k else v for k, v in ((3, 0), (4, 0), (5, KEEP), (6, 0), (7, 0), (8, 0)))
@@ -288,6 +296,9 @@ class Plan:
         self.m, (self.temp, self.otemp, _, self.join, _, self.keep, self.lag, self.snap, self.hold) = model, temps(temp)
         self.phrase, self.chords, self.silent = phrase_of(temp), chords_of(temp), silent_of(temp, silent)
         self.gen, self.seed = model.torch.Generator().manual_seed(seed), seed
+        self.high, self.past = high_of(temp), (0.0, 0.0, 0)          # see lean
+        self.rh = model.torch.tensor(model.rh)
+        self.pitch = model.torch.tensor([float(model.vocab[i][1]) for i in model.rh])
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
@@ -344,6 +355,34 @@ class Plan:
     def warm(self, temp):
         return h.heat(temp, (e[0][0] for e in reversed(self.ev) if not e[0][4]), self.low)
 
+    def above(self, now, notes, past):
+        """Right-hand notes summed up: how far each lies above `high`, and how many there are, weighed by exp(-age / HIGH_MS)."""
+        far, n, at = past
+        fade = math.exp(-max(0, now - at) / HIGH_MS)
+        far, n = far * fade, n * fade
+        for x in notes:
+            if x[4]:
+                w = math.exp(-max(0, now - x[0]) / HIGH_MS)
+                far, n = far + w * (x[2] - self.high[0]), n + w
+        return far, n, now
+
+    def lean(self, logp):
+        """The solo climbs in a long performance: after a minute it lay five semitones higher than one begun there, a third of
+        them above any recorded pianist's (TWO_HAND_OVERFIT.md, 127), because each new note goes on from the last ones. Once the
+        right hand has been above `high` for a while (a slow mean over more than what the model still sees), lower notes become
+        likelier, by `pull` for each semitone down and each semitone the mean is too high. How likely a right-hand note is at
+        all stays the same."""
+        if not self.high:
+            return logp
+        far, n, _ = self.above(self.low, [e[0] for e in self.ev], self.past)
+        if far <= 0:
+            return logp
+        temp, out = self.warm(self.temp), logp.clone()
+        old = logp[self.rh] / temp
+        new = old - self.high[1] * far / (n + HIGH_FEW) * self.pitch
+        out[self.rh] = (new + old.logsumexp(0) - new.logsumexp(0)) * temp
+        return out
+
     def step(self, until, floor=0, emit=None, chord=None):
         """One more right-hand note, or None once the plan reaches `until`. Nothing is planned before `floor`.
         `emit` gets the note as soon as its time and pitch are known; its end is filled in two calls later. When it answers
@@ -381,7 +420,7 @@ class Plan:
             lo = max(0, -(-(self.low - seg0) // 10) * 10)
             if lo < S:
                 prev = self.ev[-1][0][0] if self.ev else seg0
-                tok, s, _ = h.next_event(m.torch, m, self.logp, self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
+                tok, s, _ = h.next_event(m.torch, m, self.lean(self.logp), self.start, self.onset, min(lo, max(0, (prev - seg0) // 10 * 10)), lo,
                                          self.gen, self.warm(self.temp), 4, self.warm(self.otemp), None if self.chord is None else self.chord - seg0)
                 s, self.open = None if s is None else s + seg0, None
         if s is None or tok is None:                # nothing in the rest of this segment
@@ -426,6 +465,8 @@ class Plan:
         if self.m.n < CAP:
             return False
         notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
+        if self.high:
+            self.past = self.above(now, [e[0] for e in self.ev if e[0][0] < now - KEEP_MS], self.past)
         low = self.low
         self.rebuild(notes, min([n[0] for n in notes] + [now]) // 10 * 10)
         self.low = max(self.low, low)
