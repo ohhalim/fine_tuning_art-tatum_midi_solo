@@ -3,7 +3,7 @@
   server.py [port]
 
 It starts the sound program (host.swift: Serum and the MIDI wiring), starts and stops live_solo.py through play.sh, keeps sounds,
-dropped MIDI files and models under <two_hand>/studio, and runs train.py. Standard library only.
+dropped MIDI files and models under <two_hand>/studio, and runs train.py. dj.py is the page for the drop of a track. Standard library only.
 
 Any page open in the browser can send requests to a local port. So requests must name this address as their host, and those that do
 something must carry the header X-Studio, which a foreign page cannot add without asking this server first; it never agrees.
@@ -24,6 +24,8 @@ import time
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
+
+import dj
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.environ.get("STUDIO_ROOT", "/Users/ohhalim/git_box/two_hand")
@@ -240,6 +242,7 @@ class Studio:
         self.play, self.state, self.said, self.likes, self.down = None, "off", [], 0, set()
         self.stopping, self.lonely = False, 0          # stopping: the player ended it; lonely: since when no page is open
         self.job, self.training, self.waiting, self.held = None, {}, [], []           # waiting: what is paused for the training or by a performance
+        self.dj = dj.Desk(self, sys.modules[__name__])
 
     def keep(self):
         save(f"{BOX}/settings.json", self.set)
@@ -368,6 +371,9 @@ class Studio:
             if self.job and self.job.poll() is None:                     # both on one GPU would make the answers late
                 self.waiting.append(Paused(self.job.pid))
                 self.pages.tell(event="training", **self.training, paused=True)
+            if self.dj.solo_job():
+                self.waiting.append(Paused(self.dj.solo_job().pid))
+                self.dj.rest(True)
             self.said, self.likes, self.set["model"], self.state, self.stopping = [], 0, model, "loading", False
             self.keep()
             self.play = subprocess.Popen(["/bin/bash", os.environ.get("STUDIO_PLAY", f"{ROOT}/play.sh"), "web", str(LONGEST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -398,11 +404,16 @@ class Studio:
         # one that ended by itself has said why on its last lines
         why = "" if self.stopping else next((x for x in reversed(self.said) if not x.startswith("notes ")), "")
         self.pages.tell(event="play", state="off", why=why, problem=bool(p.returncode))
-        if self.job and self.job.poll() is None:
+        job = self.dj.solo_job()
+        if job:
+            self.dj.rest(False)
+        elif self.job and self.job.poll() is None:
+            job = self.job
             self.pages.tell(event="training", **self.training)
+        if job:
             time.sleep(2.5)                                              # play.sh lets go within a second what it had stopped
             with self.lock:
-                if self.state == "off" and self.job.poll() is None:
+                if self.state == "off" and job.poll() is None:
                     self.night()
 
     def end(self):
@@ -470,6 +481,14 @@ class Studio:
         if m and m[2] not in ("play", "studio") and running(int(m[1])):
             self.held.append(Paused(int(m[1])))
 
+    def morning(self):
+        """The training or the solos are done. Under `lock`."""
+        if self.state == "off":
+            while self.held:
+                self.held.pop().go()
+        else:                                                            # not beside a performance: `follow` lets it go
+            self.waiting, self.held = self.waiting + self.held, []
+
     def liked(self):
         """How many solos of all performances were marked as liked."""
         out = 0
@@ -482,6 +501,8 @@ class Studio:
         with self.lock:
             if self.job and self.job.poll() is None:
                 raise Wrong("이미 학습 중입니다.")
+            if self.dj.solo_job():
+                raise Wrong("디제잉 화면에서 솔로를 만드는 중입니다. 끝난 뒤에 시작해 주세요.")
             name = clean(name, "모델 이름")
             known = {a["name"] for a in read(f"{BOX}/artists.json", [])}
             if not set(artists) <= known:
@@ -517,11 +538,7 @@ class Studio:
                 self.pages.tell(event="training", **self.training)
         code = p.wait()
         with self.lock:
-            if self.state == "off":
-                while self.held:
-                    self.held.pop().go()
-            else:                                                        # not beside a performance: `follow` lets it go
-                self.waiting, self.held = self.waiting + self.held, []
+            self.morning()
         if code:
             time.sleep(0.2)
             said = [x.strip() for x in errors if x.strip()]
@@ -547,14 +564,16 @@ class Studio:
     def close(self):
         self.end()
         self.halt()
+        self.dj.halt()
         self.remember()
         self.host.close()
         for x in self.waiting + self.held:
             x.go()
-        if self.job and (read_text(f"{LOCK}/owner") or "").startswith(f"pid {self.job.pid} "):      # the thread that holds it ends with this program
-            with contextlib.suppress(OSError):
-                os.remove(f"{LOCK}/owner")
-                os.rmdir(LOCK)
+        for job in (self.job, self.dj.job):
+            if job and (read_text(f"{LOCK}/owner") or "").startswith(f"pid {job.pid} "):            # the thread that holds it ends with this program
+                with contextlib.suppress(OSError):
+                    os.remove(f"{LOCK}/owner")
+                    os.rmdir(LOCK)
 
 
 def read_text(path):
@@ -565,6 +584,7 @@ def read_text(path):
         return None
 
 
+PAGES = {"/": "index.html", "/dj": "dj.html"}
 HOST_WORDS = {"window": ("part", "open"), "set": ("part", "name", "value"), "values": ("part", "names"), "volume": ("part", "value"), "levels": (), "quiet": (), "hear": ("part", "keys")}
 
 
@@ -597,8 +617,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         s, u = self.studio, urlparse(self.path)
         try:
-            if u.path == "/":
-                with open(f"{HERE}/index.html", "rb") as f:
+            if u.path in PAGES:
+                with open(f"{HERE}/{PAGES[u.path]}", "rb") as f:
                     self.answer(f.read(), kind="text/html")
             elif u.path == "/api/state":
                 self.answer(s.look_at())
@@ -607,14 +627,16 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/artists":
                 self.answer(read(f"{BOX}/artists.json", []))
             elif u.path == "/api/events":
-                self.events()
+                self.events(s.pages)
+            elif u.path == "/api/dj" or u.path.startswith("/api/dj/"):
+                s.dj.get(self, u)
             else:
                 self.answer({"error": "없는 주소"}, 404)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
 
-    def events(self):
-        q = self.studio.pages.add()
+    def events(self, pages):
+        q = pages.add()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -630,7 +652,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b": still here\n\n")
                 self.wfile.flush()
         finally:
-            self.studio.pages.drop(q)
+            pages.drop(q)
             self.studio.left_alone()
             self.close_connection = True
 
@@ -664,6 +686,8 @@ class Handler(BaseHTTPRequestHandler):
                 s.set["keyboard"] = str(x["name"])
                 s.keep()
                 out = s.host.ask(cmd="keyboard", name=s.set["keyboard"])
+            elif what.startswith("dj/"):
+                out = s.dj.post(what[3:], x)
             else:
                 do = {"sound/start": lambda: s.sound(), "instrument": lambda: s.instrument(x["part"], x["kind"]), "sound/load": lambda: s.load_sound(x["part"], x["id"]),
                       "sound/save": lambda: s.save_sound(x["part"], x["name"]), "play": lambda: s.begin(x.get("model", "")), "stop": lambda: s.end(), "like": lambda: s.like(),
@@ -685,6 +709,10 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads, allow_reuse_address = True, True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):               # an audio element drops its connection at every jump
+            super().handle_error(request, client_address)
 
 
 def main(port=8377):

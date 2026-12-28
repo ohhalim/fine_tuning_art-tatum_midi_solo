@@ -88,7 +88,7 @@ def volume_of(sound):
 def dynamics(notes, volume, per=0.14):
     """Most sounds of Serum are as loud however hard a key is struck. So the master volume follows the velocity: `per` dB for one step
     of it, moved at each onset. `volume`: the knob as the sound has it. The knob's gain is its third power (42 % reads -22.4 dB)."""
-    if not notes:
+    if not notes or not per:
         return []
     mean, at = sum(n[3] for n in notes) / len(notes), {}
     for a, _, _, v in notes:
