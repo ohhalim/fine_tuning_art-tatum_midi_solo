@@ -28,6 +28,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 import dj
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.dirname(HERE))
+import live_solo  # noqa: E402
 ROOT = os.environ.get("STUDIO_ROOT", "/Users/ohhalim/git_box/two_hand")
 BOX, LOCK = f"{ROOT}/studio", os.environ.get("GPU_LOCK", "/Users/ohhalim/git_box/.gpu_lock")
 SESSIONS = os.environ.get("STUDIO_SESSIONS", "/Users/ohhalim/git_box/live_solo_sessions")
@@ -417,7 +419,7 @@ class Studio:
                 self.waiting.pop().go()
         # one that ended by itself has said why on its last lines
         why = "" if self.stopping else next((x for x in reversed(self.said) if not x.startswith("notes ")), "")
-        self.pages.tell(event="play", state="off", why=why, problem=bool(p.returncode))
+        self.pages.tell(event="play", state="off", why=why, problem=bool(p.returncode), soloed=self.soloed())
         job = self.dj.solo_job()
         if job:
             self.dj.rest(False)
@@ -511,7 +513,15 @@ class Studio:
                 out += len((read(f"{SESSIONS}/{f}", {}) or {}).get("marks", []))
         return out
 
-    def learn(self, name, artists, use_files, use_liked=False):
+    def soloed(self):
+        """Minutes of the player's own solos, with a split between the model's and the player's keys, that are long enough to learn from."""
+        out = 0
+        for f, d in live_solo.sessions(SESSIONS):
+            with contextlib.suppress(KeyError, TypeError, IndexError):
+                out += sum(x[-1][0] - x[0][0] for x in live_solo.turns(d)) / d.get("pace", 1)          # as long as it took to play
+        return round(out / 60000, 1)
+
+    def learn(self, name, artists, use_files, use_liked=False, use_solos=False):
         with self.lock:
             if self.job and self.job.poll() is None:
                 raise Wrong("이미 학습 중입니다.")
@@ -522,14 +532,14 @@ class Studio:
             if not set(artists) <= known:
                 raise Wrong("자료에 없는 피아니스트입니다.")
             files = [f"{BOX}/uploads/{f}" for f in self.uploads().get("files", [])] if use_files else []
-            if not artists and not files and not use_liked:
+            if not artists and not files and not use_liked and not use_solos:
                 raise Wrong("피아니스트를 고르거나 MIDI 파일을 넣어 주세요.")
             folder = f"{BOX}/models/" + re.sub(r"\s+", "_", name)       # no spaces: a line of the check's job list is split at them
             if os.path.exists(f"{folder}/model.json"):
                 raise Wrong("같은 이름의 모델이 있습니다. 다른 이름을 적어 주세요.")
             with open(f"{ROOT}/best.txt") as f:
                 start = f.read().strip()
-            save(f"{folder}/job.json", {"name": name, "folder": folder, "artists": artists, "files": files, "liked": SESSIONS if use_liked else "", "start": start})
+            save(f"{folder}/job.json", {"name": name, "folder": folder, "artists": artists, "files": files, "liked": SESSIONS if use_liked else "", "solos": SESSIONS if use_solos else "", "start": start})
             self.night()
             self.training = {"name": name, "step": "시작", "part": 0.0, "since": time.time(), "log": []}
             self.job = subprocess.Popen([PY, "-u", "-W", "ignore", f"{HERE}/train.py", f"{folder}/job.json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -573,7 +583,7 @@ class Studio:
 
     def look_at(self):
         return {"state": self.state, "host": self.host.alive(), "keyboards": self.host.keyboards, "set": self.set, "models": [{k: v for k, v in m.items() if k != "path"} for m in self.models()],
-                "instruments": [{"id": k, "name": v[0]} for k, v in INSTRUMENTS.items()], "training": self.training, "uploads": self.uploads(), "said": self.said[-6:], "likes": self.likes, "liked": self.liked(), "problem": self.problem}
+                "instruments": [{"id": k, "name": v[0]} for k, v in INSTRUMENTS.items()], "training": self.training, "uploads": self.uploads(), "said": self.said[-6:], "likes": self.likes, "liked": self.liked(), "soloed": self.soloed(), "problem": self.problem}
 
     def close(self):
         self.end()
@@ -706,7 +716,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 do = {"sound/start": lambda: s.sound(), "instrument": lambda: s.instrument(x["part"], x["kind"]), "sound/load": lambda: s.load_sound(x["part"], x["id"]),
                       "sound/save": lambda: s.save_sound(x["part"], x["name"]), "play": lambda: s.begin(x.get("model", ""), x.get("bpm"), x.get("split")), "stop": lambda: s.end(), "like": lambda: s.like(),
-                      "learn": lambda: s.learn(x["name"], list(x["artists"]), bool(x["files"]), bool(x.get("liked"))), "learn/stop": lambda: s.halt(), "forget": lambda: s.forget(x["name"]),
+                      "learn": lambda: s.learn(x["name"], list(x["artists"]), bool(x["files"]), bool(x.get("liked")), bool(x.get("solos"))), "learn/stop": lambda: s.halt(), "forget": lambda: s.forget(x["name"]),
                       "quit": lambda: threading.Thread(target=self.server.shutdown).start()}.get(what)
                 if not do:
                     return self.answer({"error": "없는 주소"}, 404)

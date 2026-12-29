@@ -235,6 +235,15 @@ class StudioTest(unittest.TestCase):
             write(f"{TMP}/sessions/b.json", "broken")
             self.assertEqual(self.ask("/api/state")[1]["liked"], 2)
 
+    def test_own_solos_are_counted_in_minutes(self):
+        keys = [a for t in range(0, 30000, 250) for a in (["on", t, 74, 60], ["off", t + 200, 74, 0])] + [["on", 0, 48, 60], ["off", 30000, 48, 0]]
+        with mock.patch.object(server, "SESSIONS", f"{TMP}/solos"):
+            self.assertEqual(self.ask("/api/state")[1]["soloed"], 0)
+            for name, x in (("a", {"left": keys, "right": [], "split": 72}), ("b", {"left": keys, "right": []}), ("c", {"left": [["on"]], "split": 72}), ("d", {"left": keys, "right": [], "split": 72})):
+                write(f"{TMP}/solos/{name}.json", json.dumps(x))
+            write(f"{TMP}/solos/e.json", "broken")
+            self.assertEqual(self.ask("/api/state")[1]["soloed"], 1.0)
+
     def test_quitting_lets_an_experiment_go_on(self):
         night = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(lambda: (night.kill(), night.wait()))
@@ -313,6 +322,19 @@ class LessonsTest(unittest.TestCase):
         with mock.patch.object(self.t.p, "NEED", 1):
             plan = self.lessons([], "sessions")
         self.assertEqual((len(plan["train"]), plan["test"][0][:9]), (3, "own liked"))
+
+    def test_own_solos(self):
+        x = [[150 * k, 150 * k + 140, 40 + k % 40, 60, int(k % 4 > 0)] for k in range(200)]
+        with mock.patch.object(self.t.s, "sessions", lambda folder: [(f"s{i}", {}) for i in range(4)]), mock.patch.object(self.t.s, "turns", mock.Mock(return_value=[x])) as turns:
+            job = {"name": "x", "folder": self.dir, "artists": ["A"], "files": [], "minutes": 12, "start": "now", "solos": "sessions"}
+            self.t.lessons(job)
+            self.assertEqual(sum(t.startswith("own solo") for t in self.saved["plan.json"]["train"]), 4)
+            self.assertTrue(turns.call_args.kwargs["marked"])                                   # nothing else learns the marked ones
+            self.t.lessons({**job, "liked": "sessions"})
+            self.assertFalse(turns.call_args.kwargs["marked"])
+            with mock.patch.object(self.t.p, "NEED", 1):
+                self.t.lessons({**job, "artists": []})
+        self.assertEqual((len(self.saved["plan.json"]["train"]), self.saved["plan.json"]["test"][0][:8]), (3, "own solo"))
 
     def test_too_little(self):
         for artists, need in ((["A"], 10 ** 6), (["Nobody"], 1), ([], 1)):

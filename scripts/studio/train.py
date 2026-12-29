@@ -1,6 +1,6 @@
 """A model from chosen playing, for the studio page (docs/STUDIO.md).
 
-  train.py <job.json>      {"name", "folder", "artists": [names], "files": [.mid files], "liked": folder of performances, "minutes": per pianist, "start": weights}
+  train.py <job.json>      {"name", "folder", "artists": [names], "files": [.mid files], "liked": folder of performances, "solos": the same for the player's own solos, "minutes": per pianist, "start": weights}
   train.py index <out>     the pianists of all.json with their songs and minutes
   train.py look <.mid>...  what each recording holds and whether it can be used
 
@@ -123,6 +123,11 @@ def lessons(job):
             s.liked(job["liked"], f"{job['folder']}/liked.json")
         liked = [{**x, "title": f"own liked {x['title']}"} for x in p.read(f"{job['folder']}/liked.json")]
         tell(info=f"마음에 든 솔로: {len(liked)}개, {sum(map(length, liked)):.1f}분")
+    turns = []
+    if job.get("solos"):                                     # what was marked is not learned twice
+        turns = [{"title": f"own solo {f} {x[0][0]}", "artist": "me", "notes": x} for f, d in s.sessions(job["solos"]) for x in s.turns(d, marked=not liked)]
+        tell(info=f"내가 친 솔로: {len(turns)}번, {sum(map(length, turns)):.1f}분")
+        liked = liked + turns
     # "own" in front: two_hand.load_songs keeps every title that begins like a held-out song out of training
     chosen = [{"title": f"own {i} {x['title']}", "artist": "me", "notes": x["notes"]} for i, x in enumerate(chosen + mine)]
     if len(chosen) == 1 or not chosen and not liked:

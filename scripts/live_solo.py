@@ -987,6 +987,39 @@ def liked(folder, out_json):
     print("sessions marked", marks_all, "times;", len(songs), "stretches,", sum(len(s["notes"]) for s in songs), "notes")
 
 
+OWN_MS = 10000                      # ms of music: a shorter turn can leave training without a loss (personalize.SHORT)
+OWN_REST = 2000                       # ms: after a longer rest the model has long taken over, and the silence is no phrasing of the player's
+
+
+def turns(d, marked=True):
+    """The player's own solos of one performance with a split, each with the chords that sound under it. The model's notes are left out: it
+    rests while the player solos. `marked`: also those that `liked` takes."""
+    if d.get("split", 128) >= 128 or not d.get("left"):
+        return []
+    k, notes = d.get("pace", 1), notes_of(d["left"], max(a[1] for a in d["left"]))
+    out, own = [], sorted(n for n in notes if n[2] >= d["split"])
+    for n in own:
+        if out and n[0] - max(x[1] for x in out[-1]) <= OWN_REST * k:
+            out[-1].append(n)
+        else:
+            out.append([n])
+    out = [(x, x[0][0], x[-1][0]) for x in out if len(x) >= 10 and x[-1][0] - x[0][0] >= OWN_MS]
+    if not marked:
+        out = [x for x in out if not any(x[1] < m and x[2] > m - (LIKED_MS + 4000) * k for m in d.get("marks", []))]
+    songs = [h.order([[*n[:4], 1] for n in x] + [n for n in notes if n[2] < d["split"] and n[1] > a and n[0] <= b]) for x, a, b in out]
+    return [x for x in songs if not all(n[4] for n in x)]
+
+
+def sessions(folder):
+    """(name, performance) of every one that can be read."""
+    for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if f.endswith(".json"):
+            with contextlib.suppress(ValueError, OSError), open(os.path.join(folder, f)) as g:
+                d = json.load(g)
+                if isinstance(d, dict):
+                    yield f[:-5], d
+
+
 class Echo:
     """FL Studio sends the solo back through the selected MIDI Out channel, up to an audio buffer later (4096 samples: 93 ms).
     A key is taken for a returned note only if it has the pitch and the velocity of a note sent at most `ms` ago that has not

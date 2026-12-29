@@ -175,6 +175,7 @@ progress { width: 100%; height: 8px; accent-color: var(--left); }
         <div class="drop" id="drop">내 MIDI 파일을 여기에 끌어다 놓거나 <button id="choose">파일 고르기</button><input type="file" id="file" accept=".mid,.midi" multiple hidden></div>
         <div class="files" id="files"></div>
         <label id="mineline" hidden><input type="checkbox" id="mine"> 연주하며 표시한 마음에 든 솔로 <span id="minecount" class="num"></span>개도 배우기</label>
+        <label id="sololine" hidden><input type="checkbox" id="solos"> 번갈아 솔로에서 내가 친 솔로 <span id="solominutes" class="num"></span>분도 배우기 <span class="soft">(다 합쳐 30분부터 권장)</span></label>
         <div class="row">
           <input type="text" id="modelname" class="grow" maxlength="40" placeholder="새 모델 이름" aria-label="새 모델 이름">
           <button id="train">학습 시작</button>
@@ -497,6 +498,7 @@ $('person').oninput = showPeople
 function showFiles(x) {
   S.uploads = x
   $('mineline').hidden = !S.liked; $('minecount').textContent = S.liked
+  $('sololine').hidden = !S.soloed; $('solominutes').textContent = S.soloed
   const bad = (x.recordings || []).filter(r => !r.ok)
   $('files').replaceChildren(...(x.files || []).map(f => { const b = el('button', {textContent: '빼기'}); b.onclick = act(async () => showFiles(await api('forget', {name: f}))); return el('div', {}, el('span', {textContent: f}), b) }),
     ...((x.recordings || []).length ? [el('span', {className: 'soft', textContent: `쓸 수 있는 녹음 ${x.recordings.length - bad.length}개, ${x.recordings.reduce((a, r) => a + r.minutes, 0).toFixed(1)}분`})] : []),
@@ -514,7 +516,7 @@ $('drop').ondragover = ev => { ev.preventDefault(); $('drop').classList.add('ove
 $('drop').ondragleave = () => $('drop').classList.remove('over')
 $('drop').ondrop = ev => { ev.preventDefault(); $('drop').classList.remove('over'); send([...ev.dataTransfer.files]) }
 addEventListener('dragover', ev => ev.preventDefault()); addEventListener('drop', ev => ev.preventDefault())       // beside the box: do not leave the page
-$('train').onclick = act(async () => { await api('learn', {name: $('modelname').value, artists: [...chosen], files: (S.uploads.recordings || []).some(r => r.ok), liked: S.liked > 0 && $('mine').checked}); named = false })
+$('train').onclick = act(async () => { await api('learn', {name: $('modelname').value, artists: [...chosen], files: (S.uploads.recordings || []).some(r => r.ok), liked: S.liked > 0 && $('mine').checked, solos: S.soloed > 0 && $('solos').checked}); named = false })
 $('tstop').onclick = act(() => api('learn/stop', {}))
 function showTraining(t) {
   S.training = t
@@ -538,7 +540,7 @@ function listen() {
   es.onmessage = act(async m => {
     for (const x of JSON.parse(m.data)) {
       if (x.event === 'note') sounded(x)
-      else if (x.event === 'play') { S.state = x.state; if (x.state === 'off') stopPad(); showPlay(x.why, x.problem); if (x.state === 'off') { S.liked += S.likes; showFiles(S.uploads) } }
+      else if (x.event === 'play') { S.state = x.state; if (x.state === 'off') stopPad(); showPlay(x.why, x.problem); if (x.state === 'off') { S.liked += S.likes; S.soloed = x.soloed; showFiles(S.uploads) } }
       else if (x.event === 'host') { S.host = x.alive; showPlay(); if (x.alive) showSound() }
       else if (x.event === 'keyboards') { S.keyboards = x; showKeyboards() }
       else if (x.event === 'training') showTraining(x)

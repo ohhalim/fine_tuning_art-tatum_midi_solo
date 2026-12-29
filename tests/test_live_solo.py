@@ -476,6 +476,21 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual({n[1] - n[0] for n in a if not n[4]}, {400})
         self.assertEqual(a, h.order(a))
 
+    def test_the_players_own_solos_are_taken_without_the_models(self):
+        def key(t, p, n=200):
+            return [("on", t, p, 60), ("off", t + n, p, 0)]
+        left = [a for t in range(0, 60000, 2000) for a in key(t, 48, 1900)]
+        own = [a for a, b in ((1000, 13000), (14500, 16000), (30000, 34000), (45000, 58000)) for t in range(a, b, 250) for a in key(t, 72 + t // 250 % 5)]
+        d = {"left": sorted(left + own, key=lambda a: a[1]), "right": [[t, t, t + 100, 90, 70, 1] for t in range(17000, 45000, 200)], "marks": [50000], "split": 72, "pace": 1}
+        a, b = s.turns(d)                                                                       # a rest of 1.5 s is the player's; four seconds of solo are too short
+        self.assertEqual([(x[0][0], x[-1][0]) for x in (a, b)], [(0, 15750), (44000, 57750)])   # with the chord that sounds at its start
+        self.assertEqual([sum(n[4] for n in x) for x in (a, b)], [54, 52])
+        self.assertTrue(all((n[2] >= 72) == n[4] and n[2] != 90 for x in (a, b) for n in x))
+        self.assertEqual(s.turns(d, marked=False), [a])                                         # the other was marked, and `liked` takes it
+        self.assertEqual((s.turns({**d, "split": 128}), s.turns({**d, "left": []}), s.turns({"left": left})), ([], [], []))
+        self.assertEqual(s.turns({**d, "left": own}), [])                                       # no chords under it
+        self.assertEqual(len(s.turns({**d, "pace": 2})), 2)
+
     def test_liked_uses_the_place_in_the_music_and_no_music_twice(self):
         left = [a for t in range(0, 60000, 500) for a in (("on", t, 48, 60), ("off", t + 300, 48, 0))]
         right = [[t + 90, t, t + 100, 72 + t // 250 % 5, 70, 1] for t in range(0, 60000, 250)]                  # sounds 90 ms late
