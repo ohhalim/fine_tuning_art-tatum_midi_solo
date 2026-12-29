@@ -190,6 +190,19 @@ def mixed(songs, liked, share=SHARE):
     return songs * k + liked * n, n * b / (n * b + k * a)
 
 
+def compared(c, first):
+    """Models of other pianists that whose.py compares the player's with, taught from `first` like it. What is missing here is to be installed,
+    and is found before anything is learned. It does not say that the recordings tell nothing."""
+    folder, start = f"{c.root}/others", ""
+    if os.path.exists(f"{folder}/start.txt"):
+        with open(f"{folder}/start.txt") as f:
+            start = f.read().strip()
+    files = sorted(f for f in os.listdir(folder) if f.endswith(".pt")) if start else []
+    if len(files) < 2 or os.path.realpath(start) != os.path.realpath(first):
+        raise SystemExit(f"본인 확인에 쓸 비교 모델이 준비되지 않음: {folder}에 {first}에서 배운 다른 피아니스트의 어댑터(.pt) 둘 이상과 그 경로를 적은 start.txt 필요")
+    return {f[:-3]: f"{folder}/{f}" for f in files}
+
+
 def collect(c, trial=False):
     """Prepares the folder of this attempt and returns it. Stops when there is too little to learn from."""
     old, lora, log, prev, data = in_use(c)
@@ -288,8 +301,17 @@ def gpu(lock):
 def step(log, *args):
     """One script in its own process, so that its memory is given back. The parent dying takes it along (see main)."""
     with open(log, "a") as f:
-        r = subprocess.run([sys.executable, "-u", "-W", "ignore", *map(str, args)], cwd=os.path.dirname(HERE), stdout=f, stderr=subprocess.STDOUT)
-    if r.returncode:
+        q = subprocess.Popen([sys.executable, "-u", "-W", "ignore", *map(str, args)], cwd=os.path.dirname(HERE), stdout=f, stderr=subprocess.STDOUT)
+        try:
+            q.wait()
+        except BaseException:                                                # asked first, not killed: it may have a step of its own to stop
+            q.terminate()
+            try:
+                q.wait(10)
+            except subprocess.TimeoutExpired:
+                q.kill()
+            raise
+    if q.returncode:
         raise SystemExit(f"단계 실패({os.path.basename(str(args[0]))} {args[1]}). 기록: {log}")
 
 
@@ -304,6 +326,12 @@ class Real:
 
     def merge(self, run, lora, out):
         step(f"{run}/merge.log", "scripts/live_solo.py", "merge", BASE, lora, f"{ARIA}/aria", out)
+
+    def ready(self, c, first):
+        compared(c, first)
+
+    def whose(self, run):
+        step(f"{run}/whose.log", "scripts/whose.py", "inside", f"{run}/whose.json")
 
     def gen(self, run, weights, songs, out, seed):
         """In real time, as when playing. A clock that counts calls was too kind (sections 68-70). A solo made in advance has no
@@ -328,6 +356,12 @@ class Dry:
 
     def merge(self, run, lora, out):
         put(out, "stand-in")
+
+    def ready(self, c, first):
+        pass
+
+    def whose(self, run):
+        save(f"{run}/whose.json", {"pass": None, "why": "모델 없이 흐름만 확인"})
 
     def gen(self, run, weights, songs, out, seed):
         rows = []
@@ -507,6 +541,9 @@ def personalize(c, r, trial=False):
         print("이미 끝난 시도이며 지금은 기존 모델 사용 중. 표시나 녹음이 늘거나 사용 모델이 바뀌면 새로 학습. 아래는 그때의 결과")
         return show(run)
     p = read(f"{run}/plan.json")
+    takes = not trial and any((read(c.own) or {}).get(k) for k in ("train", "test"))      # the recordings of `trial` are by several pianists
+    if takes:
+        r.ready(c, p["teacher"])
     with gpu(c.lock):
         if str(p["updates"]) not in (read(f"{run}/train.json") or {}).get("heldout", {}):        # written after the last adapter
             print(f"학습 {p['updates']}회", flush=True)
@@ -518,7 +555,13 @@ def personalize(c, r, trial=False):
             r.ce(run)
         rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start["true_lh"]["rh"], "ce_new": now["true_lh"]["rh"], "ce_limit": top,
                "lean_old": lean(start), "lean_new": lean(now), "lean_limit": low, "kept": kept, "move": move(read(f"{run}/ce.json")), "judge": {}}
-        if kept:                                                                 # a model that fails here is not worth an hour
+        if kept and takes:
+            if not read(f"{run}/whose.json"):
+                print("녹음을 나눠 빼며 본인을 배웠는지 확인, 약 35분", flush=True)
+                r.whose(run)
+            rep["me"] = read(f"{run}/whose.json")
+        mine = (rep.get("me") or {}).get("pass") is not False                    # None: there was no telling
+        if kept and mine:                                                        # a model that fails here is not worth an hour
             if not os.path.exists(merged):
                 print("가중치 합치기", flush=True)
                 r.merge(run, f"{run}/lora_{n}.pt", merged + ".part")
@@ -540,7 +583,7 @@ def personalize(c, r, trial=False):
                 if rep["judge"][who]["refused"] > LATE:                         # the new model is no slower than the old one: something else was running
                     os.rename(folder, f"{folder}.{time.time_ns()}")
                     raise SystemExit(f"늦어서 뺀 음 {rep['judge'][who]['refused']:.1%}. 다른 작업의 방해로 보고 이번 채점을 버림. 다른 작업이 없을 때 같은 명령으로 다시 실행")
-    rep["pass"] = kept and passed(rep["judge"]["new"])
+    rep["pass"] = kept and mine and passed(rep["judge"]["new"])
     rep["result"] = "시험 실행이라 교체하지 않음" if trial else "조건 미달, 기존 모델 유지" if not rep["pass"] else \
         "새 모델로 교체. 되돌리기: personalize.sh undo" if adopt(c, p["old"], merged) else CHANGED
     if not trial and not rep["pass"] and rep["judge"]:                           # the player may still like it: play.sh new
@@ -571,6 +614,12 @@ def show(run):
             print(f"  {name} {m['n']}개: {m['mean']:+.3f}" + (f" ± {m['err']:.3f}" if m["n"] > 1 else ""))
     if r["move"]["liked"]["n"]:
         print("  표시한 쪽으로 이동:", {None: "표본 부족(각 5개 필요)", True: "확인", False: "확인되지 않음"}[r["move"]["moved"]])
+    if r.get("me"):
+        if r["me"]["pass"] is None:
+            print("본인을 배웠는지 확인하지 못함:", r["me"]["why"])
+        else:
+            import whose
+            whose.say(r["me"])
     print("결과:", r["result"], flush=True)
 
 
@@ -650,10 +699,14 @@ def dry():
     print("흐름 점검 끝. 위 숫자는 모델 없이 만든 값이며 best.txt와 연주 기록은 그대로")
 
 
-def main(mode="run", *a):
+def tidy():
     for x in (signal.SIGTERM, signal.SIGHUP):                            # leave through `finally`: stop the child, free the lock
         if signal.getsignal(x) != signal.SIG_IGN:                        # nohup
             signal.signal(x, lambda *_: sys.exit("중단됨. 같은 명령으로 이어서 실행"))
+
+
+def main(mode="run", *a):
+    tidy()
     try:
         {"run": lambda: personalize(Place(), Real()), "undo": lambda: undo(Place()), "dry": dry, "train": train, "ce": ce,
          "trial": lambda own="": trial(Place(), Real(), {"": False, "own": True}[own])}[mode](*a)
