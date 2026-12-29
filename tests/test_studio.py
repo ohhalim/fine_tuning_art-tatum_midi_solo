@@ -196,6 +196,9 @@ class StudioTest(unittest.TestCase):
         last = [x for x in list(q.queue) if x["event"] == "play"][-1]
         self.assertEqual((last["state"], last["why"]), ("off", "no model"))
 
+    def test_the_list_says_whether_a_model_kept_its_abilities(self):
+        self.assertEqual([server.able(x) for x in (None, "blocks_user 합격 {'화성': 0.93}", "blocks_user 불합격: 선율, 초당 음 {'화성': 0.77}")], ["능력 확인 전", "능력 합격", "능력 미달: 선율, 초당 음"])
+
     def test_training_rests_during_a_performance(self):
         job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(lambda: (job.kill(), job.wait()))
@@ -278,6 +281,25 @@ class LessonsTest(unittest.TestCase):
         self.assertFalse(set(plan["train"]) & set(plan["test"]))
         self.assertTrue(plan["trial"] and plan["old"] == "now" and all(x.startswith("own ") for x in plan["train"]))
         return plan
+
+    def test_the_check_scores_the_plays_before_it_reads_them(self):
+        """Without <pooled>_score.json the last step fails, and every model made here was said to be unchecked."""
+        def go(fails=""):
+            ran = []
+
+            def run(a, **k):
+                what = next(os.path.basename(x) for x in a if x.endswith((".py", ".sh")))
+                ran.append((what, a))
+                if what == "many.py":
+                    open(os.path.join(self.dir, "check.json"), "w").close()
+                return subprocess.CompletedProcess(a, int(what == fails), "blocks_user 합격 {}\n" if what == "able72.py" else None)
+            with mock.patch.object(self.t.subprocess, "run", run):
+                return self.t.check(self.dir, "w", "1"), ran
+        said, ran = go()
+        self.assertEqual((said, [x for x, _ in ran]), ("blocks_user 합격 {}", ["many.py", "pool.sh", "able72.py"]))
+        pooled = os.path.normpath(os.path.join(self.t.p.ROOT, ran[1][1][2]))                   # pool.sh takes a name below ROOT, without its ending
+        self.assertEqual((pooled + ".json", ran[1][1][3]), (os.path.normpath(ran[2][1][-2]), f"{self.dir}/check.json"))
+        self.assertEqual((go("pool.sh")[0], len(go("pool.sh")[1]), go("many.py")[0]), (None, 2, None))
 
     def test_a_song_is_kept_away_from_training(self):
         plan = self.lessons(["A"])
