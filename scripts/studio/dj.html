@@ -482,7 +482,8 @@ function showPlan() {
   const show = (t, kind) => el('button', {textContent: 'Finder에서 보기', onclick: act(() => api('dj/reveal', {plan: plan.id, kind, take: t.take}))})
   $('made').replaceChildren(...plan.takes.filter(t => t.files.track).sort((a, b) => b.files.track - a.files.track).map(t => el('div', {className: 'stack', style: 'gap:8px'}, el('h3', {className: 'num', textContent: `솔로 ${t.take}` + (t.mixed ? `, 소리 ${soundName(t.mixed)}` : '')}),
     el('div', {className: 'files'}, el('b', {textContent: '곡 파일'}), listenTo('솔로 앞부터 듣기', 'track', t, (plan.start - plan.before) / 1000), show(t, 'track'),
-      ...(t.files.sampler ? [el('b', {textContent: '샘플러 파일'}), listenTo('듣기', 'sampler', t), show(t, 'sampler')] : []), ...(t.files.midi ? [el('b', {textContent: 'MIDI 파일'}), el('span'), show(t, 'midi')] : [])))))
+      ...(t.files.sampler ? [el('b', {textContent: '샘플러 파일'}), listenTo('듣기', 'sampler', t), show(t, 'sampler')] : []), ...(t.files.midi ? [el('b', {textContent: 'MIDI 파일'}), el('span'), show(t, 'midi')] : [])),
+    ...(t.turned ? [el('p', {className: 'num', textContent: `원래 곡이 낼 수 있는 가장 큰 소리를 넘게 만들어져 있어서, 깨지지 않도록 곡 전체를 ${-t.turned} dB 작게 저장했습니다. rekordbox에서 게인을 그만큼 올려 쓰세요.`})] : []))))
   buttons()
 }
 $('rehear').onclick = act(() => api('dj/hear', {plan: plan.id, sound: chosen}))

@@ -253,7 +253,7 @@ class Desk:
                     if path:
                         files[kind] = round(os.path.getmtime(path))
                 takes.append({"take": k, "notes": [[round(n[0] - a), round(n[1] - a), n[2]] for n in t["notes"]], "count": t["numbers"]["notes"], "why": says(t),
-                              "files": files, "sound": sounds.get(f"heard {k}", ""), "mixed": sounds.get(f"mix {k}", "")})
+                              "files": files, "sound": sounds.get(f"heard {k}", ""), "mixed": sounds.get(f"mix {k}", ""), "turned": sounds.get(f"turned {k}", 0)})
             return {**self.head(id, x), "liked": bool(x.get("liked")), "start": a, "length": s["end"] - a, "before": min(a, side), "after": side, "lines": [c[0] - a for c in s["chords"]], "chords": [c[2] for c in s["chords"]], "takes": takes}
         except (KeyError, TypeError, IndexError):
             raise self.home.Wrong("읽을 수 없는 솔로입니다.") from None
@@ -296,9 +296,9 @@ class Desk:
             raise self.home.Wrong("원래 곡 파일이 없습니다. 옮겼거나 지운 것 같습니다.")
         return folder, {"plan": id, "track": number(x["scene"]["file"])}, len(x["order"])
 
-    def note(self, folder, what, takes, sound):
+    def note(self, folder, what, takes, sound, turned=0):
         f = f"{folder}/sounds.json"
-        self.home.save(f, {**self.home.read(f, {}), **{f"{what} {k}": sound for k in takes}})
+        self.home.save(f, {**self.home.read(f, {}), **{f"{what} {k}": sound for k in takes}, **({f"turned {k}": turned for k in takes} if what == "mix" else {})})
 
     def hear(self, id, sound, take=0):
         folder, about, n = self.with_track(id)
@@ -309,7 +309,7 @@ class Desk:
         folder, about, n = self.with_track(id)
         if not 1 <= int(take) <= n:
             raise self.home.Wrong("없는 솔로입니다.")
-        self.run("mix", [f"{folder}/plan.json", "--take", int(take), "--sound", self.studio.sound_path(sound)], lambda _: self.note(folder, "mix", [int(take)], sound), take=int(take), **about)
+        self.run("mix", [f"{folder}/plan.json", "--take", int(take), "--sound", self.studio.sound_path(sound)], lambda done: self.note(folder, "mix", [int(take)], sound, (done or {}).get("levels", {}).get("turned", 0)), take=int(take), **about)
 
     def reveal(self, id, kind, take):
         subprocess.Popen([os.environ.get("STUDIO_OPEN", "/usr/bin/open"), "-R", self.made(id, kind, take)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
