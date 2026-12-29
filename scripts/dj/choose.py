@@ -117,16 +117,16 @@ def failed(x):
 
 def dense(x):
     """It hardly rests: more attacks in a row than nine in ten 16 s of recorded players have, or too many bars that are filled up or are
-    chords of three and more throughout. Only told to the user: put behind the others the chosen ones were no longer surely nearer to the
-    user's own lines (docs/experiments/TWO_HAND_OVERFIT.md, 143)."""
+    chords of three and more throughout. Not a fault that rules a solo out, but it goes behind the others. That takes 32 solos: of 16 too
+    few were left to choose the player's own from (docs/experiments/TWO_HAND_OVERFIT.md, 143 and 144)."""
     return x.get("line", 0) > 27 or x.get("full", 0) > .2
 
 
 def rank(items, like=None):
-    """Indices, best first. Fewest failed limits, then the most like the player (`like`: a number for each, when a personal model
-    can tell), then the better arc towards the drop."""
+    """Indices, best first. Fewest failed limits, then those that rest, then the most like the player (`like`: a number for each, when
+    a personal model can tell), then the better arc towards the drop."""
     def key(k):
         x = items[k]
         arc = math.tanh(x.get("climb", 0) / 6) + math.tanh(math.log(max(0.1, x.get("push", 1)))) + x.get("inside", 0) + 0.5 * x.get("goal", 0) - x.get("loop", 1) - 3 * x.get("clash", 0)
-        return len(failed(x)), -(like[k] if like else 0.0), -arc
+        return len(failed(x)), dense(x), -(like[k] if like else 0.0), -arc
     return sorted(range(len(items)), key=key)

@@ -29,7 +29,7 @@ from like import ready  # noqa: E402
 from sounds import SOUNDS  # noqa: E402
 
 SOUND = f"factory:{next(iter(SOUNDS))}"
-MANY, HEARD = 16, 6                                          # solos made for a place; those that become sound without being asked for
+MANY, HEARD = 32, 6                                          # solos made for a place; those that become sound without being asked for
 KINDS = {"heard": "듣기 {k}.wav", "track": "{name} [솔로 {k}].wav", "sampler": "{name} [솔로 {k}] (샘플러).wav", "midi": "{name} [솔로 {k}].mid"}      # as make.py names them
 SAYS = {"rate": ("음이 너무 적음", "음이 너무 많음"), "inside": "코드와 안 어울리는 음이 많음", "goal": "길게 머무는 음이 코드와 안 맞음", "loop": "같은 모양 되풀이가 많음", "again": "한 음형을 이어서 되풀이함",
         "same": "같은 음 되풀이가 많음", "leap": "크게 뛰는 곳이 많음", "hole": "중간이 오래 비어 있음", "kinds": "쓰는 음의 종류가 적음"}        # the limits of choose.py
