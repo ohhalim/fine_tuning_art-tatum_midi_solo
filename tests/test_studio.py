@@ -196,6 +196,16 @@ class StudioTest(unittest.TestCase):
         last = [x for x in list(q.queue) if x["event"] == "play"][-1]
         self.assertEqual((last["state"], last["why"]), ("off", "no model"))
 
+    def test_an_old_candidate_is_not_offered(self):
+        other = f"{TMP}/other.safetensors"
+        write(other, "")
+        write(f"{TMP}/new.txt", other + "\n")
+        self.addCleanup(os.remove, f"{TMP}/new.txt")
+        t = os.path.getmtime(f"{TMP}/best.txt")
+        for when, there in ((t + 5, True), (t - 5, False)):
+            os.utime(f"{TMP}/new.txt", (when, when))
+            self.assertEqual("new" in [m["id"] for m in self.ask("/api/state")[1]["models"]], there)
+
     def test_the_list_says_whether_a_model_kept_its_abilities(self):
         self.assertEqual([server.able(x) for x in (None, "blocks_user 합격 {'화성': 0.93}", "blocks_user 불합격: 선율, 초당 음 {'화성': 0.77}")], ["능력 확인 전", "능력 합격", "능력 미달: 선율, 초당 음"])
 

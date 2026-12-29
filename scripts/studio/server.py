@@ -359,7 +359,8 @@ class Studio:
         try:
             with open(f"{ROOT}/new.txt") as f:
                 new = f.read().strip()
-            if new != best and os.path.exists(new):
+            # one that was written down before the last change of the default is no candidate for the next
+            if new != best and os.path.exists(new) and os.path.getmtime(f"{ROOT}/new.txt") > os.path.getmtime(f"{ROOT}/best.txt"):
                 out.append({"id": "new", "name": "새 모델 (시험 중)", "path": new, "note": "다음 기본 모델 후보"})
         except OSError:
             pass
