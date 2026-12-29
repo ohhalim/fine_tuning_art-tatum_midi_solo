@@ -48,14 +48,14 @@ class ChordTest(unittest.TestCase):
         self.assertIn("again", tell(line[:8] + [60, 64, 60, 64, 60, 64, 60, 64]))
 
     def test_a_solo_that_hardly_rests(self):
-        """Sixteenths for two bars on end, or bars of nothing but chords: behind the others, but not ruled out."""
+        """Sixteenths for two bars on end, or bars of nothing but chords: told, but neither ruled out nor put behind."""
         beats, bars = [500 * k for k in range(17)], [[2000 * k, 2000 * k + 2000, "C"] for k in range(4)]
         line = [60, 64, 62, 67, 65, 69, 71, 72, 74, 72, 69, 67, 71, 64, 65, 62]
         x = lambda on, down=(0,): ch.numbers([[125 * k, 125 * k + 100, line[(k * 5 + k // 16) % 16] - i, 80, 1] for k in on for i in down], bars, beats, 0, 8000)
         full, rests, thick = x(range(64)), x([k for k in range(64) if k % 11 < 8]), x(range(0, 64, 4), (0, 3, 7))
         self.assertEqual([(round(y["full"], 2), y["line"]) for y in (full, rests, thick)], [(1.0, 64), (0.0, 8), (1.0, 1)])
         self.assertEqual([ch.dense(y) for y in (full, rests, thick)], [True, False, True])
-        self.assertEqual(ch.rank([full, {**full, "line": 9, "full": 0}], [9.0, 0.0]), [1, 0])
+        self.assertEqual(ch.rank([{**full, "line": 9, "full": 0}, full], [0.0, 9.0]), [1, 0])
 
     def test_voicing_holds_the_chord_and_moves_little(self):
         for name in ("Cmaj7", "F#m7", "Bb7", "Ebm7b5", "Dm7/G", "A5"):
