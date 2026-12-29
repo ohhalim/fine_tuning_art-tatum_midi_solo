@@ -993,19 +993,23 @@ OWN_REST = 2000                       # ms: after a longer rest the model has lo
 
 def turns(d, marked=True):
     """The player's own solos of one performance with a split, each with the chords that sound under it. The model's notes are left out: it
-    rests while the player solos. `marked`: also those that `liked` takes."""
+    rests while the player solos. `marked`: also what `liked` takes."""
     if d.get("split", 128) >= 128 or not d.get("left"):
         return []
     k, notes = d.get("pace", 1), notes_of(d["left"], max(a[1] for a in d["left"]))
-    out, own = [], sorted(n for n in notes if n[2] >= d["split"])
+    away = [] if marked else [(m - (LIKED_MS + 4000) * k, m) for m in d.get("marks", [])]
+    out, own = [], sorted(n for n in notes if n[2] >= d["split"] and not any(a <= n[0] < m for a, m in away))
     for n in own:
         if out and n[0] - max(x[1] for x in out[-1]) <= OWN_REST * k:
             out[-1].append(n)
         else:
             out.append([n])
-    out = [(x, x[0][0], x[-1][0]) for x in out if len(x) >= 10 and x[-1][0] - x[0][0] >= OWN_MS]
-    if not marked:
-        out = [x for x in out if not any(x[1] < m and x[2] > m - (LIKED_MS + 4000) * k for m in d.get("marks", []))]
+    parts = []
+    for x in out:                                             # about 21 s each, as the recordings of the experiments
+        a, n = x[0][0], max(1, round((x[-1][0] - x[0][0]) / 21000))
+        size = (x[-1][0] - a) / n or 1
+        parts += [[y for y in x if min(n - 1, int((y[0] - a) / size)) == i] for i in range(n)]
+    out = [(x, x[0][0], x[-1][0]) for x in parts if len(x) >= 10 and x[-1][0] - x[0][0] >= OWN_MS]
     songs = [h.order([[*n[:4], 1] for n in x] + [n for n in notes if n[2] < d["split"] and n[1] > a and n[0] <= b]) for x, a, b in out]
     return [x for x in songs if not all(n[4] for n in x)]
 

@@ -250,6 +250,7 @@ class Studio:
         self.set = {"solo": FIRST["solo"], "left": FIRST["left"], "volume": {"solo": 0.8, "left": 0.7}, "sound": {}, "keyboard": "auto", "model": "", **read(f"{BOX}/settings.json", {})}
         self.whole, self.problem = set(), ""      # whole: parts whose sound is the player's, not the one a new instrument begins with
         self.play, self.state, self.said, self.likes, self.down = None, "off", [], 0, set()
+        self.along = {}                               # tempo and split of the performance, for a page that is opened during it
         self.stopping, self.lonely = False, 0          # stopping: the player ended it; lonely: since when no page is open
         self.job, self.training, self.waiting, self.held = None, {}, [], []           # waiting: what is paused for the training or by a performance
         self.dj = dj.Desk(self, sys.modules[__name__])
@@ -289,6 +290,8 @@ class Studio:
         self.whole.discard(part)
         self.host.ask(cmd="load", part=part, path=path, program=program)
         self.set[part] = kind
+        if not quiet:
+            self.problem = ""                                            # it was about the sound that has just been replaced
         last = f"{BOX}/last_{part}.fxp"
         if kind == "serum" and os.path.exists(last):
             with contextlib.suppress(Wrong):
@@ -390,7 +393,7 @@ class Studio:
             if self.dj.solo_job():
                 self.waiting.append(Paused(self.dj.solo_job().pid))
                 self.dj.rest(True)
-            self.said, self.likes, self.set["model"], self.state, self.stopping = [], 0, model, "loading", False
+            self.said, self.likes, self.set["model"], self.state, self.stopping, self.along = [], 0, model, "loading", False, {"bpm": bpm, "split": split}
             self.keep()
             self.play = subprocess.Popen(["/bin/bash", os.environ.get("STUDIO_PLAY", f"{ROOT}/play.sh"), "web", str(LONGEST)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
@@ -420,7 +423,7 @@ class Studio:
                 self.waiting.pop().go()
         # one that ended by itself has said why on its last lines
         why = "" if self.stopping else next((x for x in reversed(self.said) if not x.startswith("notes ")), "")
-        self.pages.tell(event="play", state="off", why=why, problem=bool(p.returncode), soloed=self.soloed())
+        self.pages.tell(event="play", state="off", why=why, problem=bool(p.returncode), liked=self.liked(), soloed=self.soloed())
         job = self.dj.solo_job()
         if job:
             self.dj.rest(False)
@@ -456,7 +459,8 @@ class Studio:
     def uploads(self):
         return read(f"{BOX}/uploads/index.json", {})
 
-    def upload(self, name, data):
+    def upload(self, name, data, more=False):
+        """`more`: others follow, and `look` is asked for after the last."""
         stem, end = os.path.splitext(unicodedata.normalize("NFC", os.path.basename(name)))
         name = clean(stem[-56:], "파일 이름") + end                  # the end of a name says which hand it is
         if not name.lower().endswith((".mid", ".midi")) or data[:4] != b"MThd":
@@ -469,7 +473,7 @@ class Studio:
         with open(path + ".part", "wb") as f:
             f.write(data)
         os.replace(path + ".part", path)
-        return self.look()
+        return self.uploads() if more else self.look()
 
     def look(self):
         """Reads all dropped files together: a left and a right hand in two files belong to one recording."""
@@ -518,7 +522,7 @@ class Studio:
         """Minutes of the player's own solos, with a split between the model's and the player's keys, that are long enough to learn from."""
         out = 0
         for f, d in live_solo.sessions(SESSIONS):
-            with contextlib.suppress(KeyError, TypeError, IndexError):
+            with contextlib.suppress(KeyError, TypeError, IndexError, ValueError):
                 out += sum(x[-1][0] - x[0][0] for x in live_solo.turns(d)) / d.get("pace", 1)          # as long as it took to play
         return round(out / 60000, 1)
 
@@ -535,7 +539,7 @@ class Studio:
             files = [f"{BOX}/uploads/{f}" for f in self.uploads().get("files", [])] if use_files else []
             if not artists and not files and not use_liked and not use_solos:
                 raise Wrong("피아니스트를 고르거나 MIDI 파일을 넣어 주세요.")
-            folder = f"{BOX}/models/" + re.sub(r"\s+", "_", name)       # no spaces: a line of the check's job list is split at them
+            folder = f"{BOX}/models/" + re.sub(r"[\s*?\[\]]+", "_", name)       # no spaces: a line of the check's job list is split at them; no patterns for the shell
             if os.path.exists(f"{folder}/model.json"):
                 raise Wrong("같은 이름의 모델이 있습니다. 다른 이름을 적어 주세요.")
             with open(f"{ROOT}/best.txt") as f:
@@ -583,8 +587,8 @@ class Studio:
     # ---------- the whole
 
     def look_at(self):
-        return {"state": self.state, "host": self.host.alive(), "keyboards": self.host.keyboards, "set": self.set, "models": [{k: v for k, v in m.items() if k != "path"} for m in self.models()],
-                "instruments": [{"id": k, "name": v[0]} for k, v in INSTRUMENTS.items()], "training": self.training, "uploads": self.uploads(), "said": self.said[-6:], "likes": self.likes, "liked": self.liked(), "soloed": self.soloed(), "problem": self.problem}
+        return {"state": self.state, **self.along, "host": self.host.alive(), "keyboards": self.host.keyboards, "set": self.set, "models": [{k: v for k, v in m.items() if k != "path"} for m in self.models()],
+                "instruments": [{"id": k, "name": v[0]} for k, v in INSTRUMENTS.items()], "training": {**self.training, "paused": self.state != "off" and self.job is not None and self.job.poll() is None}, "uploads": self.uploads(), "said": self.said[-6:], "likes": self.likes, "liked": self.liked(), "soloed": self.soloed(), "problem": self.problem}
 
     def close(self):
         self.end()
@@ -693,7 +697,7 @@ class Handler(BaseHTTPRequestHandler):
         s, what = self.studio, u.path.removeprefix("/api/")
         try:
             if what == "upload":
-                return self.answer(s.upload(unquote(parse_qs(u.query).get("name", [""])[0]), body))
+                return self.answer(s.upload(unquote(parse_qs(u.query).get("name", [""])[0]), body, "more" in parse_qs(u.query)))
             x = json.loads(body or b"{}")
             if what == "keys":
                 s.keys([[int(a), int(b), int(c)] for a, b, c in x["keys"]])
@@ -717,7 +721,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 do = {"sound/start": lambda: s.sound(), "instrument": lambda: s.instrument(x["part"], x["kind"]), "sound/load": lambda: s.load_sound(x["part"], x["id"]),
                       "sound/save": lambda: s.save_sound(x["part"], x["name"]), "play": lambda: s.begin(x.get("model", ""), x.get("bpm"), x.get("split")), "stop": lambda: s.end(), "like": lambda: s.like(),
-                      "learn": lambda: s.learn(x["name"], list(x["artists"]), bool(x["files"]), bool(x.get("liked")), bool(x.get("solos"))), "learn/stop": lambda: s.halt(), "forget": lambda: s.forget(x["name"]),
+                      "learn": lambda: s.learn(x["name"], list(x["artists"]), bool(x["files"]), bool(x.get("liked")), bool(x.get("solos"))), "learn/stop": lambda: s.halt(), "look": s.look, "forget": lambda: s.forget(x["name"]),
                       "quit": lambda: threading.Thread(target=self.server.shutdown).start()}.get(what)
                 if not do:
                     return self.answer({"error": "없는 주소"}, 404)

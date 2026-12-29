@@ -254,6 +254,15 @@ class StudioTest(unittest.TestCase):
             write(f"{TMP}/solos/e.json", "broken")
             self.assertEqual(self.ask("/api/state")[1]["soloed"], 1.0)
 
+    def test_many_files_are_read_once(self):
+        with mock.patch.object(self.studio, "look", mock.Mock(return_value={"files": ["a.mid"], "recordings": []})) as look:
+            for name in "ab":
+                self.assertEqual(self.studio.upload(f"many {name}.mid", b"MThd" + name.encode(), more=True), self.studio.uploads())
+            look.assert_not_called()
+            self.assertEqual(self.studio.upload("many c.mid", b"MThdc"), look.return_value)
+        for name in "abc":
+            os.remove(f"{server.BOX}/uploads/many {name}.mid")
+
     def test_quitting_lets_an_experiment_go_on(self):
         night = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(lambda: (night.kill(), night.wait()))
@@ -319,6 +328,16 @@ class LessonsTest(unittest.TestCase):
         pooled = os.path.normpath(os.path.join(self.t.p.ROOT, ran[1][1][2]))                   # pool.sh takes a name below ROOT, without its ending
         self.assertEqual((pooled + ".json", ran[1][1][3]), (os.path.normpath(ran[2][1][-2]), f"{self.dir}/check.json"))
         self.assertEqual((go("pool.sh")[0], len(go("pool.sh")[1]), go("many.py")[0]), (None, 2, None))
+
+    def test_the_players_own_songs_are_learned_beside_a_pianist(self):
+        own = [[150 * k, 150 * k + 140, 40 + k % 40, 60, int(k % 4 > 0)] for k in range(1000)]
+        for n in range(1, 8):                                                                 # whatever number of the pianist's songs comes before it
+            said = []
+            with mock.patch.object(self.t, "pick", lambda songs, *x: songs[:n]), mock.patch.object(self.t, "from_files", lambda paths: [("mine", own, ""), ("thin", own[::12], "")]), \
+                    mock.patch.object(self.t, "tell", lambda **x: said.append(x.get("warn"))), mock.patch.object(self.t.p, "NEED", 1):
+                plan = self.lessons(["A"])
+            self.assertTrue(any("mine" in x for x in plan["train"]), n)
+            self.assertEqual([x[:4] for x in said if x], ["thin"])                            # and a recording that gives nothing is named
 
     def test_a_song_is_kept_away_from_training(self):
         plan = self.lessons(["A"])

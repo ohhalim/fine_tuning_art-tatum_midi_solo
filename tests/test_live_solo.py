@@ -486,7 +486,11 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual([(x[0][0], x[-1][0]) for x in (a, b)], [(0, 15750), (44000, 57750)])   # with the chord that sounds at its start
         self.assertEqual([sum(n[4] for n in x) for x in (a, b)], [54, 52])
         self.assertTrue(all((n[2] >= 72) == n[4] and n[2] != 90 for x in (a, b) for n in x))
-        self.assertEqual(s.turns(d, marked=False), [a])                                         # the other was marked, and `liked` takes it
+        self.assertEqual(s.turns(d, marked=False), [a])                                         # `liked` takes the 16 s before the mark, and 8 s are left
+        self.assertEqual([[n[0] for n in x if n[4]][0] for x in s.turns({**d, "marks": [47000]}, marked=False)], [1000, 47000])
+        long = [a for t in range(1000, 64000, 250) for a in key(t, 72 + t // 250 % 5)]
+        cut = s.turns({**d, "left": left + long})
+        self.assertEqual(([round((x[-1][0] - x[0][0]) / 1000) for x in cut], sum(n[4] for x in cut for n in x)), ([22, 22, 21], 252))
         self.assertEqual((s.turns({**d, "split": 128}), s.turns({**d, "left": []}), s.turns({"left": left})), ([], [], []))
         self.assertEqual(s.turns({**d, "left": own}), [])                                       # no chords under it
         self.assertEqual(len(s.turns({**d, "pace": 2})), 2)
