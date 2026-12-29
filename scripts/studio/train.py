@@ -114,9 +114,10 @@ def lessons(job):
             raise SystemExit(f"{a}의 자료가 없습니다.")
         tell(info=f"{a}: {len(got)}곡, {sum(map(length, got)):.0f}분")
         chosen += got
-    mine = [{"title": name, "notes": notes} for name, notes, _ in from_files(job["files"]) if notes]
+    read = [(name, own.cut_long(notes)) for name, notes, _ in from_files(job["files"]) if notes]
+    mine = [{"title": f"{name} {i}번째" if len(cut) > 1 else name, "notes": x} for name, cut in read for i, x in enumerate(cut, 1)]
     if mine:
-        tell(info=f"넣은 MIDI: {len(mine)}개, {sum(map(length, mine)):.0f}분")
+        tell(info=f"넣은 MIDI: {len(read)}개, {sum(map(length, mine)):.0f}분")
     liked = []
     if job.get("liked"):                                     # the player's own chords under them are kept as they were played
         with contextlib.redirect_stdout(io.StringIO()):
@@ -137,7 +138,10 @@ def lessons(job):
     if len(chosen) == 1 or not chosen and not liked:
         raise SystemExit("곡이 둘 이상 있어야 합니다. 하나는 학습에서 빼 두고 지나치게 외우는지 확인하는 데 씁니다.")
     if chosen:
-        away = (chosen[:first] or chosen)[::6] if len(chosen) > 2 else chosen[:1]                      # beside a pianist's songs the player's own are all learned
+        pool = chosen[:first] or chosen                      # beside a pianist's songs the player's own are all learned
+        away = pool[::6] if len(chosen) > 2 else pool[:1]
+        if 3 * sum(map(length, away)) > sum(map(length, chosen)):            # the first may be the half hour that the others are short beside
+            away = sorted(pool, key=length)[:len(away)]
         train, test = over_chords([x for x in chosen if x not in away], rng, weights) + liked, over_chords(away, rng, weights)
     else:
         train, test = [x for i, x in enumerate(liked) if i % 6], liked[::6]

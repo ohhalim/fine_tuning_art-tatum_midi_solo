@@ -40,6 +40,8 @@ def write(path, *tracks, beat=480):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     m = mido.MidiFile(ticks_per_beat=beat)
     m.tracks.extend(tracks)
+    if not any(x.type == "set_tempo" for t in tracks for x in t):
+        m.tracks.append(mido.MidiTrack([mido.MetaMessage("set_tempo", tempo=500000)]))
     m.save(path)
     return path
 
@@ -103,6 +105,55 @@ class OwnPlayingTest(unittest.TestCase):
             self.assertIn("평균 음높이로 구분", self.read())
             self.assertEqual(sum(n[4] == 0 for n in self.items()[0]["notes"]), len(low))
 
+    def test_names_with_the_hand_anywhere_are_a_pair(self):
+        for i, (a, b) in enumerate((("왼손1", "오른손1"), ("left take1", "right take1"), ("take1_L", "take1_R"), ("take1_left (1)", "take1_right (1)"))):
+            d = f"{self.d}/pair{i}"
+            write(f"{d}/{a}.mid", track(play(1, low=True)))
+            write(f"{d}/{b}.mid", track(play(2)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                o.read(d, self.out)
+            self.assertEqual(sorted((x["hands"], sum(n[4] == 0 for n in x["notes"])) for x in self.items()), [("files", len(play(1, low=True)))], a)
+
+    def test_another_track_beside_two_hands_on_one_is_refused(self):
+        both = sorted(play(1, low=True) + play(2))
+        for other in ([[t, t + 60, 36, 90] for t in range(0, 120 * 960, 480)], [[t, t + 60, 76, 90] for t in range(0, 120 * 960, 480)]):              # a kick, a click
+            write(f"{self.d}/midi/a.mid", track(both, name="Piano"), track(other, name="Other"))
+            self.assertIn("피아노 트랙만 남겨", self.read(fails=True))
+
+    def test_a_file_without_a_tempo_says_so(self):
+        m = mido.MidiFile(ticks_per_beat=480)
+        m.tracks.extend([track(play(1, low=True), name="LH"), track(play(2), name="RH", channel=1)])
+        os.makedirs(f"{self.d}/midi")
+        m.save(f"{self.d}/midi/a.mid")
+        self.assertIn("파일에 빠르기가 없어", self.read())
+        self.take("a")
+        self.assertIn("빠르기: 1분에 120박 - 정상", self.read())
+
+    def test_one_long_recording_is_enough(self):
+        self.take("whole", left=play(1, 1800, low=True), right=play(2, 1800))
+        text, x = self.read(), self.json()
+        self.assertIn("6개로 나눔", text)
+        self.assertEqual((len(x["train"]), len(x["test"])), (5, 1))
+        self.assertEqual(sum(len(r["notes"]) for r in self.items()), len(play(1, 1800, low=True)) + len(play(2, 1800)))
+        again = self.read() and self.json()
+        self.assertEqual([r["title"] for r in again["test"]], [r["title"] for r in x["test"]])           # read again, it falls apart in the same places
+
+    def test_a_long_recording_is_cut_where_it_rests(self):
+        notes = [[t, t + 100, 60, 60, 1] for t in range(0, 900000, 250) if not 310000 <= t < 318000]
+        a, b, c = o.cut_long(notes)
+        self.assertEqual((b[0][0], a + b + c), (318000, notes))
+        self.assertEqual(o.cut_long(notes[:2000]), [notes[:2000]])
+
+    def test_the_longest_is_not_kept_for_testing(self):
+        for i in range(12):                                                                       # nine minutes and two of one: the choice lies with the notes
+            shutil.rmtree(f"{self.d}/midi", ignore_errors=True)
+            self.take("long", left=play(3 * i, 540, low=True), right=play(3 * i + 100, 540))
+            for k in (1, 2):
+                self.take(f"short{k}", left=play(3 * i + k, 60, low=True), right=play(3 * i + 100 + k, 60))
+            os.path.exists(self.out) and os.remove(self.out)
+            self.read()
+            self.assertIn("own long", [r["title"] for r in self.json()["train"]])
+
     def test_two_channels_of_one_track(self):
         both = track(play(1, low=True))
         t = mido.merge_tracks([both, track(play(2), channel=1)])
@@ -118,7 +169,7 @@ class OwnPlayingTest(unittest.TestCase):
 
     def test_one_track_is_split_by_code_and_says_so(self):
         write(f"{self.d}/midi/a.mid", track(sorted(play(1, low=True) + play(2)), name="Piano"))
-        self.assertIn("정확도 미측정", self.read())
+        self.assertIn("코드로 두 손을 나눔", self.read())
         x = self.items()[0]
         self.assertEqual((x["hands"], len(x["notes"])), ("split", len(play(1, low=True)) + len(play(2))))
 
