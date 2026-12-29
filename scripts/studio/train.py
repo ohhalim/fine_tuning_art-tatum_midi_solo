@@ -135,6 +135,8 @@ def lessons(job):
     # "own" in front: two_hand.load_songs keeps every title that begins like a held-out song out of training
     first = len(chosen)
     chosen = [{"title": f"own {i} {x['title']}", "artist": "me", "notes": x["notes"]} for i, x in enumerate(chosen + mine)]
+    if turns and not chosen:
+        raise SystemExit("번갈아 친 짧은 솔로만으로는 본인 쪽으로 옮겨지는 것이 확인되지 않았습니다. 내 녹음 MIDI나 피아니스트를 함께 골라 주세요.")
     if len(chosen) == 1 or not chosen and not liked:
         raise SystemExit("곡이 둘 이상 있어야 합니다. 하나는 학습에서 빼 두고 지나치게 외우는지 확인하는 데 씁니다.")
     if chosen:

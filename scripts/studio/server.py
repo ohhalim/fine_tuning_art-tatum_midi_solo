@@ -541,7 +541,9 @@ class Studio:
             if not set(artists) <= known:
                 raise Wrong("자료에 없는 피아니스트입니다.")
             files = [f"{BOX}/uploads/{f}" for f in self.uploads().get("files", [])] if use_files else []
-            if not artists and not files and not use_liked and not use_solos:
+            if use_solos and not artists and not files:                  # TWO_HAND_OVERFIT.md, 145
+                raise Wrong("번갈아 친 짧은 솔로만으로는 본인 쪽으로 옮겨지는 것이 확인되지 않았습니다. 내 녹음 MIDI나 피아니스트를 함께 골라 주세요.")
+            if not artists and not files and not use_liked:
                 raise Wrong("피아니스트를 고르거나 MIDI 파일을 넣어 주세요.")
             folder = f"{BOX}/models/" + re.sub(r"[\s*?\[\]]+", "_", name)       # no spaces: a line of the check's job list is split at them; no patterns for the shell
             if os.path.exists(f"{folder}/model.json"):

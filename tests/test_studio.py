@@ -361,9 +361,15 @@ class LessonsTest(unittest.TestCase):
             self.assertTrue(turns.call_args.kwargs["marked"])                                   # nothing else learns the marked ones
             self.t.lessons({**job, "liked": "sessions"})
             self.assertFalse(turns.call_args.kwargs["marked"])
-            with mock.patch.object(self.t.p, "NEED", 1):
+            with mock.patch.object(self.t.p, "NEED", 1), self.assertRaisesRegex(SystemExit, "짧은 솔로만으로는"):
                 self.t.lessons({**job, "artists": []})
-        self.assertEqual((len(self.saved["plan.json"]["train"]), self.saved["plan.json"]["test"][0][:8]), (3, "own solo"))
+        self.assertEqual(self.ask_nothing_but_solos(), 400)
+
+    def ask_nothing_but_solos(self):
+        try:
+            server.Studio.learn(mock.Mock(lock=threading.Lock(), job=None, dj=mock.Mock(solo_job=lambda: None), uploads=lambda: {}), "x", [], False, use_solos=True)
+        except server.Wrong as e:
+            return 400 if "짧은 솔로만으로는" in str(e) else str(e)
 
     def test_too_little(self):
         for artists, need in ((["A"], 10 ** 6), (["Nobody"], 1), ([], 1)):
