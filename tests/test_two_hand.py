@@ -295,6 +295,9 @@ class TwoHandTest(unittest.TestCase):
         self.assertEqual({h.rest(on[:k], lh[:15], 0.0, 1) for k in range(1, 40)}, {0})
         self.assertEqual({h.rest(on[:k], list(range(-6000, 4000, 1000)), 5.0, 1) for k in range(1, 40)}, {0})      # held chords: nothing is known
         self.assertEqual({h.rest(on[:3], lh[:15], 5.0, k) for k in range(50)}, {0})                       # never after three
+        n = [sum(h.rest(on[:k], list(range(-6000, 4000, 3000)), 1.0, seed, bound=True) > 0 for seed in range(2000)) / 2000 for k in (3, 5, 15, 25)]
+        for a, b in zip(n, (0, .06, 0, .05)):                                                              # bound to a beat: over held chords too
+            self.assertAlmostEqual(a, b, delta=.02)
 
     def test_generate_breathes_without_looking_ahead(self):
         prompt, left = [[t, t + 300, 60, 60, 0] for t in range(0, 4000, 500)], [[t, t + 300, 61, 60, 0] for t in range(4000, 19000, 500)]

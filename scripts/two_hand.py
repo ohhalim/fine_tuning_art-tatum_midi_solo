@@ -493,21 +493,23 @@ def breath(right, left, limit, gap=350, rest=750):
 # chance that a player rests after the n-th attack in a row, less what the model rests by itself (from n on), and how long rests are: tenth,
 # quarter, half, ... of the recorded ones, ms (TWO_HAND_OVERFIT.md, 101)
 RESTS = ((21, 0.02), (13, 0.04), (9, 0.05), (6, 0.07), (4, 0.08))
+BOUND = ((31, 0.03), (21, 0.05), (13, 0.0), (9, 0.07), (6, 0.04), (4, 0.06))       # the same for a solo bound to a beat, whatever the left hand does (141)
 REST_MS = ((0.0, 350), (0.1, 374), (0.25, 416), (0.5, 517), (0.75, 724), (0.9, 1050), (1.0, 1400))
 
 
-def rest(right, left, chance, seed, gap=350, short=0.85):
+def rest(right, left, chance, seed, gap=350, short=0.85, bound=False):
     """Like `breath`, but no attack is certain to be the last of its phrase: `breath` ended two phrases in three at the same
     length, recorded solos end one in ten there. The dice are thrown once for an attack, however often it is asked for. The
-    lengths are `short` times the recorded ones, since the first note after a rest comes some time later."""
+    lengths are `short` times the recorded ones, since the first note after a rest comes some time later. `bound`: to a
+    beat; then over held chords too, where a free solo finds its own rests."""
     n, last = 0, None
     for t in right:
         if last is not None and t - last <= 30:
             continue
         n = 1 if last is None or t - last > gap else n + 1
         last = t
-    p = next((p for k, p in RESTS if n >= k), 0) * chance
-    if not p or heat((1.0, 0.0), reversed(left), last) < 0.5:
+    p = next((p for k, p in (BOUND if bound else RESTS) if n >= k), 0) * chance
+    if not p or not bound and heat((1.0, 0.0), reversed(left), last) < 0.5:
         return 0
     dice = random.Random(f"{seed}/{last}")
     if dice.random() >= p:
