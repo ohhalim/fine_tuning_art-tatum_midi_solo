@@ -338,6 +338,47 @@ class PersonalizeTest(unittest.TestCase):
                 self.assertIn({"other": "말할 수 없음", "me": "나를 배웠음", "unknown": "확인하지 못함: 녹음 2개뿐"}[name], out)
                 self.assertIn("교체. 되돌리기" if used else "기존 모델 유지", out)
 
+    def test_recordings_too_few_to_keep_one_are_still_asked_about(self):
+        self.marks(12)
+        x = {"title": "own a", "artist": "me", "notes": tune(3, 0)}
+        p.save(self.c.own, {"train": [x], "test": []})
+        asked, r = [], Tiny(self.c)
+        r.whose = lambda run: asked.append(run) or p.save(f"{run}/whose.json", {"pass": None, "why": "녹음 1묶음"})
+        self.assertIn("확인하지 못함: 녹음 1묶음", self.go(r))
+        self.assertEqual(len(asked), 1)
+
+    def test_nothing_is_learned_before_there_is_something_to_compare_with(self):
+        self.recordings([f"t {i}" for i in range(4)], minutes=5)
+        r = Tiny(self.c)
+        r.ready = lambda c, first: p.Real().ready(c, first)
+        with self.assertRaisesRegex(SystemExit, "비교 모델"):
+            self.go(r)
+        self.assertEqual(r.calls, [])
+        for x in "ab":
+            p.put(f"{self.d}/others/{x}.pt", "x")
+        p.put(f"{self.d}/others/start.txt", f"{self.d}/m0/lora_10.pt\n")
+        self.assertIn("교체. 되돌리기", self.go(r))
+
+    def test_the_check_is_a_step_of_its_own(self):
+        with mock.patch.object(p, "step") as step:
+            p.Real().whose("/run")
+        step.assert_called_once_with("/run/whose.log", "scripts/whose.py", "inside", "/run/whose.json")
+
+    def test_a_step_is_asked_to_stop_and_may_tidy_up(self):
+        log = f"{self.d}/log"
+        p.put(f"{self.d}/child.py", "import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: (print('tidied'), sys.exit()))\nprint('ready')\ntime.sleep(60)\n")
+
+        class Stopped(subprocess.Popen):
+            def wait(self, timeout=None):
+                if timeout is None:
+                    while "ready" not in open(log).read():
+                        time.sleep(.02)
+                    raise KeyboardInterrupt
+                return super().wait(timeout)
+        with mock.patch.object(p.subprocess, "Popen", Stopped), self.assertRaises(KeyboardInterrupt):
+            p.step(log, f"{self.d}/child.py", "x")
+        self.assertIn("tidied", open(log).read())
+
     def test_a_kept_recording_may_end_with_the_right_hand_alone(self):
         class M:
             torch, net = torch, mock.Mock()

@@ -356,11 +356,24 @@ def same_left(a, b, notes=12, ms=20):
     return len(x) == len(y) == notes and all(m[2] == n[2] and abs((m[0] - x[0][0]) - (n[0] - y[0][0])) <= ms for m, n in zip(x, y))
 
 
+def same_hand(a, b, notes=12, ms=20):
+    """Do both have one and the same left hand where they overlap? Takes over one left hand share its clock (record_takes.py), and long ones are cut
+    at the rests of either (own_playing.cut_long), so that their parts need not begin together. A cadence two tunes share is not enough."""
+    x, y = ([n for n in r["notes"] if not n[4]] for r in (a, b))
+    if not x or not y:
+        return False
+    lo, hi = max(min(n[0] for n in v) for v in (x, y)) - ms, min(max(n[0] for n in v) for v in (x, y)) + ms
+    x, y = ([n for n in v if lo <= n[0] <= hi] for v in (x, y))
+    at = {(n[0] // ms, n[2]) for n in y}
+    same = sum(any((n[0] // ms + d, n[2]) in at for d in (-1, 0, 1)) for n in x)
+    return min(len(x), len(y)) >= notes and same >= .8 * max(len(x), len(y))
+
+
 def again(r, old):
     """Is it the recording that had this name before, cut or partly played again, and not another one? A second folder starts at
     take01 again. Of the runs of eight notes two performances of one tune by one pianist shared .37 at most, others .01."""
     runs, seen = h.grams(r["notes"]), set(h.grams(old["notes"]))
-    return same_left(r, old) or bool(runs) and 2 * sum(g in seen for g in runs) >= len(runs)
+    return same_left(r, old) or same_hand(r, old) or bool(runs) and 2 * sum(g in seen for g in runs) >= len(runs)
 
 
 def place(recs, sides, old={}):

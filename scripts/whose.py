@@ -33,24 +33,11 @@ class Unknown(SystemExit):
     """There is no telling from these recordings. A step that fails is another matter: it is run again."""
 
 
-def same_hand(a, b, notes=12, ms=20):
-    """Do both have one and the same left hand where they overlap? Takes over one left hand share its clock (record_takes.py), and long ones are cut
-    at the rests of either (own_playing.cut_long), so that their parts need not begin together. A cadence two tunes share is not enough."""
-    x, y = ([n for n in r["notes"] if not n[4]] for r in (a, b))
-    if not x or not y:
-        return False
-    lo, hi = max(min(n[0] for n in v) for v in (x, y)) - ms, min(max(n[0] for n in v) for v in (x, y)) + ms
-    x, y = ([n for n in v if lo <= n[0] <= hi] for v in (x, y))
-    at = {(n[0] // ms, n[2]) for n in y}
-    same = sum(any((n[0] // ms + d, n[2]) in at for d in (-1, 0, 1)) for n in x)
-    return min(len(x), len(y)) >= notes and same >= .8 * max(len(x), len(y))
-
-
 def groups(songs):
     """Recordings that share a left hand or a tune are one: who has learned one of them knows half of the other."""
     out = []
     for x in songs:
-        near = [g for g in out if any(own.again(x, y) or own.again(y, x) or same_hand(x, y) for y in g)]
+        near = [g for g in out if any(own.again(x, y) or own.again(y, x) for y in g)]
         out = [g for g in out if g not in near] + [[y for g in near for y in g] + [x]]
     return out
 
@@ -95,12 +82,12 @@ def verdict(rows, seed=0):
 
 def say(v):
     t = lambda k: "충족" if v["tests"][k] else "미달"                                          # noqa: E731
-    print(f"\n빼 둔 녹음 {v['recordings']}개에서 내 오른손을 얼마나 더 잘 맞히는가(음마다, 클수록 좋음)")
+    print(f"\n빼 둔 녹음 {v['recordings']}묶음(왼손이 같은 녹음은 한 묶음)에서 내 오른손을 얼마나 더 잘 맞히는가(음마다, 클수록 좋음)")
     print(f"  내 녹음을 배운 모델: {v['gain']:+.3f} [{v['low']:+.3f}, {v['high']:+.3f}]  기본 모델보다 나음: {t('gain')}")
     print("  다른 피아니스트를 배운 모델: " + ", ".join(f"{a} {x:+.3f}" for a, x in v["others"].items()) + f"  모두보다 나음: {t('every')}")
-    print(f"  그 평균보다 {v['more']:+.3f}(기준 {MARGIN} 초과): {t('more')}, 녹음 {v['recordings']}개 중 {v['better']}개에서 나음(기준 {MOST:.0%}): {t('most')}")
-    print("  판정:", "이 모델은 나를 배웠음. 솔로에 드러나는 정도는 사람 사이 차이의 10~20%쯤" if v["pass"]
-          else "나를 배웠다고 말할 수 없음. 서로 다른 왼손 위에서 친 녹음을 더하는 것이 먼저", flush=True)
+    print(f"  그 평균보다 {v['more']:+.3f}(기준 {MARGIN} 초과): {t('more')}, {v['recordings']}묶음 중 {v['better']}묶음에서 나음(기준 {MOST:.0%}): {t('most')}")
+    print("  판정:", "내 녹음으로 배운 모델은 나를 배웠음(녹음을 나눠 빼며 같은 방법으로 배운 모델에서 확인). 솔로에 드러나는 정도는 사람 사이 차이의 10~20%쯤" if v["pass"]
+          else "나를 배웠다고 말할 수 없음(못 배웠다는 뜻은 아님). 서로 다른 왼손 위에서 친 녹음을 더하는 것이 먼저", flush=True)
 
 
 def check(songs, folder, base, start, others, train, log=print):
@@ -112,7 +99,7 @@ def check(songs, folder, base, start, others, train, log=print):
     cut = {t: [y for x in v for y in p.pieces(x)] for t, v in by.items()}
     gs = [g for g in groups(whole) if sum(n[4] for x in g for y in cut[x["title"]] for n in y["notes"]) >= ENOUGH]
     if len(gs) < LEAST:
-        raise Unknown(f"오른손이 충분하고 왼손이 서로 다른 녹음 {len(gs)}개. {LEAST}개 이상 필요")
+        raise Unknown(f"오른손이 충분하고 왼손이 서로 다른 녹음 {len(gs)}묶음(왼손이 같은 녹음은 한 묶음). {LEAST}묶음 이상 필요")
     out, errors = rounds(gs, random.Random(0)), p.read(f"{folder}/errors.json") or {}
     for k, away in enumerate(out):
         gone = {x["title"] for g in away for x in g}
@@ -156,16 +143,10 @@ def judge(c, path=None):
     songs = songs["train"] + songs["test"]
     old, lora, log, prev, data = p.in_use(c)
     first = prev["teacher"] if prev else lora                            # before it has heard the player
-    folder = f"{c.root}/others"
-    with_ = sorted(f for f in os.listdir(folder) if f.endswith(".pt")) if os.path.isdir(folder) else []
-    if len(with_) < 2:
-        raise Unknown(f"비교할 피아니스트 모델 없음: {folder}")
-    with open(f"{folder}/start.txt") as f:
-        if os.path.realpath(f.read().strip()) != os.path.realpath(first):
-            raise Unknown("비교할 피아니스트 모델이 지금 기본 모델에서 배운 것이 아니라 비교할 수 없음")
-    out = f"{c.root}/personal/whose_{hashlib.sha1(json.dumps([first, [[x['title'], x['notes']] for x in songs], with_]).encode()).hexdigest()[:10]}"
+    with_ = p.compared(c, first)
+    out = f"{c.root}/personal/whose_{hashlib.sha1(json.dumps([first, [[x['title'], x['notes']] for x in songs], sorted(with_)]).encode()).hexdigest()[:10]}"
     start = {"adapter": first, "teacher": first, "keys": log.get("keys", int("guide" in log))}
-    rows = check(songs, out, p.read(data), start, {f[:-3]: f"{folder}/{f}" for f in with_}, lambda r: p.step(f"{r}/train.log", "scripts/personalize.py", "train", r))
+    rows = check(songs, out, p.read(data), start, with_, lambda r: p.step(f"{r}/train.log", "scripts/personalize.py", "train", r))
     return {"rows": rows, **verdict(rows)}
 
 
@@ -184,6 +165,10 @@ def inside(out):
     p.save(out, v)
 
 
-if __name__ == "__main__":
+def main(mode, *a):
     p.tidy()
-    {"run": run, "inside": inside}[sys.argv[1]](*sys.argv[2:])
+    {"run": run, "inside": inside}[mode](*a)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

@@ -190,6 +190,19 @@ def mixed(songs, liked, share=SHARE):
     return songs * k + liked * n, n * b / (n * b + k * a)
 
 
+def compared(c, first):
+    """Models of other pianists that whose.py compares the player's with, taught from `first` like it. What is missing here is to be installed,
+    and is found before anything is learned. It does not say that the recordings tell nothing."""
+    folder, start = f"{c.root}/others", ""
+    if os.path.exists(f"{folder}/start.txt"):
+        with open(f"{folder}/start.txt") as f:
+            start = f.read().strip()
+    files = sorted(f for f in os.listdir(folder) if f.endswith(".pt")) if start else []
+    if len(files) < 2 or os.path.realpath(start) != os.path.realpath(first):
+        raise SystemExit(f"본인 확인에 쓸 비교 모델이 준비되지 않음: {folder}에 {first}에서 배운 다른 피아니스트의 어댑터(.pt) 둘 이상과 그 경로를 적은 start.txt 필요")
+    return {f[:-3]: f"{folder}/{f}" for f in files}
+
+
 def collect(c, trial=False):
     """Prepares the folder of this attempt and returns it. Stops when there is too little to learn from."""
     old, lora, log, prev, data = in_use(c)
@@ -314,6 +327,9 @@ class Real:
     def merge(self, run, lora, out):
         step(f"{run}/merge.log", "scripts/live_solo.py", "merge", BASE, lora, f"{ARIA}/aria", out)
 
+    def ready(self, c, first):
+        compared(c, first)
+
     def whose(self, run):
         step(f"{run}/whose.log", "scripts/whose.py", "inside", f"{run}/whose.json")
 
@@ -340,6 +356,9 @@ class Dry:
 
     def merge(self, run, lora, out):
         put(out, "stand-in")
+
+    def ready(self, c, first):
+        pass
 
     def whose(self, run):
         save(f"{run}/whose.json", {"pass": None, "why": "모델 없이 흐름만 확인"})
@@ -522,6 +541,9 @@ def personalize(c, r, trial=False):
         print("이미 끝난 시도이며 지금은 기존 모델 사용 중. 표시나 녹음이 늘거나 사용 모델이 바뀌면 새로 학습. 아래는 그때의 결과")
         return show(run)
     p = read(f"{run}/plan.json")
+    takes = not trial and any((read(c.own) or {}).get(k) for k in ("train", "test"))      # the recordings of `trial` are by several pianists
+    if takes:
+        r.ready(c, p["teacher"])
     with gpu(c.lock):
         if str(p["updates"]) not in (read(f"{run}/train.json") or {}).get("heldout", {}):        # written after the last adapter
             print(f"학습 {p['updates']}회", flush=True)
@@ -533,7 +555,7 @@ def personalize(c, r, trial=False):
             r.ce(run)
         rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start["true_lh"]["rh"], "ce_new": now["true_lh"]["rh"], "ce_limit": top,
                "lean_old": lean(start), "lean_new": lean(now), "lean_limit": low, "kept": kept, "move": move(read(f"{run}/ce.json")), "judge": {}}
-        if kept and not trial and any((read(c.own) or {}).get(k) for k in ("train", "test")):      # the recordings of `trial` are by several pianists
+        if kept and takes:
             if not read(f"{run}/whose.json"):
                 print("녹음을 나눠 빼며 본인을 배웠는지 확인, 약 35분", flush=True)
                 r.whose(run)
