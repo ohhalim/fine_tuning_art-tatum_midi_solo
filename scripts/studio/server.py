@@ -162,6 +162,14 @@ class Listeners:
                     q.put_nowait(x)
 
 
+def able(check):
+    """What train.check found, for the list of models: "blocks_user 불합격: 선율, 화성 {...}" -> "능력 미달: 선율, 화성"."""
+    if not check:
+        return "능력 확인 전"
+    low = re.search(r"불합격: (.*?) \{", check)
+    return f"능력 미달: {low[1]}" if low else "능력 합격"
+
+
 class Host:
     """host.swift in its own process."""
 
@@ -357,7 +365,7 @@ class Studio:
             x = read(f"{BOX}/models/{d}/model.json")
             if x and os.path.exists(f"{BOX}/models/{d}/merged.safetensors"):
                 out.append({"id": d, "name": x["name"], "path": f"{BOX}/models/{d}/merged.safetensors", "check": x.get("check"),
-                            "note": ", ".join(x["artists"] + ([f"MIDI {len(x['files'])}개"] if x["files"] else []))})
+                            "note": ", ".join(x["artists"] + ([f"MIDI {len(x['files'])}개"] if x["files"] else []) + [able(x.get("check"))])})
         return out
 
     def begin(self, model, bpm=None, split=None):

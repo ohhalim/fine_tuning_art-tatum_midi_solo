@@ -162,7 +162,11 @@ def check(folder, weights, temp):
                            stdout=f, stderr=subprocess.STDOUT)
     if r.returncode or not os.path.exists(out):
         return None
-    r = subprocess.run([sys.executable, "-W", "ignore", f"{p.ROOT}/near108/able72.py", out, "blocks_user"], capture_output=True, text=True)
+    pooled = f"{folder}/check_p"                             # able72.py reads the lines of these windows from <pooled>_score.json, which pool.sh makes
+    with open(f"{folder}/check.log", "a") as f:
+        if subprocess.run(["bash", f"{p.ROOT}/pool.sh", os.path.relpath(pooled, p.ROOT), out], stdout=f, stderr=subprocess.STDOUT).returncode:
+            return None
+        r = subprocess.run([sys.executable, "-W", "ignore", f"{p.ROOT}/near108/able72.py", pooled + ".json", "blocks_user"], stdout=subprocess.PIPE, stderr=f, text=True)
     return r.stdout.strip() or None
 
 
