@@ -47,6 +47,8 @@ AGAIN = 50                        # ms: no hand strikes one key twice so fast (n
 LOUD = 1.15                       # `play`: see Loud
 PACE = 1.6                        # with a record: how much slower time passes for the model, whose solos have four or five notes a second
 BESIDE = 25                       # ms after a place of the beat within which the left hand is on it: the answer sounds with the hand
+CALM = (1, .93)                   # bound to a beat the solo fills every place of it or strikes chord after chord, over held chords above all:
+                                  # it rests as often as recorded players (two_hand.rest), and each further note of a chord has this chance
 TURN = 500                        # ms: with SPLIT, the player's own solo is over after this long without a key of it
 BREATH, LONGER = 400, 2000        # it ends at the first gap this long, or this much later: at once would be inside a phrase two times in three
 
@@ -302,6 +304,7 @@ class Plan:
         self.beat, self.pace, self.near = beat, pace, round(CHORD_MS * pace / 10) * 10         # onsets are tens of ms
         self.gen, self.seed = model.torch.Generator().manual_seed(seed), seed
         self.fresh = h.Fresh(model) if beat else None
+        self.calm = CALM if beat else None             # see CALM
         self.start = sorted(model.rh + model.lh + [model.id["<T>"]])
         self.onset = {v: model.id[("onset", v)] for v in range(0, h.SEG, 10)}
         self.durs = [model.id[t] for t in model.vocab if isinstance(t, tuple) and t[0] == "dur" and t[1] > 0]
@@ -354,7 +357,8 @@ class Plan:
         near = [e[0] for e in self.ev[-12:] if abs(e[0][0] - s) <= 30]
         if not any(n[4] and n[0] == s for n in near):
             return 1.0
-        return self.warm(self.chords[any(not n[4] for n in near)])
+        c = self.chords[any(not n[4] for n in near)]
+        return min(self.warm(c), self.calm[1]) if self.calm and self.beat.zero is not None else self.warm(c)
 
     def warm(self, temp):
         return h.heat(temp, (e[0][0] for e in reversed(self.ev) if not e[0][4]), self.low)
@@ -398,6 +402,8 @@ class Plan:
             on = [(e[0][0], e[0][4]) for e in self.ev]
             right, left = [t for t, r in on if r], [t for t, r in on if not r]
             self.low = max(self.low, h.rest(right, left, self.phrase[1], self.seed) if isinstance(self.phrase, tuple) else h.breath(right, left, self.phrase))
+            if self.calm and self.calm[0] and self.beat.zero is not None:
+                self.low = max(self.low, h.rest(right, left, self.calm[0], self.seed, bound=True))
         if self.low >= until or (self.next and self.next[0] > until):
             return None                             # what comes next is known and lies beyond the horizon
         mark, keep, seg0 = m.n, self.logp, self.t0 + self.seg * S
@@ -432,7 +438,7 @@ class Plan:
             more = self.more(s)
             if more < 1 and float(m.torch.rand(1, generator=self.gen)) >= more:
                 m.cut(mark)
-                self.logp, self.low = keep, s + 10          # the chord ends here
+                self.logp, self.low = keep, s + 10 + (self.near if self.calm and self.beat.zero is not None else 0)      # the chord ends here
                 return True
         if tok[0] == h.INST[0] or again or s > until:
             m.cut(mark)

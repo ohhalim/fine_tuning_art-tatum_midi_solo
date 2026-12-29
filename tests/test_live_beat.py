@@ -109,7 +109,11 @@ class FreshTest(unittest.TestCase):
         longest = {}
         for bpm in (None, 125):
             gen = sorted(session(Stuck(), 1.6 if bpm else 1, bpm)[0])
-            line, best, run = [n[2] for n in gen], 0, 0
+            tops = {}
+            for n in gen:                                                              # a chord is something else: its other notes come after the choice
+                k = next((t for t in tops if abs(t - n[0]) <= 30), n[0])
+                tops[k] = -k if k in tops else n[2]
+            line, best, run = [tops[t] for t in sorted(tops)], 0, 0
             for a, b in zip(line, line[1:]):
                 run = run + 1 if a == b else 0
                 best = max(best, run)
@@ -192,12 +196,53 @@ class LiveBeatTest(unittest.TestCase):
             beat = Beat(126)
             beat.zero = (5000 + shift) / 1.6
             p = s.Plan(Even(), temp=TEMP, beat=beat, pace=1.6)
+            p.calm = None                                          # its rests are holes too
             p.put([[0, 400, 48, 60, 0]])
             while p.step(12000) is not None:
                 pass
             on = [e[0][0] for e in p.ev]
             self.assertEqual(on, sorted(on))
             self.assertLess(max(b - a for a, b in zip(on, on[1:])) / 1.6, 400, shift)
+
+    def test_it_rests_and_thins_its_chords_over_held_chords(self):
+        """Over one held chord a bar the rules of the free solo are off: bound to a beat it went on in sixteenths or in chords of four."""
+        class Four(Fake):
+            """Four notes at once, the next four 190 ms later, without end."""
+            def feed(self, tokens):
+                super().feed(tokens)
+                lp, at, n = torch.full((len(self.vocab),), -30.0), 0, 0
+                for t in reversed(self.seq[max(0, self.n - 40):self.n]):         # the last onset, and how many notes it has
+                    if t == "<T>" or t[0] == "onset" and n and t[1] != at:
+                        break
+                    at, n = (t[1], n + 1) if t[0] == "onset" else (at, n)
+                due = at if n % 4 else at + 190 if n else 0
+                lp[self.rh if due < s.h.SEG else self.id["<T>"]] = 0.0
+                for v in range(0, s.h.SEG, 10):
+                    lp[self.id[("onset", v)]] = -abs(v - due) / 3
+                lp[self.id[("dur", 100)]] = 0.0
+                return lp
+
+        def solo(calm, seed):
+            beat = Beat(126); beat.zero = 0.0
+            p = s.Plan(Four(), seed=seed, temp=TEMP, beat=beat, pace=1.6)
+            self.assertEqual(p.calm, s.CALM)
+            p.calm = p.calm if calm else None
+            p.put([[0, 3000, 48, 60, 0]])
+            while p.step(24000) is not None:
+                pass
+            runs, size = [1], []
+            for a, b in zip([None] + [e[0][0] for e in p.ev if e[0][4]], [e[0][0] for e in p.ev if e[0][4]]):
+                if a is not None and b - a <= 30:
+                    size[-1] += 1
+                    continue
+                size.append(1)
+                runs = [1] if a is None else runs[:-1] + [runs[-1] + 1] if b - a <= 350 else runs + [1]
+            return runs, sum(size) / len(size)
+        plain, calm = [solo(False, k) for k in range(2)], [solo(True, k) for k in range(2)]
+        self.assertEqual({len(r) for r, _ in plain}, {1})                        # one line without end
+        self.assertGreater(sum(len(r) for r, _ in calm), 3)
+        self.assertLess(max(x for _, x in calm), min(x for _, x in plain) - .3)
+        self.assertIsNone(s.Plan(Fake(), temp=TEMP).calm)
 
     def test_order(self):
         """The context stays in order of time, or the model would read nonsense."""
@@ -208,7 +253,7 @@ class LiveBeatTest(unittest.TestCase):
                 p.step(400 + 180 * k)
             on = [e[0][0] for e in p.ev]
             self.assertEqual(on, sorted(on))
-            self.assertGreater(len(on), 20)
+            self.assertGreater(len(on), 12)
             seq = [t for t in p.m.seq[:p.m.n] if t == "<T>" or t[0] == "onset"]
             last = -1
             for t in seq:
