@@ -360,7 +360,7 @@ def again(r, old):
     """Is it the recording that had this name before, cut or partly played again, and not another one? A second folder starts at
     take01 again. Of the runs of eight notes two performances of one tune by one pianist shared .37 at most, others .01."""
     runs, seen = h.grams(r["notes"]), set(h.grams(old["notes"]))
-    return same_left(r, old) or 2 * sum(g in seen for g in runs) >= len(runs)
+    return same_left(r, old) or bool(runs) and 2 * sum(g in seen for g in runs) >= len(runs)
 
 
 def place(recs, sides, old={}):

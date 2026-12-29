@@ -36,6 +36,11 @@ class WhoseTest(unittest.TestCase):
         a, b, c = take("a", 1), take("b", 2), take("c", 3)
         b["notes"] = sorted([n for n in a["notes"] if not n[4]] + [n for n in b["notes"] if n[4]])
         self.assertEqual(sorted(sorted(x["title"] for x in g) for g in w.groups([a, c, b])), [["a", "b"], ["c"]])
+        b["notes"] = [n for n in b["notes"] if n[0] >= 60000]                                     # a part that begins elsewhere
+        a["notes"] = [n for n in a["notes"] if n[0] < 150000]
+        self.assertEqual(len(w.groups([a, b, c])), 2)
+        c["notes"] = [n for n in c["notes"] if not n[4]][:5]                                      # next to nothing is like nothing
+        self.assertEqual(len(w.groups([a, b, c])), 2)
 
     def test_verdict(self):
         good = w.verdict([row(5.0, 4.8 + i / 100, 4.9, 4.95) for i in range(8)])
@@ -64,18 +69,36 @@ class WhoseTest(unittest.TestCase):
             self.assertFalse({x["title"] for x in data if x["artist"] == "me"} & {x["title"] for x in t})
             self.assertAlmostEqual(p.read(f"{run}/plan.json")["share"], p.SHARE, delta=.1)
             p.put(f"{run}/lora_{p.UPDATES}.pt", "x")
+            if len(taught) == 2:                                                                  # cut off while the adapter was written
+                raise SystemExit("단계 실패")
+            p.save(f"{run}/train.json", {"heldout": {str(p.UPDATES): {}}})
         by = {"start.pt": 5.0, f"lora_{p.UPDATES}.pt": 4.0, "a.pt": 4.5, "b.pt": 4.7}
         with mock.patch.object(w.h, "Model"), mock.patch.object(p, "wear", lambda m, path: worn.append(os.path.basename(path))), \
                 mock.patch.object(w, "error", lambda m, notes: (by[worn[-1]] * 10, 10)), mock.patch.object(p, "NEED", 1):
             ask = lambda: w.check(songs, d, base, {"adapter": "start.pt", "teacher": "start.pt", "keys": 1}, {"a": "a.pt", "b": "b.pt"}, train, log=lambda x: None)      # noqa: E731
+            with self.assertRaises(SystemExit) as e:
+                ask()
+            self.assertNotIsInstance(e.exception, w.Unknown)
             rows = ask()
-            self.assertEqual((len(rows), len(taught)), (5, 4))
+            self.assertEqual((len(rows), len(taught)), (5, 5))
             for x in rows:
                 self.assertEqual((x["start"], x["me"], x["others"]), (5.0, 4.0, {"a": 4.5, "b": 4.7}))
             n = len(worn)
             self.assertEqual(ask(), rows)                                                         # stopped and started again: nothing twice
-            self.assertEqual((len(worn), len(taught)), (n, 4))
-            self.assertRaisesRegex(SystemExit, "3개 이상", w.check, songs[:2], d + "/x", base, {}, {}, train)
+            self.assertEqual((len(worn), len(taught)), (n, 5))
+            quiet = [{**x, "notes": [n for n in x["notes"] if not n[4] or n[0] < 5000]} for x in songs[2:]]
+            for few in (songs[:2], songs[:2] + quiet):
+                self.assertRaisesRegex(w.Unknown, " 2개.*3개 이상", w.check, few, d + "/x", base, {}, {}, train)
+
+    def test_what_cannot_be_told_and_what_failed(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with mock.patch.object(w, "judge", side_effect=w.Unknown("녹음 2개")):
+            w.inside(f"{d}/a.json")
+        self.assertEqual(p.read(f"{d}/a.json"), {"pass": None, "why": "녹음 2개"})
+        with mock.patch.object(w, "judge", side_effect=SystemExit("단계 실패")):
+            self.assertRaises(SystemExit, w.inside, f"{d}/b.json")
+        self.assertFalse(os.path.exists(f"{d}/b.json"))
 
 
 if __name__ == "__main__":

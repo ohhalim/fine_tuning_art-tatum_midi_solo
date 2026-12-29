@@ -288,8 +288,17 @@ def gpu(lock):
 def step(log, *args):
     """One script in its own process, so that its memory is given back. The parent dying takes it along (see main)."""
     with open(log, "a") as f:
-        r = subprocess.run([sys.executable, "-u", "-W", "ignore", *map(str, args)], cwd=os.path.dirname(HERE), stdout=f, stderr=subprocess.STDOUT)
-    if r.returncode:
+        q = subprocess.Popen([sys.executable, "-u", "-W", "ignore", *map(str, args)], cwd=os.path.dirname(HERE), stdout=f, stderr=subprocess.STDOUT)
+        try:
+            q.wait()
+        except BaseException:                                                # asked first, not killed: it may have a step of its own to stop
+            q.terminate()
+            try:
+                q.wait(10)
+            except subprocess.TimeoutExpired:
+                q.kill()
+            raise
+    if q.returncode:
         raise SystemExit(f"단계 실패({os.path.basename(str(args[0]))} {args[1]}). 기록: {log}")
 
 
@@ -524,7 +533,7 @@ def personalize(c, r, trial=False):
             r.ce(run)
         rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start["true_lh"]["rh"], "ce_new": now["true_lh"]["rh"], "ce_limit": top,
                "lean_old": lean(start), "lean_new": lean(now), "lean_limit": low, "kept": kept, "move": move(read(f"{run}/ce.json")), "judge": {}}
-        if kept and not trial and read(f"{run}/test.json").get("own"):           # the recordings of `trial` are by several pianists
+        if kept and not trial and any((read(c.own) or {}).get(k) for k in ("train", "test")):      # the recordings of `trial` are by several pianists
             if not read(f"{run}/whose.json"):
                 print("녹음을 나눠 빼며 본인을 배웠는지 확인, 약 35분", flush=True)
                 r.whose(run)
@@ -668,10 +677,14 @@ def dry():
     print("흐름 점검 끝. 위 숫자는 모델 없이 만든 값이며 best.txt와 연주 기록은 그대로")
 
 
-def main(mode="run", *a):
+def tidy():
     for x in (signal.SIGTERM, signal.SIGHUP):                            # leave through `finally`: stop the child, free the lock
         if signal.getsignal(x) != signal.SIG_IGN:                        # nohup
             signal.signal(x, lambda *_: sys.exit("중단됨. 같은 명령으로 이어서 실행"))
+
+
+def main(mode="run", *a):
+    tidy()
     try:
         {"run": lambda: personalize(Place(), Real()), "undo": lambda: undo(Place()), "dry": dry, "train": train, "ce": ce,
          "trial": lambda own="": trial(Place(), Real(), {"": False, "own": True}[own])}[mode](*a)

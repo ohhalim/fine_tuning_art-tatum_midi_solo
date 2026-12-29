@@ -25,14 +25,30 @@ import personalize as p  # noqa: E402
 import two_hand as h  # noqa: E402
 
 FOLDS, LEAST = 4, 3             # rounds; recordings over different left hands without which nothing can be said
+ENOUGH = 100                    # right-hand notes that make a recording one to be tested on; others are only learned
 MARGIN, MOST = .02, .75         # more than the others' lessons by this much a note, on this share of the recordings
+
+
+class Unknown(SystemExit):
+    """There is no telling from these recordings. A step that fails is another matter: it is run again."""
+
+
+def same_hand(a, b, notes=12, ms=20):
+    """Is there a place where both have one and the same left hand? Long takes over one left hand are cut at the rests of either (own_playing.cut_long),
+    so that their parts need not begin together."""
+    x, y = ([n for n in r["notes"] if not n[4]] for r in (a, b))
+    at = {}
+    for i in range(len(y) - notes + 1):
+        at.setdefault(tuple(n[2] for n in y[i:i + notes]), []).append(i)
+    return any(all(abs((x[i + k][0] - x[i][0]) - (y[q + k][0] - y[q][0])) <= ms for k in range(notes))
+               for i in range(len(x) - notes + 1) for q in at.get(tuple(n[2] for n in x[i:i + notes]), ()))
 
 
 def groups(songs):
     """Recordings that share a left hand or a tune are one: who has learned one of them knows half of the other."""
     out = []
     for x in songs:
-        near = [g for g in out if any(own.again(x, y) or own.again(y, x) for y in g)]
+        near = [g for g in out if any(own.again(x, y) or own.again(y, x) or same_hand(x, y) for y in g)]
         out = [g for g in out if g not in near] + [[y for g in near for y in g] + [x]]
     return out
 
@@ -91,22 +107,23 @@ def check(songs, folder, base, start, others, train, log=print):
     for x in songs:
         by.setdefault(x["title"], []).append(x)
     whole = [{"title": t, "notes": h.order([n for x in v for n in x["notes"]])} for t, v in by.items()] if any(len(v) > 1 for v in by.values()) else songs
-    gs = groups(whole)
+    cut = {t: [y for x in v for y in p.pieces(x)] for t, v in by.items()}
+    gs = [g for g in groups(whole) if sum(n[4] for x in g for y in cut[x["title"]] for n in y["notes"]) >= ENOUGH]
     if len(gs) < LEAST:
-        raise SystemExit(f"서로 다른 왼손의 녹음 {len(gs)}개. {LEAST}개 이상 필요")
+        raise Unknown(f"오른손이 충분하고 왼손이 서로 다른 녹음 {len(gs)}개. {LEAST}개 이상 필요")
     out, errors = rounds(gs, random.Random(0)), p.read(f"{folder}/errors.json") or {}
     for k, away in enumerate(out):
         gone = {x["title"] for g in away for x in g}
         run, lesson = f"{folder}/{k}", [x for x in songs if x["title"] not in gone]
         if sum(map(p.size, lesson)) < p.NEED:
-            raise SystemExit(f"녹음이 모자람: 학습 창 {sum(map(p.size, lesson))}개, 필요 {p.NEED}개")
+            raise Unknown(f"녹음이 모자람: 학습 창 {sum(map(p.size, lesson))}개, 필요 {p.NEED}개")
         if not os.path.exists(f"{run}/plan.json"):
             data, share = p.mixed(base, [{**x, "artist": "me"} for x in lesson])
             p.save(f"{run}/data.json", data)
-            tests = [y for t in sorted(gone) for x in by[t] for y in p.pieces(x)]
+            tests = [y for t in sorted(gone) for y in cut[t]]
             p.save(f"{run}/test.json", {"liked": [], "own": tests, "rest": []})
             p.save(f"{run}/plan.json", {**start, "trial": True, "updates": p.UPDATES, "save": p.UPDATES, "lr": p.LR, "share": share})
-        if not os.path.exists(f"{run}/lora_{p.UPDATES}.pt"):
+        if str(p.UPDATES) not in (p.read(f"{run}/train.json") or {}).get("heldout", {}):         # written after the adapter, which may have been cut off
             log(f"{k + 1}/{len(out)}번째: {', '.join(sorted(gone))}을 빼고 학습")
             train(run)
     m = None
@@ -130,20 +147,20 @@ def check(songs, folder, base, start, others, train, log=print):
 
 
 def judge(c, path=None):
-    """The verdict on the player's recordings, or a SystemExit that says why there is none. The GPU is the caller's."""
+    """The verdict on the player's recordings, or an Unknown that says why there is none. The GPU is the caller's."""
     songs = p.read(path or c.own)
     if not songs:
-        raise SystemExit("읽어 둔 녹음 없음. 먼저 personalize.sh read <녹음 폴더>")
+        raise Unknown("읽어 둔 녹음 없음. 먼저 personalize.sh read <녹음 폴더>")
     songs = songs["train"] + songs["test"]
     old, lora, log, prev, data = p.in_use(c)
     first = prev["teacher"] if prev else lora                            # before it has heard the player
     folder = f"{c.root}/others"
     with_ = sorted(f for f in os.listdir(folder) if f.endswith(".pt")) if os.path.isdir(folder) else []
     if len(with_) < 2:
-        raise SystemExit(f"비교할 피아니스트 모델 없음: {folder}")
+        raise Unknown(f"비교할 피아니스트 모델 없음: {folder}")
     with open(f"{folder}/start.txt") as f:
         if os.path.realpath(f.read().strip()) != os.path.realpath(first):
-            raise SystemExit("비교할 피아니스트 모델이 지금 기본 모델에서 배운 것이 아니라 비교할 수 없음")
+            raise Unknown("비교할 피아니스트 모델이 지금 기본 모델에서 배운 것이 아니라 비교할 수 없음")
     out = f"{c.root}/personal/whose_{hashlib.sha1(json.dumps([first, [[x['title'], x['notes']] for x in songs], with_]).encode()).hexdigest()[:10]}"
     start = {"adapter": first, "teacher": first, "keys": log.get("keys", int("guide" in log))}
     rows = check(songs, out, p.read(data), start, {f[:-3]: f"{folder}/{f}" for f in with_}, lambda r: p.step(f"{r}/train.log", "scripts/personalize.py", "train", r))
@@ -160,10 +177,11 @@ def inside(out):
     """For personalize.py, which holds the GPU. Without a verdict `pass` is None and `why` says what is missing."""
     try:
         v = judge(p.Place())
-    except SystemExit as e:
+    except Unknown as e:
         v = {"pass": None, "why": str(e)}
     p.save(out, v)
 
 
 if __name__ == "__main__":
+    p.tidy()
     {"run": run, "inside": inside}[sys.argv[1]](*sys.argv[2:])
