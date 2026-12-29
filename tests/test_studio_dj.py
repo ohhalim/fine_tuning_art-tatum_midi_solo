@@ -220,7 +220,7 @@ class DeskTest(unittest.TestCase):
         a, = self.calls("solo")
         self.assertNotIn("--like", a)                                                       # by the player's lines, if there are any
         self.assertFalse(self.ask("/api/dj")[1]["mine"])
-        self.assertEqual((a[1], a[2:10], a[a.index("--model") + 1], a[-1]), (f"{TMP}/dj/one.mp3", ["--bar", "17", "--place", "before", "--bars", "8", "--many", "16"], f"{TMP}/best.safetensors", "--json"))
+        self.assertEqual((a[1], a[2:10], a[a.index("--model") + 1], a[-1]), (f"{TMP}/dj/one.mp3", ["--bar", "17", "--place", "before", "--bars", "8", "--many", "32"], f"{TMP}/best.safetensors", "--json"))
         self.assertEqual(self.calls("hear")[0][2:6], ["--take", "0", "--sound", os.path.realpath(f"{TMP}/studio/sounds/a.fxp")])        # the best ones become sound by themselves
         seen = [(x["what"], x["going"]) for x in list(pages.queue)]
         self.assertEqual([x for k, x in enumerate(seen) if x not in seen[:k]], [("solo", True), ("solo", False), ("hear", True), ("hear", False)])

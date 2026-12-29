@@ -1,7 +1,7 @@
 """Puts a solo of the model into a track before the set: at its drop, in its time, over its chords. docs/DJ_SOLO.md
 
     make.py show <track>                                        beats, key, chords and the places where it drops
-    make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 16] [--clock 1.6 | 1.2-2.0 | 0] [--like no] [--model W] [--out DIR]
+    make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 32] [--clock 1.6 | 1.2-2.0 | 0] [--like no] [--model W] [--out DIR]
                          [--chords "Am7 F C G"]              its chords as you know them, a bar each, from the first bar of the solo on
     make.py hear <plan.json> [--take K] [--sound S]              the best six (or one) as short pieces of the track with the solo, to compare
     make.py mix  <plan.json> [--take K] [--sound S]              the chosen solo as sound: the track with it, a sampler loop, MIDI
@@ -105,7 +105,7 @@ def scene(a, bar, place="before", bars=8, clock=CLOCK, chords=""):
             "use": a["use"][first:first + bars + 1] if a.get("use") and not chords.strip() else None}
 
 
-def solos(m, s, many=16, temp=1.0, otemp=None, seed=0, tell=None):
+def solos(m, s, many=32, temp=1.0, otemp=None, seed=0, tell=None):
     """`many` solos for a scene, each with its numbers."""
     left, out = d.left_hand(s["chords"], times=s.get("often", OFTEN)), []
     clock = tuple(s["clock"]) if isinstance(s["clock"], (list, tuple)) else s["clock"] or 1.0
@@ -214,7 +214,7 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("what", choices=("list", "show", "solo", "hear", "mix")); p.add_argument("name", nargs="?", default="")
     p.add_argument("--bar", type=int); p.add_argument("--place", choices=("before", "on"), default="before"); p.add_argument("--bars", type=int, default=8)
-    p.add_argument("--many", type=int, default=16); p.add_argument("--clock", default=""); p.add_argument("--chords", default=""); p.add_argument("--like", choices=("yes", "no"), default="yes"); p.add_argument("--model", default=""); p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--many", type=int, default=32); p.add_argument("--clock", default=""); p.add_argument("--chords", default=""); p.add_argument("--like", choices=("yes", "no"), default="yes"); p.add_argument("--model", default=""); p.add_argument("--seed", type=int, default=0)
     p.add_argument("--take", type=int, default=0); p.add_argument("--sound", default=SOUND); p.add_argument("--out", default=f"{BOX}/out"); p.add_argument("--json", action="store_true")
     o = p.parse_args(argv)
     say = lambda **x: print(json.dumps(x, ensure_ascii=False), flush=True) if o.json else None
