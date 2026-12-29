@@ -498,6 +498,7 @@ class RealPorts(unittest.TestCase):
         for hand in self.heard.values():
             down = set()
             for _, m in hand:
+                self.assertIsNotNone(r.s.event(m), f"neither a note nor the pedal: {m}")
                 x, press = r.what(m)
                 (down.add if press else down.discard)(x)
             self.assertEqual(down, set())
