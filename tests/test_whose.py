@@ -1,0 +1,82 @@
+"""Whether a model has learned the player (scripts/whose.py): recordings kept out in turn, and what is asked of the errors. No model."""
+import contextlib
+import io
+import os
+import random
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+import personalize as p
+import whose as w
+
+
+def take(name, seed, seconds=200):
+    r = random.Random(seed)
+    left = [[t, t + 900, r.randrange(40, 55), 60, 0] for t in range(0, seconds * 1000, 1000)]
+    return {"title": name, "notes": sorted(left + [[t, t + 150, r.randrange(65, 85), 70, 1] for t in range(100, seconds * 1000, 250)])}
+
+
+def row(start, me, *others):
+    return {"start": start, "me": me, "others": {f"p{i}": x for i, x in enumerate(others)}}
+
+
+class WhoseTest(unittest.TestCase):
+    def test_every_recording_is_kept_out_once(self):
+        songs = [take(f"t{i}", i, 100 + 40 * i) for i in range(7)]
+        out = w.rounds(w.groups(songs), random.Random(0))
+        self.assertEqual(len(out), 4)
+        self.assertEqual(sorted(x["title"] for r in out for g in r for x in g), sorted(x["title"] for x in songs))
+        self.assertEqual(len(w.rounds(w.groups(songs[:3]), random.Random(0))), 3)
+
+    def test_two_solos_over_one_left_hand_stay_together(self):
+        a, b, c = take("a", 1), take("b", 2), take("c", 3)
+        b["notes"] = sorted([n for n in a["notes"] if not n[4]] + [n for n in b["notes"] if n[4]])
+        self.assertEqual(sorted(sorted(x["title"] for x in g) for g in w.groups([a, c, b])), [["a", "b"], ["c"]])
+
+    def test_verdict(self):
+        good = w.verdict([row(5.0, 4.8 + i / 100, 4.9, 4.95) for i in range(8)])
+        self.assertTrue(good["pass"])
+        self.assertAlmostEqual(good["more"], 4.925 - 4.835, places=6)
+        # as good as another pianist's lesson: it has learned to play over chords, not who plays
+        same = w.verdict([row(5.0, 4.8, 4.8, 4.81)] * 8)
+        self.assertEqual(same["tests"], {"gain": True, "every": False, "more": False, "most": True})
+        # one recording that carries the rest
+        one = w.verdict([row(5.0, 3.0, 5.0, 5.0)] + [row(5.0, 5.01, 5.0, 5.0)] * 7)
+        self.assertEqual(one["tests"], {"gain": False, "every": True, "more": True, "most": False})
+        self.assertFalse(w.verdict([row(5.0, 5.1, 5.2, 5.2)] * 8)["pass"])                      # better than the others, worse than the start
+        for v in (good, one):
+            with contextlib.redirect_stdout(io.StringIO()) as f:
+                w.say(v)
+            self.assertIn("나를 배웠음" if v["pass"] else "말할 수 없음", f.getvalue())
+
+    def test_rounds_from_lessons_to_rows(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        songs, base, taught, worn = [take(f"own t{i}", i) for i in range(5)], [{"title": "x", "artist": "y", "notes": take("x", 99)["notes"]}], [], []
+
+        def train(run):
+            taught.append(run)
+            data, t = p.read(f"{run}/data.json"), p.read(f"{run}/test.json")["own"]
+            self.assertFalse({x["title"] for x in data if x["artist"] == "me"} & {x["title"] for x in t})
+            self.assertAlmostEqual(p.read(f"{run}/plan.json")["share"], p.SHARE, delta=.1)
+            p.put(f"{run}/lora_{p.UPDATES}.pt", "x")
+        by = {"start.pt": 5.0, f"lora_{p.UPDATES}.pt": 4.0, "a.pt": 4.5, "b.pt": 4.7}
+        with mock.patch.object(w.h, "Model"), mock.patch.object(p, "wear", lambda m, path: worn.append(os.path.basename(path))), \
+                mock.patch.object(w, "error", lambda m, notes: (by[worn[-1]] * 10, 10)), mock.patch.object(p, "NEED", 1):
+            ask = lambda: w.check(songs, d, base, {"adapter": "start.pt", "teacher": "start.pt", "keys": 1}, {"a": "a.pt", "b": "b.pt"}, train, log=lambda x: None)      # noqa: E731
+            rows = ask()
+            self.assertEqual((len(rows), len(taught)), (5, 4))
+            for x in rows:
+                self.assertEqual((x["start"], x["me"], x["others"]), (5.0, 4.0, {"a": 4.5, "b": 4.7}))
+            n = len(worn)
+            self.assertEqual(ask(), rows)                                                         # stopped and started again: nothing twice
+            self.assertEqual((len(worn), len(taught)), (n, 4))
+            self.assertRaisesRegex(SystemExit, "3개 이상", w.check, songs[:2], d + "/x", base, {}, {}, train)
+
+
+if __name__ == "__main__":
+    unittest.main()
