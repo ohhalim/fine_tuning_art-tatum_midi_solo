@@ -195,6 +195,7 @@ def mixed(s, notes, folder, name, sound=SOUND):
     out = {"track": base + ".wav", "sampler": base + " (샘플러).wav", "midi": base + ".mid"}
     midi(out["midi"], play, s["start"], s["bpm"])
     done, out["levels"] = mix.into(mix.decode(s["file"]), dry, (s["start"] - LEAD) / 1000, play, beat, drop=s["end"] / 1000 if s["place"] == "before" else None)
+    done, out["levels"]["turned"] = mix.fits(done)
     mix.write(out["track"], done)
     n = 2 * round((s["end"] - s["start"]) / 1000 * mix.RATE)           # exactly twice the bars: the pad's loop
     alone = dry[round(LEAD / 1000 * mix.RATE):][:n]
