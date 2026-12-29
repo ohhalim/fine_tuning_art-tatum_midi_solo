@@ -1,6 +1,6 @@
 """A model from chosen playing, for the studio page (docs/STUDIO.md).
 
-  train.py <job.json>      {"name", "folder", "artists": [names], "files": [.mid files], "liked": folder of performances, "minutes": per pianist, "start": weights}
+  train.py <job.json>      {"name", "folder", "artists": [names], "files": [.mid files], "liked": folder of performances, "solos": the same for the player's own solos, "minutes": per pianist, "start": weights}
   train.py index <out>     the pianists of all.json with their songs and minutes
   train.py look <.mid>...  what each recording holds and whether it can be used
 
@@ -114,24 +114,43 @@ def lessons(job):
             raise SystemExit(f"{a}의 자료가 없습니다.")
         tell(info=f"{a}: {len(got)}곡, {sum(map(length, got)):.0f}분")
         chosen += got
-    mine = [{"title": name, "notes": notes} for name, notes, _ in from_files(job["files"]) if notes]
+    read = [(name, own.cut_long(notes)) for name, notes, _ in from_files(job["files"]) if notes]
+    mine = [{"title": f"{name} {i}번째" if len(cut) > 1 else name, "notes": x} for name, cut in read for i, x in enumerate(cut, 1)]
     if mine:
-        tell(info=f"넣은 MIDI: {len(mine)}개, {sum(map(length, mine)):.0f}분")
+        tell(info=f"넣은 MIDI: {len(read)}개, {sum(map(length, mine)):.0f}분")
     liked = []
     if job.get("liked"):                                     # the player's own chords under them are kept as they were played
         with contextlib.redirect_stdout(io.StringIO()):
             s.liked(job["liked"], f"{job['folder']}/liked.json")
         liked = [{**x, "title": f"own liked {x['title']}"} for x in p.read(f"{job['folder']}/liked.json")]
         tell(info=f"마음에 든 솔로: {len(liked)}개, {sum(map(length, liked)):.1f}분")
+    turns = []
+    if job.get("solos"):                                     # what was marked is not learned twice
+        long = 0
+        for f, d in s.sessions(job["solos"]):
+            got = [{"title": f"own solo {f} {x[0][0]}", "artist": "me", "notes": x} for x in s.turns(d, marked=not liked)]
+            turns, long = turns + got, long + sum(map(length, got)) / d.get("pace", 1)
+        tell(info=f"내가 친 솔로: {len(turns)}조각, {long:.1f}분")
+        liked = liked + turns
     # "own" in front: two_hand.load_songs keeps every title that begins like a held-out song out of training
+    first = len(chosen)
     chosen = [{"title": f"own {i} {x['title']}", "artist": "me", "notes": x["notes"]} for i, x in enumerate(chosen + mine)]
+    if turns and not chosen:
+        raise SystemExit("번갈아 친 짧은 솔로만으로는 본인 쪽으로 옮겨지는 것이 확인되지 않았습니다. 내 녹음 MIDI나 피아니스트를 함께 골라 주세요.")
     if len(chosen) == 1 or not chosen and not liked:
         raise SystemExit("곡이 둘 이상 있어야 합니다. 하나는 학습에서 빼 두고 지나치게 외우는지 확인하는 데 씁니다.")
     if chosen:
-        away = chosen[::6] if len(chosen) > 2 else chosen[:1]
+        pool = chosen[:first] or chosen                      # beside a pianist's songs the player's own are all learned
+        away = pool[::6] if len(chosen) > 2 else pool[:1]
+        if 3 * sum(map(length, away)) > sum(map(length, chosen)):            # the first may be the half hour that the others are short beside
+            away = sorted(pool, key=length)[:len(away)]
         train, test = over_chords([x for x in chosen if x not in away], rng, weights) + liked, over_chords(away, rng, weights)
     else:
         train, test = [x for i, x in enumerate(liked) if i % 6], liked[::6]
+    used = {x["title"] for x in train} | {x["title"] for x in (away if chosen else [])}
+    for x, y in zip(mine, chosen[first:]):
+        if y["title"] not in used:
+            tell(warn=f"{x['title']}: 학습에 쓰지 못했습니다. 오른손 음이 너무 적거나(21초에 {LEAST}음 미만) 두 손의 화음이 맞지 않습니다.")
     test = [y for x in test for y in p.pieces(x)][:8]
     n = sum(map(p.size, train))
     if n < p.NEED or not test:
@@ -194,14 +213,15 @@ def go(path):
     p.step(f"{folder}/merge.log", "scripts/live_solo.py", "merge", p.BASE, f"{run}/lora_{n}.pt", f"{p.ARIA}/aria", f"{folder}/part.safetensors")
     os.replace(f"{folder}/part.safetensors", weights)
     p.put(f"{folder}/temp.txt", temp + "\n")
+    with contextlib.suppress(OSError):
+        os.remove(f"{run}/data.json")                        # 100 MB that can be made again
+    model = {"name": job["name"], "artists": job["artists"], "files": [os.path.basename(x) for x in job["files"]], "start": job["start"], "updates": n}
+    p.save(f"{folder}/model.json", {**model, "check": None})             # stopped from here on, it is a model that was not checked
     tell(step="능력 확인", part=0.88)
     said = check(folder, weights, temp)
     if said is None:
         tell(warn=f"능력은 확인하지 못했습니다. 기록: {folder}/check.log")
-    with contextlib.suppress(OSError):
-        os.remove(f"{run}/data.json")                        # 100 MB that can be made again
-    p.save(f"{folder}/model.json", {"name": job["name"], "artists": job["artists"], "files": [os.path.basename(x) for x in job["files"]],
-                                    "start": job["start"], "updates": n, "check": said})
+    p.save(f"{folder}/model.json", {**model, "check": said})
     tell(step="끝", part=1.0, done=True, check=said)
 
 

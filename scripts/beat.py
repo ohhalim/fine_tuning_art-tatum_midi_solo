@@ -22,6 +22,7 @@ class Beat:
         """Another record: where its beats lie is not known yet."""
         if not 60 <= float(bpm) <= 200:
             raise ValueError(f"빠르기는 60에서 200 사이: {bpm}")
+        self.odd = None                                    # a tap that lies far from the beat, until a second one agrees with it
         self.said, self.runs, self.zero = 60000 / float(bpm), [], None         # runs: taps struck one after the other, [(beat, time), ...] each
         self.gap, self.step = self.said, self.said / self.steps
 
@@ -29,8 +30,19 @@ class Beat:
         """A key struck with the beat. The last taps tell where the beat lies; one far from it means the player begins anew. Taps at three
         moments tell the tempo too, if they lie on a line: 126 typed in for 126.1 is 50 ms off after a minute. At two moments it may as well
         be the record that was touched, and then the tempo that was typed in is right."""
+        last = self.runs[-1][-1][1] if self.runs else None
+        again = last is not None and t - last >= 8.5 * self.gap                      # the player taps again after a while
         if self.zero is not None and abs(self.off(t)) > self.gap / 6:
-            self.runs, self.gap = [], self.said
+            if not again:
+                self.runs, self.gap = [], self.said
+            elif self.odd is None or not abs((t - self.odd) / self.gap - round((t - self.odd) / self.gap)) < 1 / 6 or t - self.odd > 8.5 * self.gap:
+                self.odd = t                                                         # one key alone may be a slip: the next one tells
+                return
+            else:                                                                    # two agree: the beat lies here, and what the runs before say of the tempo stays
+                k = round((self.odd - self.zero) / self.gap)
+                self.runs = (self.runs + [[(k, self.odd)]])[-3:]
+                self.zero, last = self.odd - k * self.gap, self.odd
+        self.odd = None
         k = round((t - self.zero) / self.gap) if self.runs else 0
         if self.runs and t - self.runs[-1][-1][1] < 8.5 * self.gap:
             self.runs[-1] = (self.runs[-1] + [(k, t)])[-8:]

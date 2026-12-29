@@ -196,6 +196,16 @@ class StudioTest(unittest.TestCase):
         last = [x for x in list(q.queue) if x["event"] == "play"][-1]
         self.assertEqual((last["state"], last["why"]), ("off", "no model"))
 
+    def test_an_old_candidate_is_not_offered(self):
+        other = f"{TMP}/other.safetensors"
+        write(other, "")
+        write(f"{TMP}/new.txt", other + "\n")
+        self.addCleanup(os.remove, f"{TMP}/new.txt")
+        t = os.path.getmtime(f"{TMP}/best.txt")
+        for when, there in ((t + 5, True), (t - 5, False)):
+            os.utime(f"{TMP}/new.txt", (when, when))
+            self.assertEqual("new" in [m["id"] for m in self.ask("/api/state")[1]["models"]], there)
+
     def test_the_list_says_whether_a_model_kept_its_abilities(self):
         self.assertEqual([server.able(x) for x in (None, "blocks_user 합격 {'화성': 0.93}", "blocks_user 불합격: 선율, 초당 음 {'화성': 0.77}")], ["능력 확인 전", "능력 합격", "능력 미달: 선율, 초당 음"])
 
@@ -234,6 +244,24 @@ class StudioTest(unittest.TestCase):
             write(f"{TMP}/sessions/a.json", json.dumps({"marks": [100, 200]}))
             write(f"{TMP}/sessions/b.json", "broken")
             self.assertEqual(self.ask("/api/state")[1]["liked"], 2)
+
+    def test_own_solos_are_counted_in_minutes(self):
+        keys = [a for t in range(0, 30000, 250) for a in (["on", t, 74, 60], ["off", t + 200, 74, 0])] + [["on", 0, 48, 60], ["off", 30000, 48, 0]]
+        with mock.patch.object(server, "SESSIONS", f"{TMP}/solos"):
+            self.assertEqual(self.ask("/api/state")[1]["soloed"], 0)
+            for name, x in (("a", {"left": keys, "right": [], "split": 72}), ("b", {"left": keys, "right": []}), ("c", {"left": [["on"]], "split": 72}), ("d", {"left": keys, "right": [], "split": 72})):
+                write(f"{TMP}/solos/{name}.json", json.dumps(x))
+            write(f"{TMP}/solos/e.json", "broken")
+            self.assertEqual(self.ask("/api/state")[1]["soloed"], 1.0)
+
+    def test_many_files_are_read_once(self):
+        with mock.patch.object(self.studio, "look", mock.Mock(return_value={"files": ["a.mid"], "recordings": []})) as look:
+            for name in "ab":
+                self.assertEqual(self.studio.upload(f"many {name}.mid", b"MThd" + name.encode(), more=True), self.studio.uploads())
+            look.assert_not_called()
+            self.assertEqual(self.studio.upload("many c.mid", b"MThdc"), look.return_value)
+        for name in "abc":
+            os.remove(f"{server.BOX}/uploads/many {name}.mid")
 
     def test_quitting_lets_an_experiment_go_on(self):
         night = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -301,6 +329,16 @@ class LessonsTest(unittest.TestCase):
         self.assertEqual((pooled + ".json", ran[1][1][3]), (os.path.normpath(ran[2][1][-2]), f"{self.dir}/check.json"))
         self.assertEqual((go("pool.sh")[0], len(go("pool.sh")[1]), go("many.py")[0]), (None, 2, None))
 
+    def test_the_players_own_songs_are_learned_beside_a_pianist(self):
+        own = [[150 * k, 150 * k + 140, 40 + k % 40, 60, int(k % 4 > 0)] for k in range(1000)]
+        for n in range(1, 8):                                                                 # whatever number of the pianist's songs comes before it
+            said = []
+            with mock.patch.object(self.t, "pick", lambda songs, *x: songs[:n]), mock.patch.object(self.t, "from_files", lambda paths: [("mine", own, ""), ("thin", own[::12], "")]), \
+                    mock.patch.object(self.t, "tell", lambda **x: said.append(x.get("warn"))), mock.patch.object(self.t.p, "NEED", 1):
+                plan = self.lessons(["A"])
+            self.assertTrue(any("mine" in x for x in plan["train"]), n)
+            self.assertEqual([x[:4] for x in said if x], ["thin"])                            # and a recording that gives nothing is named
+
     def test_a_song_is_kept_away_from_training(self):
         plan = self.lessons(["A"])
         self.assertEqual(len({x[:7] for x in plan["train"]}), 2)                            # three songs of five minutes, one of them for the test
@@ -313,6 +351,25 @@ class LessonsTest(unittest.TestCase):
         with mock.patch.object(self.t.p, "NEED", 1):
             plan = self.lessons([], "sessions")
         self.assertEqual((len(plan["train"]), plan["test"][0][:9]), (3, "own liked"))
+
+    def test_own_solos(self):
+        x = [[150 * k, 150 * k + 140, 40 + k % 40, 60, int(k % 4 > 0)] for k in range(200)]
+        with mock.patch.object(self.t.s, "sessions", lambda folder: [(f"s{i}", {}) for i in range(4)]), mock.patch.object(self.t.s, "turns", mock.Mock(return_value=[x])) as turns:
+            job = {"name": "x", "folder": self.dir, "artists": ["A"], "files": [], "minutes": 12, "start": "now", "solos": "sessions"}
+            self.t.lessons(job)
+            self.assertEqual(sum(t.startswith("own solo") for t in self.saved["plan.json"]["train"]), 4)
+            self.assertTrue(turns.call_args.kwargs["marked"])                                   # nothing else learns the marked ones
+            self.t.lessons({**job, "liked": "sessions"})
+            self.assertFalse(turns.call_args.kwargs["marked"])
+            with mock.patch.object(self.t.p, "NEED", 1), self.assertRaisesRegex(SystemExit, "짧은 솔로만으로는"):
+                self.t.lessons({**job, "artists": []})
+        self.assertEqual(self.ask_nothing_but_solos(), 400)
+
+    def ask_nothing_but_solos(self):
+        try:
+            server.Studio.learn(mock.Mock(lock=threading.Lock(), job=None, dj=mock.Mock(solo_job=lambda: None), uploads=lambda: {}), "x", [], False, use_solos=True)
+        except server.Wrong as e:
+            return 400 if "짧은 솔로만으로는" in str(e) else str(e)
 
     def test_too_little(self):
         for artists, need in ((["A"], 10 ** 6), (["Nobody"], 1), ([], 1)):

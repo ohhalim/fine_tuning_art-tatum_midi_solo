@@ -236,7 +236,9 @@ def into(track, dry, start, notes, beat, under=UNDER, dip=DIP, floor=9.0, drop=N
     out = track.copy()
     out[a:z] = new
     top = max(TOP, float(np.abs(track).max()))
-    out[a:z] = limit(new, min(top, .999), rate, where=slope(len(new), [[0, heard_to]], rate))                               # a loud record is above full scale already: no lower than it was
+    # a loud record is above full scale already: no lower than it was. The drop is not touched: its first kick would come in up to 1 dB lower
+    where = slope(len(new), [[0, cut / rate - .01]], rate, fall=.01) if inside else slope(len(new), [[0, heard_to]], rate)
+    out[a:z] = limit(new, min(top, .999), rate, where=where)
     g = np.abs(out[a:z]).max(1) / np.maximum(np.abs(new).max(1), 1e-9)
     return out, {"heard": round(heard(room, solo, notes, a / rate, rate), 2), "track": round(here, 1), "whole": round(whole, 1), "solo": round(want, 1), "both": round(loudness(out[a:z], rate), 1), "down": round(down, 1),
                  "limited": round(float(-20 * np.log10(max(1e-3, g[np.abs(new).max(1) > .05].min(initial=1)))), 1)}

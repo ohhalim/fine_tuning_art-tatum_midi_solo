@@ -57,6 +57,35 @@ class TradeTest(unittest.TestCase):
                     self.assertEqual([x[0] for x in out if 4503 + late < x[0] < 7500 + late], [], (step, late, seed))
                     self.assertTrue([x for x in out if x[0] > 8200])
 
+    def test_a_chord_over_the_split_is_the_left_hands(self):
+        for order in ((53, 60, 64, 67), (67, 64, 60, 53), (71, 53, 67, 60, 64)):                  # keys of one chord come in any order
+            for pace in (1, 1.6):
+                acts = [(k, round((t + d + 9 * i) * pace), p, v) for t in range(500, 12000, 1000) for i, p in enumerate(order) for k, d, v in (("on", 0, 70), ("off", 800, 0))]
+                out, log, plan = play(Fake(), acts, 12, split=66, pace=pace)
+                whole = play(Fake(), acts, 12, split=0, pace=pace)[0]
+                self.assertGreater(len(out), 0.8 * len(whole), (order, pace))
+                self.assertGreater(len([x for x in out if x[0] > 9000]), 5)
+                self.assertNotIn("turns", log)
+                notes = s.whose(s.notes_of(acts, 12000 * pace), {"split": 66, "pace": pace})
+                self.assertEqual(sum(n[4] for n in notes), 0)
+        solo = line(4000, 7000)                                                                    # and one inside a solo is not
+        notes = s.whose(s.notes_of(sorted(chords(12000) + solo + [("on", 5503, 69, 70), ("off", 6300, 69, 0)], key=lambda a: a[1]), 12000), {"split": 66})
+        self.assertEqual(sum(n[4] for n in notes), len(solo) // 2 + 1)
+
+    def test_a_chord_that_is_held_through_a_solo_is_not_forgotten(self):
+        acts = [("on", 500, 45, 70), ("on", 506, 52, 70)] + line(2000, 14000)
+        out, log, plan = play(Fake(), acts, 20)
+        self.assertEqual({e[0][2] for e in plan.ev if not e[0][4]}, {45, 52})
+        self.assertTrue([x for x in out if x[0] > 15000])
+
+    def test_a_release_that_got_lost(self):
+        acts = chords(40000) + [a for a in line(4000, 6000) if a[:2] != ("off", 4870)] + line(22000, 24000)
+        self.assertEqual(len([a for a in acts if a[0] == "off" and a[2] >= 72]), len([a for a in acts if a[0] == "on" and a[2] >= 72]) - 1)
+        on = [x[0] for x in play(Fake(), acts, 40)[0]]
+        self.assertEqual([t for t in on if 4010 < t < 6000 + s.TURN], [])
+        self.assertLess(min(t for t in on if t > 6000), 6000 + s.HELD_OUT + 1500)
+        self.assertLess(min(t for t in on if t > 24000), 24000 + s.TURN + 1500)                    # not again after the next solo
+
     def test_what_sounds_ends_with_the_first_key(self):
         plan = s.Plan(Fake(), temp=TEMP, split=60)
         live = s.Live(plan, lambda: 0, s.Inbox())

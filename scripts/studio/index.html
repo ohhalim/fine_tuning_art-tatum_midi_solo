@@ -120,7 +120,7 @@ progress { width: 100%; height: 8px; accent-color: var(--left); }
       <label><input type="checkbox" id="hold"> 다음 코드까지 이어 누르기</label>
       <label for="typing">맥 자판</label>
       <select id="typing"><option value="chord">1~9, 0: 코드</option><option value="piano">건반 (Z줄 C3, Q줄 C4)</option></select>
-      <span id="try"><label for="who">시작 전 건반 소리</label> <select id="who"><option value="left">왼손 악기</option><option value="solo">솔로 악기</option></select></span>
+      <span id="try"><label for="who">시작 전 화면 건반 소리</label> <select id="who"><option value="left">왼손 악기</option><option value="solo">솔로 악기</option></select></span>
     </div>
     <div class="pads" id="pads"></div>
     <div class="row">
@@ -175,6 +175,7 @@ progress { width: 100%; height: 8px; accent-color: var(--left); }
         <div class="drop" id="drop">내 MIDI 파일을 여기에 끌어다 놓거나 <button id="choose">파일 고르기</button><input type="file" id="file" accept=".mid,.midi" multiple hidden></div>
         <div class="files" id="files"></div>
         <label id="mineline" hidden><input type="checkbox" id="mine"> 연주하며 표시한 마음에 든 솔로 <span id="minecount" class="num"></span>개도 배우기</label>
+        <label id="sololine" hidden><input type="checkbox" id="solos"> 번갈아 솔로에서 내가 친 솔로 <span id="solominutes" class="num"></span>분도 배우기 <span class="soft">(내 녹음이나 피아니스트와 함께일 때만)</span></label>
         <div class="row">
           <input type="text" id="modelname" class="grow" maxlength="40" placeholder="새 모델 이름" aria-label="새 모델 이름">
           <button id="train">학습 시작</button>
@@ -294,7 +295,8 @@ function press(i) {
   stopPad()
   held = i
   pads[i].e.classList.add('down')
-  for (const p of pads[i].notes) key(1, p, 58 + Math.floor(Math.random() * 9), 'pad')
+  const top = S.state !== 'off' && +$('split').value || 128                               // from there up the keys are the player's own solo
+  for (const p of new Set(pads[i].notes.map(p => p >= top ? p - 12 : p))) key(1, p, 58 + Math.floor(Math.random() * 9), 'pad')
 }
 function stopPad() { if (held !== null) { pads[held].e.classList.remove('down'); lift('pad'); held = null } }
 const release = i => { if (held === i && !$('hold').checked) stopPad() }
@@ -302,6 +304,7 @@ $('chords').oninput = drawPads
 $('hold').onchange = () => { store('hold', $('hold').checked ? '1' : '0'); if (!$('hold').checked) stopPad() }
 $('typing').onchange = () => { store('typing', $('typing').value); lift(); $('typing').blur() }
 $('who').onfocus = () => lift()
+for (const e of document.querySelectorAll('select')) e.addEventListener('change', () => e.blur())            // the number keys play chords again
 
 const PIANO = {}                                       // by place on the board, so that the Korean input mode does not matter; as typing_keyboard.py
 ;['KeyZ', 'KeyS', 'KeyX', 'KeyD', 'KeyC', 'KeyV', 'KeyG', 'KeyB', 'KeyH', 'KeyN', 'KeyJ', 'KeyM'].forEach((c, i) => PIANO[c] = 48 + i)
@@ -370,11 +373,12 @@ function showPlay(why, bad = true) {
   $('wake').hidden = S.host
 }
 function showModels() {
+  const now = S.state === 'off' && $('model').options.length ? $('model').value : S.set.model             // what was picked stays when a new model comes in
   $('model').replaceChildren(...S.models.map(m => el('option', {value: m.id, textContent: m.name + (m.id && m.note ? ` (${m.note})` : '')})))
-  $('model').value = S.models.some(m => m.id === S.set.model) ? S.set.model : ''
+  $('model').value = S.models.some(m => m.id === now) ? now : ''
 }
 $('go').onclick = act(async () => {
-  if (S.state === 'off') { lift(); stopPad(); S.state = 'loading'; S.likes = 0; showPlay(); try { await api('play', {model: $('model').value, bpm: +$('bpm').value || null, split: +$('split').value || null}) } catch (e) { S.state = 'off'; showPlay(); throw e } }
+  if (S.state === 'off') { lift(); stopPad(); S.state = 'loading'; S.likes = 0; showPlay(); try { S.set.model = $('model').value; await api('play', {model: $('model').value, bpm: +$('bpm').value || null, split: +$('split').value || null}) } catch (e) { S.state = 'off'; showPlay(); throw e } }
   else { $('now').textContent = '끝내는 중입니다.'; stopPad(); await api('stop', {}) }
 })
 $('bpm').value = new URLSearchParams(location.search).get('bpm') || ''
@@ -497,16 +501,18 @@ $('person').oninput = showPeople
 function showFiles(x) {
   S.uploads = x
   $('mineline').hidden = !S.liked; $('minecount').textContent = S.liked
+  $('sololine').hidden = !S.soloed; $('solominutes').textContent = S.soloed
   const bad = (x.recordings || []).filter(r => !r.ok)
   $('files').replaceChildren(...(x.files || []).map(f => { const b = el('button', {textContent: '빼기'}); b.onclick = act(async () => showFiles(await api('forget', {name: f}))); return el('div', {}, el('span', {textContent: f}), b) }),
     ...((x.recordings || []).length ? [el('span', {className: 'soft', textContent: `쓸 수 있는 녹음 ${x.recordings.length - bad.length}개, ${x.recordings.reduce((a, r) => a + r.minutes, 0).toFixed(1)}분`})] : []),
+    ...(x.recordings || []).filter(r => r.ok && r.say.includes('; ')).map(r => el('span', {className: 'soft', textContent: `${r.name}: ${r.say.split('; ').slice(1).join(' ')}`})),
     ...bad.map(r => el('span', {className: 'bad', textContent: `${r.name}: ${r.say}`})))
 }
 const send = act(async list => {
   let x
-  for (const f of list) { $('drop').firstChild.textContent = `${f.name} 읽는 중 `; try { x = await api('upload?name=' + encodeURIComponent(f.name), new Blob([f])) } catch (e) { toast(e.message) } }
+  for (const f of list) { $('drop').firstChild.textContent = `${f.name} 읽는 중 `; try { x = await api('upload?more=1&name=' + encodeURIComponent(f.name), new Blob([f])) } catch (e) { toast(e.message) } }
   $('drop').firstChild.textContent = '내 MIDI 파일을 여기에 끌어다 놓거나 '
-  if (x) showFiles(x)
+  if (x) showFiles(await api('look', {}))                   // all together, once: reading 200 files after each of them took minutes
 })
 $('choose').onclick = () => $('file').click()
 $('file').onchange = () => { send([...$('file').files]); $('file').value = '' }
@@ -514,7 +520,7 @@ $('drop').ondragover = ev => { ev.preventDefault(); $('drop').classList.add('ove
 $('drop').ondragleave = () => $('drop').classList.remove('over')
 $('drop').ondrop = ev => { ev.preventDefault(); $('drop').classList.remove('over'); send([...ev.dataTransfer.files]) }
 addEventListener('dragover', ev => ev.preventDefault()); addEventListener('drop', ev => ev.preventDefault())       // beside the box: do not leave the page
-$('train').onclick = act(async () => { await api('learn', {name: $('modelname').value, artists: [...chosen], files: (S.uploads.recordings || []).some(r => r.ok), liked: S.liked > 0 && $('mine').checked}); named = false })
+$('train').onclick = act(async () => { await api('learn', {name: $('modelname').value, artists: [...chosen], files: (S.uploads.recordings || []).some(r => r.ok), liked: S.liked > 0 && $('mine').checked, solos: S.soloed > 0 && $('solos').checked}); named = false })
 $('tstop').onclick = act(() => api('learn/stop', {}))
 function showTraining(t) {
   S.training = t
@@ -538,7 +544,7 @@ function listen() {
   es.onmessage = act(async m => {
     for (const x of JSON.parse(m.data)) {
       if (x.event === 'note') sounded(x)
-      else if (x.event === 'play') { S.state = x.state; if (x.state === 'off') stopPad(); showPlay(x.why, x.problem); if (x.state === 'off') { S.liked += S.likes; showFiles(S.uploads) } }
+      else if (x.event === 'play') { S.state = x.state; if (x.state === 'off') stopPad(); showPlay(x.why, x.problem); if (x.state === 'off') { S.liked = x.liked; S.soloed = x.soloed; showFiles(S.uploads) } }
       else if (x.event === 'host') { S.host = x.alive; showPlay(); if (x.alive) showSound() }
       else if (x.event === 'keyboards') { S.keyboards = x; showKeyboards() }
       else if (x.event === 'training') showTraining(x)
@@ -555,6 +561,7 @@ async function load() {
   S = await api('state')
   $('kind').replaceChildren(...S.instruments.map(i => el('option', {value: i.id, textContent: i.name})))
   if (S.problem) toast(S.problem)
+  if (S.state !== 'off') { $('bpm').value = S.bpm || ''; $('split').value = S.split || '' }
   showModels(); showPlay(); showKeyboards(); showSound(); showTraining(S.training); showFiles(S.uploads)
 }
 act(async () => { listen(); [sounds, people] = await Promise.all([api('sounds'), api('artists')]); await load(); showPeople(); drawPads() })()
