@@ -305,6 +305,9 @@ class Real:
     def merge(self, run, lora, out):
         step(f"{run}/merge.log", "scripts/live_solo.py", "merge", BASE, lora, f"{ARIA}/aria", out)
 
+    def whose(self, run):
+        step(f"{run}/whose.log", "scripts/whose.py", "inside", f"{run}/whose.json")
+
     def gen(self, run, weights, songs, out, seed):
         """In real time, as when playing. A clock that counts calls was too kind (sections 68-70). A solo made in advance has no
         clock at all and leaves out five values of the setting: KEEP, SNAP, HOLD and both chances of further chord notes."""
@@ -328,6 +331,9 @@ class Dry:
 
     def merge(self, run, lora, out):
         put(out, "stand-in")
+
+    def whose(self, run):
+        save(f"{run}/whose.json", {"pass": None, "why": "모델 없이 흐름만 확인"})
 
     def gen(self, run, weights, songs, out, seed):
         rows = []
@@ -518,7 +524,13 @@ def personalize(c, r, trial=False):
             r.ce(run)
         rep = {"old": p["old"], "new": merged, "updates": n, "ce_old": start["true_lh"]["rh"], "ce_new": now["true_lh"]["rh"], "ce_limit": top,
                "lean_old": lean(start), "lean_new": lean(now), "lean_limit": low, "kept": kept, "move": move(read(f"{run}/ce.json")), "judge": {}}
-        if kept:                                                                 # a model that fails here is not worth an hour
+        if kept and not trial and read(f"{run}/test.json").get("own"):           # the recordings of `trial` are by several pianists
+            if not read(f"{run}/whose.json"):
+                print("녹음을 나눠 빼며 본인을 배웠는지 확인, 약 35분", flush=True)
+                r.whose(run)
+            rep["me"] = read(f"{run}/whose.json")
+        mine = (rep.get("me") or {}).get("pass") is not False                    # None: there was no telling
+        if kept and mine:                                                        # a model that fails here is not worth an hour
             if not os.path.exists(merged):
                 print("가중치 합치기", flush=True)
                 r.merge(run, f"{run}/lora_{n}.pt", merged + ".part")
@@ -540,7 +552,7 @@ def personalize(c, r, trial=False):
                 if rep["judge"][who]["refused"] > LATE:                         # the new model is no slower than the old one: something else was running
                     os.rename(folder, f"{folder}.{time.time_ns()}")
                     raise SystemExit(f"늦어서 뺀 음 {rep['judge'][who]['refused']:.1%}. 다른 작업의 방해로 보고 이번 채점을 버림. 다른 작업이 없을 때 같은 명령으로 다시 실행")
-    rep["pass"] = kept and passed(rep["judge"]["new"])
+    rep["pass"] = kept and mine and passed(rep["judge"]["new"])
     rep["result"] = "시험 실행이라 교체하지 않음" if trial else "조건 미달, 기존 모델 유지" if not rep["pass"] else \
         "새 모델로 교체. 되돌리기: personalize.sh undo" if adopt(c, p["old"], merged) else CHANGED
     if not trial and not rep["pass"] and rep["judge"]:                           # the player may still like it: play.sh new
@@ -571,6 +583,12 @@ def show(run):
             print(f"  {name} {m['n']}개: {m['mean']:+.3f}" + (f" ± {m['err']:.3f}" if m["n"] > 1 else ""))
     if r["move"]["liked"]["n"]:
         print("  표시한 쪽으로 이동:", {None: "표본 부족(각 5개 필요)", True: "확인", False: "확인되지 않음"}[r["move"]["moved"]])
+    if r.get("me"):
+        if r["me"]["pass"] is None:
+            print("본인을 배웠는지 확인하지 못함:", r["me"]["why"])
+        else:
+            import whose
+            whose.say(r["me"])
     print("결과:", r["result"], flush=True)
 
 

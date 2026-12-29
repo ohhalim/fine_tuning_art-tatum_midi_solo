@@ -325,6 +325,19 @@ class PersonalizeTest(unittest.TestCase):
         self.assertIn("직접 친 녹음", out)
         self.assertNotIn("표시한 쪽으로 이동: 확인", out)
 
+    def test_a_model_that_has_not_learned_the_player_is_not_used(self):
+        import whose
+        row = lambda me: {"start": 5.0, "me": me, "others": {"x": 4.8, "y": 4.8}}                     # noqa: E731
+        for name, v, used in (("other", whose.verdict([row(4.8)] * 8), False), ("me", whose.verdict([row(4.6)] * 8), True), ("unknown", {"pass": None, "why": "녹음 2개뿐"}, True)):
+            with self.subTest(name):
+                self.recordings([f"{name} {i}" for i in range(4)], seed=sum(map(ord, name)), minutes=5)
+                r, before = Tiny(self.c), self.c.current()
+                r.whose = lambda run: p.save(f"{run}/whose.json", v)
+                out = self.go(r)
+                self.assertEqual((self.c.current() != before, "gen" in r.calls, "merge" in r.calls), (used, used, used))
+                self.assertIn({"other": "말할 수 없음", "me": "나를 배웠음", "unknown": "확인하지 못함: 녹음 2개뿐"}[name], out)
+                self.assertIn("교체. 되돌리기" if used else "기존 모델 유지", out)
+
     def test_a_kept_recording_may_end_with_the_right_hand_alone(self):
         class M:
             torch, net = torch, mock.Mock()

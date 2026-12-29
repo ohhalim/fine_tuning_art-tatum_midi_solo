@@ -1,6 +1,7 @@
 """Has the model learned this player, or only become worse at being itself? (docs/PERSONALIZE.md, "정말 나를 배웠는지")
 
   whose.py run [<own.json>]     the player's recordings as read by own_playing.py. About half an hour of GPU time
+  whose.py inside <out.json>    the same for personalize.py, which does not take a model that fails here
 
 Solos cannot answer this for one player: how much closer they come is a tenth or two of the way from one pianist to another, less than
 the chance of thirty solos (TWO_HAND_OVERFIT.md, the review after 145). What can be measured is who foresees the player's own right hand.
@@ -80,7 +81,7 @@ def say(v):
     print(f"  내 녹음을 배운 모델: {v['gain']:+.3f} [{v['low']:+.3f}, {v['high']:+.3f}]  기본 모델보다 나음: {t('gain')}")
     print("  다른 피아니스트를 배운 모델: " + ", ".join(f"{a} {x:+.3f}" for a, x in v["others"].items()) + f"  모두보다 나음: {t('every')}")
     print(f"  그 평균보다 {v['more']:+.3f}(기준 {MARGIN} 초과): {t('more')}, 녹음 {v['recordings']}개 중 {v['better']}개에서 나음(기준 {MOST:.0%}): {t('most')}")
-    print("결과:", "이 모델은 나를 배웠음. 솔로에 드러나는 정도는 사람 사이 차이의 10~20%쯤" if v["pass"]
+    print("  판정:", "이 모델은 나를 배웠음. 솔로에 드러나는 정도는 사람 사이 차이의 10~20%쯤" if v["pass"]
           else "나를 배웠다고 말할 수 없음. 서로 다른 왼손 위에서 친 녹음을 더하는 것이 먼저", flush=True)
 
 
@@ -128,8 +129,8 @@ def check(songs, folder, base, start, others, train, log=print):
     return [{"start": x["start"], "me": x["me"], "others": {a: x[a] for a in others}} for _, x in sorted(rate.items())]
 
 
-def run(path=None):
-    c = p.Place()
+def judge(c, path=None):
+    """The verdict on the player's recordings, or a SystemExit that says why there is none. The GPU is the caller's."""
     songs = p.read(path or c.own)
     if not songs:
         raise SystemExit("읽어 둔 녹음 없음. 먼저 personalize.sh read <녹음 폴더>")
@@ -145,12 +146,24 @@ def run(path=None):
             raise SystemExit("비교할 피아니스트 모델이 지금 기본 모델에서 배운 것이 아니라 비교할 수 없음")
     out = f"{c.root}/personal/whose_{hashlib.sha1(json.dumps([first, [[x['title'], x['notes']] for x in songs], with_]).encode()).hexdigest()[:10]}"
     start = {"adapter": first, "teacher": first, "keys": log.get("keys", int("guide" in log))}
+    rows = check(songs, out, p.read(data), start, {f[:-3]: f"{folder}/{f}" for f in with_}, lambda r: p.step(f"{r}/train.log", "scripts/personalize.py", "train", r))
+    return {"rows": rows, **verdict(rows)}
+
+
+def run(path=None):
+    c = p.Place()
     with p.gpu(c.lock):
-        rows = check(songs, out, p.read(data), start, {f[:-3]: f"{folder}/{f}" for f in with_}, lambda r: p.step(f"{r}/train.log", "scripts/personalize.py", "train", r))
-    v = verdict(rows)
-    p.save(f"{out}/whose.json", {"rows": rows, **v})
-    say(v)
+        say(judge(c, path))
+
+
+def inside(out):
+    """For personalize.py, which holds the GPU. Without a verdict `pass` is None and `why` says what is missing."""
+    try:
+        v = judge(p.Place())
+    except SystemExit as e:
+        v = {"pass": None, "why": str(e)}
+    p.save(out, v)
 
 
 if __name__ == "__main__":
-    {"run": run}[sys.argv[1]](*sys.argv[2:])
+    {"run": run, "inside": inside}[sys.argv[1]](*sys.argv[2:])
