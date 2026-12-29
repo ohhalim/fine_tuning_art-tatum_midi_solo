@@ -466,7 +466,7 @@ function takeCard(t) {
   const hear = t.files.heard && !making ? listenTo('듣기', 'heard', t) : el('button', {textContent: making ? '소리 만드는 중' : '소리 만들기', disabled: !!job.going, onclick: act(() => api('dj/hear', {plan: plan.id, sound: chosen, take: t.take}))})
   const mix = el('button', {textContent: mine && job.what === 'mix' ? '곡 파일 만드는 중' : t.files.track ? '곡 파일 다시 만들기' : '이걸로 곡 파일 만들기', disabled: !!job.going, onclick: act(() => api('dj/mix', {plan: plan.id, take: t.take, sound: chosen}))})
   const e = el('div', {className: 'take'}, el('div', {className: 'row'}, el('b', {className: 'num', textContent: `솔로 ${t.take}`}), el('span', {className: 'soft num grow', textContent: `음 ${t.count}개${other ? `, 소리 ${soundName(t.sound)}` : ''}`}), hear, mix), c,
-    el('div', {className: 'soft', textContent: t.why.length ? t.why.join(', ') : '기준을 모두 통과'}))
+    el('div', {className: 'soft', textContent: t.why.length ? t.why.join(', ') : t.dense ? '기준은 통과, 거의 쉬지 않음' : '기준을 모두 통과'}))
   e.dataset.take = t.take
   return e
 }

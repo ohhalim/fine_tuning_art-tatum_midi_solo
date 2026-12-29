@@ -237,6 +237,7 @@ class DeskTest(unittest.TestCase):
         x = self.ask("/api/dj/plan?id=" + quote(id))[1]
         self.assertEqual((sorted(x["takes"][1]["files"]), x["takes"][1]["mixed"]), (["heard", "midi", "sampler", "track"], "mine:a"))
         self.assertEqual([t["turned"] for t in x["takes"]], [0, -6.6, 0])
+        self.assertEqual([t["dense"] for t in x["takes"]], [False] * 3)
         s = self.ask("/api/dj")[1]
         self.assertEqual([(p["id"], p["bar"], p["mixed"], p["track"]) for p in s["plans"]], [(id, 17, True, self.song)])
         self.assertTrue(self.ask("/api/dj/tracks")[1][0]["made"])

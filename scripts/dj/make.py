@@ -32,6 +32,7 @@ ARIA = "/Users/ohhalim/git_box/t3_aria/aria"
 MINE = f"{BOX}/mine"                      # what has learned the player's own lines, see like.py
 FACTORY = "/Library/Audio/Presets/Xfer Records/Serum Presets/Presets"
 SOUND = next(iter(SOUNDS))
+BREATHE = 1                               # bound to the beat it rests as often as recorded players (two_hand.rest), 0: only by itself
 CLOCK, OFTEN = 1.6, 1                    # the only clock that passed its test (docs/DJ_SOLO.md); 0: the solo is not bound to the beat
 
 
@@ -111,7 +112,7 @@ def solos(m, s, many=16, temp=1.0, otemp=None, seed=0, tell=None):
     clock = tuple(s["clock"]) if isinstance(s["clock"], (list, tuple)) else s["clock"] or 1.0
     grid = d.Grid(s["beats"], 0 if s["clock"] else round((s["end"] - s["start"]) / s["count"] / 10))         # places 10 ms apart, as many as the model knows
     for k in range(many):
-        notes = d.on_clock(m, grid, left, s["start"], s["end"], clock=clock, seed=seed + k, temp=temp, otemp=otemp, land=set(s["land"]) if s["land"] else None, rest=s["rest"])
+        notes = d.on_clock(m, grid, left, s["start"], s["end"], clock=clock, seed=seed + k, temp=temp, otemp=otemp, land=set(s["land"]) if s["land"] else None, rest=s["rest"], breathe=BREATHE if s["clock"] else 0)
         x = choose.numbers([n for n in notes if n[0] < s["end"]], s["chords"], s["beats"], s["start"], s["end"], s.get("pitch"), s.get("use"))
         out.append({"seed": seed + k, "notes": notes, "numbers": x, "failed": choose.failed(x)})
         if tell:

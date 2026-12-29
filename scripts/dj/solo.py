@@ -79,12 +79,13 @@ class Grid:
 
 # ---------- generation
 
-def solo(m, grid, left, start, end, seed=0, temp=1.0, otemp=None, past=(), land=None, rest=0.0, bias=None, size=4):
+def solo(m, grid, left, start, end, seed=0, temp=1.0, otemp=None, past=(), land=None, rest=0.0, bias=None, size=4, breathe=0.0):
     """Notes of the right hand from `start` until `end`, on the grid.
     `past`: notes of both hands before `start` (what the player has just played); the model goes on from them.
     `land`: pitch classes; one more note, one of these, comes exactly at `end`, after a silence of `rest` ms.
     `bias`: function of ms giving what is added to the log-probability of every token (register and density curves).
-    `size`: most notes at one time."""
+    `size`: most notes at one time.
+    `breathe`: 1: it rests as often as recorded players (two_hand.rest); on a grid the model goes on in sixteenths for longer than they do."""
     torch, S = m.torch, h.SEG
     gen = torch.Generator().manual_seed(seed)
     begin = sorted(m.rh + m.lh + [m.id["<T>"]])
@@ -136,6 +137,8 @@ def solo(m, grid, left, start, end, seed=0, temp=1.0, otemp=None, past=(), land=
         if nxt is not None and nxt <= max(low, prev):
             put_left()
             continue
+        if breathe and out:
+            low = max(low, round10(h.rest([n[0] for n in out], (), breathe, seed, bound=True)))
         if low >= stop:
             break
         if low >= (seg + 1) * S:

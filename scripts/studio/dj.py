@@ -24,6 +24,7 @@ from urllib.parse import parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(os.path.dirname(HERE), "dj"))
 from chords import line, named  # noqa: E402
+from choose import dense  # noqa: E402
 from like import ready  # noqa: E402
 from sounds import SOUNDS  # noqa: E402
 
@@ -252,7 +253,7 @@ class Desk:
                     path = self.path(folder, x.get("file", x["name"]), kind, k)
                     if path:
                         files[kind] = round(os.path.getmtime(path))
-                takes.append({"take": k, "notes": [[round(n[0] - a), round(n[1] - a), n[2]] for n in t["notes"]], "count": t["numbers"]["notes"], "why": says(t),
+                takes.append({"take": k, "notes": [[round(n[0] - a), round(n[1] - a), n[2]] for n in t["notes"]], "count": t["numbers"]["notes"], "why": says(t), "dense": dense(t["numbers"]),
                               "files": files, "sound": sounds.get(f"heard {k}", ""), "mixed": sounds.get(f"mix {k}", ""), "turned": sounds.get(f"turned {k}", 0)})
             return {**self.head(id, x), "liked": bool(x.get("liked")), "start": a, "length": s["end"] - a, "before": min(a, side), "after": side, "lines": [c[0] - a for c in s["chords"]], "chords": [c[2] for c in s["chords"]], "takes": takes}
         except (KeyError, TypeError, IndexError):
