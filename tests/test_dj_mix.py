@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 try:
     import numpy as np
@@ -92,6 +93,17 @@ class MixTest(unittest.TestCase):
         self.assertAlmostEqual(turned, 20 * np.log10(.999 / 1.98), delta=.06)
         self.assertLess(np.abs(y / np.abs(y).max() - x / np.abs(x).max()).max(), 1e-9)
         self.assertEqual(mix.fits(np.zeros((9, 2)))[1], 0.0)
+
+    def test_the_bars_of_the_solo_are_turned_down_once(self):
+        """What make.mixed does with a track that is far too loud: the same file as with the track at its proper level."""
+        x = record(12); x *= .95 / np.abs(x).max(); files, at = {}, {"file": "", "bpm": 125.0, "start": 4000.0, "end": 7840.0, "place": "before"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(make, "played", lambda s, t, sound: [(t[0]["notes"], tone(t[0]["notes"], 5, 4 - make.LEAD / 1000))]):
+            for name, much in (("proper", 1), ("loud", 2.2)):
+                with mock.patch.object(mix, "decode", lambda path: x * much), mock.patch.object(mix, "write", lambda path, y: files.setdefault(name, y)):
+                    files[name + " levels"] = make.mixed(at, self.notes, d, name)["levels"]
+        self.assertEqual((files["proper levels"]["turned"], files["loud levels"]["turned"]), (0.0, round(20 * np.log10(.999 / 2.09), 1)))
+        a, b = ((lambda y: y[int(4 * R):int(7.8 * R)])(files[k]) for k in ("proper", "loud"))
+        self.assertAlmostEqual(mix.loudness(b) - mix.loudness(a), 20 * np.log10(.999 / .95), delta=.15)
 
     def test_the_drop_is_as_loud_as_it_was(self):
         """A quiet break, and a solo whose last note lands on the drop: the first kick keeps its level, and the solo is as loud as the

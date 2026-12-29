@@ -171,7 +171,7 @@ def pieces(s, takes, names, folder, sound=SOUND, around=4, tell=None):
     """A short file for each take: `around` bars of the track, the solo in it, and as many bars after the drop."""
     import mix
     beat = 60000 / s["bpm"]
-    track, side = mix.decode(s["file"]), around * 4 * beat / 1000
+    track, side = mix.fits(mix.decode(s["file"]))[0], around * 4 * beat / 1000
     whole, a = mix.loudness(track), max(0.0, s["start"] / 1000 - side)
     part, out = track[int(a * mix.RATE):int((s["end"] / 1000 + side) * mix.RATE)], []
     for k, ((play, dry), name) in enumerate(zip(played(s, takes, sound), names)):
@@ -194,8 +194,9 @@ def mixed(s, notes, folder, name, sound=SOUND):
     (play, dry), = played(s, [{"notes": notes}], sound)
     out = {"track": base + ".wav", "sampler": base + " (샘플러).wav", "midi": base + ".mid"}
     midi(out["midi"], play, s["start"], s["bpm"])
-    done, out["levels"] = mix.into(mix.decode(s["file"]), dry, (s["start"] - LEAD) / 1000, play, beat, drop=s["end"] / 1000 if s["place"] == "before" else None)
-    done, out["levels"]["turned"] = mix.fits(done)
+    track, turned = mix.fits(mix.decode(s["file"]))                    # before the solo comes in: its bars would be turned down twice
+    done, out["levels"] = mix.into(track, dry, (s["start"] - LEAD) / 1000, play, beat, drop=s["end"] / 1000 if s["place"] == "before" else None)
+    out["levels"]["turned"] = turned
     mix.write(out["track"], done)
     n = 2 * round((s["end"] - s["start"]) / 1000 * mix.RATE)           # exactly twice the bars: the pad's loop
     alone = dry[round(LEAD / 1000 * mix.RATE):][:n]
