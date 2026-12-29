@@ -24,6 +24,7 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.p
 import choose
 import chords as names_of
 import like
+import rekordbox
 import solo as d
 from sounds import SOUNDS
 
@@ -47,7 +48,6 @@ def plain(x):
 def library():
     """[(name, file, BPM)] of the tracks rekordbox has analysed and whose files are here. Its analysis keeps the name of a file without
     the folder, so the folders of <DJ_BOX>/music.json are looked through."""
-    import rekordbox
     try:
         with open(f"{BOX}/music.json", encoding="utf-8") as f:
             folders = json.load(f)
@@ -62,11 +62,19 @@ def library():
     for top in folders:
         for d, _, names in os.walk(top):
             for n in names:
-                files.setdefault(plain(n), f"{d}/{n}")
+                files.setdefault(plain(n), []).append(f"{d}/{n}")
     found = {}
     for x in rekordbox.tracks():
         found.setdefault(plain(os.path.basename(x["path"])), []).append(x)
-    out = [(os.path.splitext(os.path.basename(files[n]))[0].strip(), files[n], rekordbox.fitting(x, files[n])["beats"][0][2]) for n, x in found.items() if n in files]
+    out = []
+    for n, x in found.items():
+        same = list({os.path.getsize(p): p for p in reversed(files.get(n, []))}.values())                    # a copy in another folder is not another track
+        for p in same:
+            r, two = rekordbox.fitting(x, p), len(same) > 1
+            if two and abs(r["beats"][-1][0] / 1000 - (rekordbox.seconds(p) or 0)) > 1.5:           # another file of that name
+                continue
+            name = os.path.splitext(os.path.basename(p))[0].strip()
+            out.append((f"{name} ({os.path.basename(os.path.dirname(p))})" if two and name else name, p, r["beats"][0][2]))
     return sorted((x for x in out if x[0]), key=lambda x: plain(x[0]))
 
 
@@ -285,7 +293,7 @@ def solo(o, say, text):
         folder = f"{called} {int(folder[len(called):] or 1) + 1}"
     os.makedirs(folder)
     with open(f"{folder}/plan.json", "w", encoding="utf-8") as f:
-        json.dump({"name": name, "file": f"{name} {s['bar'] + 1}마디", "model": w, "made": time.strftime("%Y-%m-%d %H:%M"), "scene": s, "takes": takes, "order": order, "liked": mine is not None}, f, ensure_ascii=False)
+        json.dump({"name": name, "file": os.path.basename(folder), "model": w, "made": time.strftime("%Y-%m-%d %H:%M"), "scene": s, "long": rekordbox.seconds(a["file"]), "takes": takes, "order": order, "liked": mine is not None}, f, ensure_ascii=False)
     text(f"솔로 {len(takes)}개를 {time.time() - t:.0f}초에 만들었습니다. 기준을 모두 지킨 것 {sum(not x['failed'] for x in takes)}개{', 내 라인과 닮은 순서' if mine else ''}\n  {folder}/plan.json")
     say(done=f"{folder}/plan.json")
 
@@ -296,6 +304,9 @@ def plan_of(o):
             x = json.load(f)
         if not 0 <= o.take <= len(x["order"]):
             raise Wrong(f"솔로는 1부터 {len(x['order'])}까지입니다.")
+        now = rekordbox.seconds(x["scene"]["file"]) if x.get("long") else None
+        if now and abs(now - x["long"]) > .05:                         # exported again: the drop may lie elsewhere
+            raise Wrong("솔로를 만든 뒤에 원래 곡 파일이 바뀌었습니다(길이가 다름). 솔로를 새로 만들어 주세요.")
         return x, os.path.dirname(os.path.abspath(o.name))
     except (OSError, ValueError, KeyError):
         raise Wrong("plan.json이 아닙니다. 먼저 solo로 솔로를 만들어 주세요.") from None

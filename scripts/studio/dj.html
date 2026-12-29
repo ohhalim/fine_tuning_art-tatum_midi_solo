@@ -327,7 +327,7 @@ async function readSongs(again) {
 }
 $('find').oninput = showSongs
 $('find').onkeydown = ev => { if (ev.key === 'Enter') { const s = songs.find(s => !s.row.hidden); if (s) s.row.click() } }
-$('again').onclick = () => readSongs(true)
+$('again').onclick = async () => { shape = null; showWhere(); await readSongs(true); await getShape() }   // the grid may have been mended in rekordbox
 const when = x => { const m = /^\d+-(\d+)-(\d+) (.*)$/.exec(x); return m ? `${+m[1]}월 ${+m[2]}일 ${m[3]}` : x }
 const spot = p => `${p.bar}마디 드롭${p.place === 'before' ? ' 앞' : '부터'} ${p.bars}마디`
 function showPlans() {

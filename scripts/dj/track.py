@@ -401,6 +401,8 @@ def cached(path, folder, use=True):
     except (OSError, ValueError):
         pass
     long = rekordbox.seconds(path)
+    if grid and long and abs(grid[-1][0] / 1000 - long) > 3:             # ffprobe guesses the length of a VBR file without a header: count
+        long = len(decode(path)) / RATE
     if grid and long and abs(grid[-1][0] / 1000 - long) > 3:             # 544 tracks: 1.1 at most
         raise Failed("rekordbox의 분석이 이 파일과 맞지 않습니다. rekordbox에서 이 곡을 다시 분석해 주세요.")
     x = analyse(path, grid)

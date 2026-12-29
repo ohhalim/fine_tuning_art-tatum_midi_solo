@@ -1,4 +1,6 @@
 """A solo into a track: loudness, room for the solo, and nothing changed elsewhere (scripts/dj/mix.py, make.py). No sound, no plug-in."""
+import argparse
+import json
 import os
 import shutil
 import sys
@@ -16,6 +18,7 @@ sys.path[:0] = [os.path.join(HERE, "scripts", "dj"), os.path.join(HERE, "scripts
 if np is not None:
     import make
     import mix
+    import rekordbox
 R = 44100
 
 
@@ -81,6 +84,15 @@ class MixTest(unittest.TestCase):
         rest = lambda drop: np.abs(mix.into(old, dry, 3.9, self.notes[:8], 480, drop=drop)[0] - old)[int(6.3 * R):int(8.8 * R)].max()
         self.assertLess(rest(6.2), 1e-12)
         self.assertGreater(rest(None), 1e-3)
+
+    def test_the_drop_of_a_loud_track_comes_in_as_loud_as_it_was(self):
+        x = np.clip(record(16) * 3.2, -.98, .98)
+        dry = tone(self.notes, 9, 3.5)
+        y, _ = mix.into(x, dry, 3.5, self.notes, .48, drop=8.0)
+        kick = lambda z, t: np.sqrt((z[int(t * R):int((t + .1) * R)] ** 2).mean())                # noqa: E731
+        for t in (8.0, 8.16, 8.64):
+            self.assertLess(abs(20 * np.log10(kick(y, t) / kick(x, t))), .1)
+        self.assertLessEqual(np.abs(y[int(4 * R):int(7.98 * R)]).max(), .99)
 
     def test_a_track_made_too_loud(self):
         """A few peaks above full scale stay as they are; a track that is far above it is turned down as a whole, not cut off."""
@@ -205,6 +217,41 @@ class SceneTest(unittest.TestCase):
                 if m.type == "note_on" and m.velocity:
                     got.append((round(t * 1000), m.note, m.velocity))
         self.assertEqual(got, [(0, 60, 80), (480, 72, 90)])
+
+
+
+@unittest.skipUnless(np, "numpy가 필요함")
+class FilesTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def test_two_files_of_one_name(self):
+        """The analysis belongs to the one it is as long as. A copy is not another track."""
+        long = {}
+        for folder, seconds, size in (("a", 200, 10), ("b", 100, 20), ("copy", 100, 20)):
+            os.makedirs(f"{self.d}/{folder}")
+            with open(f"{self.d}/{folder}/x.wav", "wb") as f:
+                f.write(bytes(size))
+            long[f"{self.d}/{folder}/x.wav"] = seconds
+        with open(f"{self.d}/music.json", "w") as f:
+            json.dump([f"{self.d}/{x}" for x in ("a", "b", "copy")], f)
+        found = [{"path": "/x.wav", "at": 1, "beats": [(0, 1, 126.0), (99500, 1, 126.0)]}]
+        with mock.patch.object(make, "BOX", self.d), mock.patch.object(rekordbox, "tracks", lambda: found), mock.patch.object(rekordbox, "seconds", long.get):
+            self.assertEqual(make.library(), [("x (b)", f"{self.d}/b/x.wav", 126.0)])
+            os.remove(f"{self.d}/a/x.wav")
+            self.assertEqual(make.library(), [("x", f"{self.d}/b/x.wav", 126.0)])
+
+    def test_a_track_that_was_exported_again(self):
+        with open(f"{self.d}/plan.json", "w") as f:
+            json.dump({"order": [0], "takes": [], "scene": {"file": "x"}, "long": 100.0}, f)
+        o = argparse.Namespace(name=f"{self.d}/plan.json", take=1)
+        for now, well in ((100.0, True), (100.03, True), (103.84, False), (None, True)):
+            with mock.patch.object(rekordbox, "seconds", lambda path: now):
+                if well:
+                    self.assertEqual(make.plan_of(o)[1], os.path.abspath(self.d))
+                else:
+                    self.assertRaises(make.Wrong, make.plan_of, o)
 
 
 if __name__ == "__main__":
