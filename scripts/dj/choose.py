@@ -89,13 +89,22 @@ def numbers(notes, bars, beats, start, end, pitch=None, use=None):
     iv = [q[1] - p[1] for p, q in zip(a, a[1:])]
     tri = [tuple(iv[k:k + 4]) for k in range(len(iv) - 3)]
     io = [q[0] - p[0] for p, q in zip(a, a[1:])]
+    line = longest = 1
+    for i in io:
+        line = line + 1 if i <= .45 * gap else 1                       # no sixteenth left out
+        longest = max(longest, line)
+    full = []
+    for b in bars:
+        x = [t for t, _ in a if b[0] - 1 <= t < b[1] - 1]
+        size = sum(b[0] - 1 <= n[0] < b[1] - 1 for n in notes) / max(1, len(x))
+        full.append(size >= 3 or len(x) >= 12 and max(q - p for p, q in zip([b[0], *x], [*x, b[1]])) <= .45 * gap)
     third = (end - start) / 3
     part = [[x for x in a if start + third * k <= x[0] < start + third * (k + 1)] for k in range(3)]
     mean = lambda x: sum(x) / len(x) if x else 0.0
     return {"notes": len(a), "rate": len(a) / (end - start) * 1000, "inside": inside / held if held else 1.0, "goal": good / strong if strong else 1.0,
             "clash": clash / heard if heard else 0.0,
             "loop": 1 - len(set(tri)) / len(tri) if tri else 0.0, "again": again([x[1] for x in a]), "same": sum(i == 0 for i in iv) / len(iv), "leap": sum(abs(i) > 12 for i in iv) / len(iv),
-            "hole": max(io) / gap, "kinds": len({x[1] % 12 for x in a}), "top": max(x[1] for x in a), "low": min(x[1] for x in a),
+            "line": longest, "full": sum(full) / max(1, len(full)), "hole": max(io) / gap, "kinds": len({x[1] % 12 for x in a}), "top": max(x[1] for x in a), "low": min(x[1] for x in a),
             "climb": mean([x[1] for x in part[2]]) - mean([x[1] for x in part[0]]), "push": (len(part[2]) + 1) / (len(part[0]) + 1)}
 
 
@@ -104,6 +113,13 @@ LIMITS = {"rate": (2.0, 11.0), "inside": (0.70, 1.0), "goal": (0.45, 1.0), "loop
 
 def failed(x):
     return [k for k, (a, b) in LIMITS.items() if not a <= x.get(k, -1) <= b]
+
+
+def dense(x):
+    """It hardly rests: more attacks in a row than nine in ten 16 s of recorded players have, or too many bars that are filled up or are
+    chords of three and more throughout. Only told to the user: put behind the others the chosen ones were no longer surely nearer to the
+    user's own lines (docs/experiments/TWO_HAND_OVERFIT.md, 143)."""
+    return x.get("line", 0) > 27 or x.get("full", 0) > .2
 
 
 def rank(items, like=None):
