@@ -552,6 +552,44 @@ def next_event(torch, m, logp, start, onset, prev, lo, gen, temp=1.0, tries=12, 
     raise RuntimeError("unreachable: the last draw is always accepted")
 
 
+class Fresh:
+    """Bound to the beat of a record the model falls into figures that go round and round more often than pianists do. A repetition of
+    the 1 to 8 attacks before it may go on for `limit` attacks; the note that would make it longer is not drawn."""
+
+    def __init__(self, m, limit=5, most=8):
+        self.torch, self.limit, self.most, self.of = m.torch, limit, most, {}
+        for j in m.rh:
+            self.of.setdefault(m.vocab[j][1], []).append(j)
+
+    def stale(self, p):
+        """Pitches that would go on with a repetition at the end of `p` that is `limit` long already."""
+        out = set()
+        for per in range(1, self.most + 1):
+            run = 0
+            while run < self.limit and run + per < len(p) and p[-1 - run] == p[-1 - run - per]:
+                run += 1
+            if run == self.limit:
+                out.add(p[-per])
+        return out
+
+    def __call__(self, logp, notes, together=30):
+        """`logp` without these pitches. `notes`: those of the right hand so far, in order; the highest of a chord counts."""
+        line, last = [], None
+        for n in reversed(notes):
+            if last is not None and last - n[0] <= together:
+                line[-1] = max(line[-1], n[2])
+                continue
+            if len(line) == self.limit + self.most:
+                break
+            line.append(n[2])
+            last = n[0]
+        ids = [j for p in self.stale(line[::-1]) for j in self.of.get(p, ())]
+        if ids:
+            logp = logp.clone()
+            logp[ids] = -math.inf
+        return logp
+
+
 class Lock:
     """Keeps the right hand on the left hand's beat, like a player who listens. When a left-hand attack lands within
     `reach` ms of a right-hand note, the next right-hand note moves by `gain` of the difference. Uses only the past."""

@@ -887,7 +887,7 @@ class LiveSoloTest(unittest.TestCase):
         notes, sent = [[0, 300, 72, 60, 1], [200, 700, 72, 60, 1]], []
         live = types.SimpleNamespace(turn=lambda: False, log={}, due=lambda now: [notes.pop(0) for _ in list(notes) if notes[0][0] <= now])
         with mock.patch.object(s, "Live", lambda *_: live):
-            s.run(types.SimpleNamespace(hold=0), lambda *_: None, 0.9, lambda kind, n: sent.append((kind, n[0])))
+            s.run(types.SimpleNamespace(hold=0, pace=1), lambda *_: None, 0.9, lambda kind, n: sent.append((kind, n[0])))
         self.assertEqual(sent, [("on", 0), ("off", 0), ("on", 200), ("off", 200)])
 
     def test_the_end_of_the_time_is_said(self):
@@ -949,6 +949,7 @@ class LiveSoloTest(unittest.TestCase):
         self.assertEqual(s.choose_ports([ai], [ai], "virtual", "virtual"), ("virtual", "virtual"))
         self.assertEqual(s.choose_ports([ai, "web keys", keys], [ai], "auto", "virtual"), (keys, "virtual"))      # the studio page is no keyboard
         self.assertEqual(s.choose_ports([ai, "web keys", keys], [ai], "web keys", "virtual"), ("web keys", "virtual"))      # unless asked for
+        self.assertEqual(s.choose_ports([ai, "DDJ-RB", keys], [ai], "auto", "virtual"), (keys, "virtual"))                 # nor is a DJ controller
         self.assertEqual(s.choose_ports([keys, s.KEYS], [], "auto", "sound"), (keys, "sound"))          # no bus is needed
         self.assertEqual(s.choose_ports([keys, s.KEYS], [], s.KEYS, "sound"), (s.KEYS, "sound"))
 

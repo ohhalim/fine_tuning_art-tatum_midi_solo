@@ -158,6 +158,7 @@ ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
     <div class="row">
       <button id="make" class="main">솔로 16개 만들기</button>
       <span id="why" class="soft grow"></span>
+      <a id="live">이 곡의 박에 맞춰 직접 연주하기</a>
     </div>
   </section>
 
@@ -413,6 +414,7 @@ const caught = act(async () => {                                   // the keys o
   if (name && catching) { $('chords').value = ((fresh ? '' : $('chords').value + ' ') + name).trim(); fresh = false; $('chords').oninput() }
 })
 function showHow() {
+  $('live').href = '/?bpm=' + (songs.find(s => s.id === track)?.bpm || '')
   showChords()
   let no = ''
   if (shape && bar !== null) {

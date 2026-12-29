@@ -123,6 +123,14 @@ progress { width: 100%; height: 8px; accent-color: var(--left); }
       <span id="try"><label for="who">시작 전 건반 소리</label> <select id="who"><option value="left">왼손 악기</option><option value="solo">솔로 악기</option></select></span>
     </div>
     <div class="pads" id="pads"></div>
+    <div class="row">
+      <label for="bpm">틀어 놓은 곡의 빠르기</label>
+      <input type="number" id="bpm" min="60" max="200" step="0.01" placeholder="BPM" style="width:96px">
+      <button id="tap" hidden>박 맞추기</button>
+      <span id="tapsay" class="soft grow" aria-live="polite"></span>
+      <label for="split">번갈아 솔로</label>
+      <select id="split" title="여기부터 위를 치는 동안 AI는 듣고, 멈추면 이어받습니다"><option value="">쓰지 않음</option><option value="66">F#4부터 위는 내 솔로</option><option value="72">C5부터 위는 내 솔로</option><option value="78">F#5부터 위는 내 솔로</option></select>
+    </div>
   </section>
 
   <div class="two">
@@ -354,6 +362,9 @@ function showPlay(why, bad = true) {
   $('like').textContent = S.likes ? `마음에 듦 ${S.likes}` : '마음에 듦'
   $('model').disabled = on !== 'off'
   $('try').hidden = on !== 'off'
+  $('bpm').disabled = $('split').disabled = on !== 'off'
+  $('tap').hidden = on !== 'on' || !$('bpm').value
+  $('tapsay').textContent = on === 'on' && $('bpm').value ? '이 단추나 맨 왼쪽 건반을 네 번 누르세요. 누를 때 나는 소리가 음악의 박과 겹치면 됩니다.' : $('bpm').value ? '솔로가 이 빠르기의 박에 맞춰 나옵니다.' : '덱에서 지금 재생되는 빠르기를 적으면 솔로가 그 곡의 박에 맞춰 나옵니다. 비우면 자유롭게 연주합니다.'
   $('now').textContent = why || {off: '', loading: '모델을 준비하는 중입니다.', on: '코드를 치면 솔로가 나옵니다.'}[on]
   $('now').classList.toggle('bad', !!why && bad)
   $('wake').hidden = S.host
@@ -363,9 +374,13 @@ function showModels() {
   $('model').value = S.models.some(m => m.id === S.set.model) ? S.set.model : ''
 }
 $('go').onclick = act(async () => {
-  if (S.state === 'off') { lift(); stopPad(); S.state = 'loading'; S.likes = 0; showPlay(); try { await api('play', {model: $('model').value}) } catch (e) { S.state = 'off'; showPlay(); throw e } }
+  if (S.state === 'off') { lift(); stopPad(); S.state = 'loading'; S.likes = 0; showPlay(); try { await api('play', {model: $('model').value, bpm: +$('bpm').value || null, split: +$('split').value || null}) } catch (e) { S.state = 'off'; showPlay(); throw e } }
   else { $('now').textContent = '끝내는 중입니다.'; stopPad(); await api('stop', {}) }
 })
+$('bpm').value = new URLSearchParams(location.search).get('bpm') || ''
+$('bpm').oninput = () => showPlay()
+$('tap').onpointerdown = () => { key(1, 21, 61, 'tap'); lift('tap') }                                      // live_solo.py takes the lowest key of an 88 as the beat
+$('tap').onkeydown = ev => { if (!ev.repeat && /^(Enter|Space)$/.test(ev.code)) { ev.preventDefault(); $('tap').onpointerdown() } }
 $('like').onclick = act(async () => { S.likes = (await api('like', {})).likes; showPlay() })
 $('wake').onclick = act(async () => { await api('sound/start', {}); S.host = true; showPlay(); knobs() })
 function showKeyboards() {
@@ -529,6 +544,7 @@ function listen() {
       else if (x.event === 'training') showTraining(x)
       else if (x.event === 'models') { S.models = (await api('state')).models; showModels() }
       else if (x.event === 'error') toast(x.text)
+      else if (x.event === 'say' && x.text.startsWith('박을 맞췄')) $('tapsay').textContent = x.text
       else if (x.event === 'window' && !x.open) knobs()
     }
   })
