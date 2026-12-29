@@ -1,7 +1,7 @@
 """Puts a solo of the model into a track before the set: at its drop, in its time, over its chords. docs/DJ_SOLO.md
 
     make.py show <track>                                        beats, key, chords and the places where it drops
-    make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 16] [--clock 1.6 | 1.2-2.0 | 0] [--model W] [--out DIR]
+    make.py solo <track> [--bar B] [--place before|on] [--bars 8] [--many 16] [--clock 1.6 | 1.2-2.0 | 0] [--like no] [--model W] [--out DIR]
                          [--chords "Am7 F C G"]              its chords as you know them, a bar each, from the first bar of the solo on
     make.py hear <plan.json> [--take K] [--sound S]              the best six (or one) as short pieces of the track with the solo, to compare
     make.py mix  <plan.json> [--take K] [--sound S]              the chosen solo as sound: the track with it, a sampler loop, MIDI
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -22,11 +23,13 @@ import unicodedata
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
 import choose
 import chords as names_of
+import like
 import solo as d
 from sounds import SOUNDS
 
 BOX = os.environ.get("DJ_BOX", "/Users/ohhalim/git_box/two_hand/dj")
 ARIA = "/Users/ohhalim/git_box/t3_aria/aria"
+MINE = f"{BOX}/mine"                      # what has learned the player's own lines, see like.py
 FACTORY = "/Library/Audio/Presets/Xfer Records/Serum Presets/Presets"
 SOUND = next(iter(SOUNDS))
 CLOCK, OFTEN = 1.6, 1                    # the only clock that passed its test (docs/DJ_SOLO.md); 0: the solo is not bound to the beat
@@ -192,6 +195,7 @@ def mixed(s, notes, folder, name, sound=SOUND):
     out = {"track": base + ".wav", "sampler": base + " (샘플러).wav", "midi": base + ".mid"}
     midi(out["midi"], play, s["start"], s["bpm"])
     done, out["levels"] = mix.into(mix.decode(s["file"]), dry, (s["start"] - LEAD) / 1000, play, beat, drop=s["end"] / 1000 if s["place"] == "before" else None)
+    done, out["levels"]["turned"] = mix.fits(done)
     mix.write(out["track"], done)
     n = 2 * round((s["end"] - s["start"]) / 1000 * mix.RATE)           # exactly twice the bars: the pad's loop
     alone = dry[round(LEAD / 1000 * mix.RATE):][:n]
@@ -209,7 +213,7 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("what", choices=("list", "show", "solo", "hear", "mix")); p.add_argument("name", nargs="?", default="")
     p.add_argument("--bar", type=int); p.add_argument("--place", choices=("before", "on"), default="before"); p.add_argument("--bars", type=int, default=8)
-    p.add_argument("--many", type=int, default=16); p.add_argument("--clock", default=""); p.add_argument("--chords", default=""); p.add_argument("--model", default=""); p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--many", type=int, default=16); p.add_argument("--clock", default=""); p.add_argument("--chords", default=""); p.add_argument("--like", choices=("yes", "no"), default="yes"); p.add_argument("--model", default=""); p.add_argument("--seed", type=int, default=0)
     p.add_argument("--take", type=int, default=0); p.add_argument("--sound", default=SOUND); p.add_argument("--out", default=f"{BOX}/out"); p.add_argument("--json", action="store_true")
     o = p.parse_args(argv)
     say = lambda **x: print(json.dumps(x, ensure_ascii=False), flush=True) if o.json else None
@@ -260,15 +264,28 @@ def solo(o, say, text):
     m, t = live.MlxModel(ARIA, w), time.time()
     temp, otemp = live.temps(live.setting(w))[:2]
     takes = solos(m, s, o.many, temp, otemp, o.seed, lambda k, n: say(step="솔로 만드는 중", part=k / n))
-    order = choose.rank([x["numbers"] for x in takes])
+    mine = None
+    if o.like == "yes" and like.ready(MINE):
+        say(step="내 라인과 견주는 중")
+        try:
+            del m
+            mine = like.Judge(MINE, ARIA, os.path.join(os.path.dirname(ARIA), "ckpt", "model-gen.safetensors")).scores([like.line(x["notes"], s["end"]) for x in takes])
+        except Exception as e:                                        # the solos are there all the same, in the other order
+            text(f"내 라인과 견주지 못했습니다: {type(e).__name__}: {e}")
+            print(f"like: {type(e).__name__}: {e}", file=sys.stderr)
+        else:
+            for x, v in zip(takes, mine):
+                x["numbers"]["like"] = v
+            mine = [-math.inf if v is None else v for v in mine]
+    order = choose.rank([x["numbers"] for x in takes], mine)
     name = safe(os.path.splitext(os.path.basename(a["file"]))[0])
     called = folder = f"{o.out}/{name} {s['bar'] + 1}마디{'' if o.place == 'before' else ' 드롭부터'}"
     while os.path.exists(folder):                                      # rekordbox may hold files of the one made before
         folder = f"{called} {int(folder[len(called):] or 1) + 1}"
     os.makedirs(folder)
     with open(f"{folder}/plan.json", "w", encoding="utf-8") as f:
-        json.dump({"name": name, "file": f"{name} {s['bar'] + 1}마디", "model": w, "made": time.strftime("%Y-%m-%d %H:%M"), "scene": s, "takes": takes, "order": order}, f, ensure_ascii=False)
-    text(f"솔로 {len(takes)}개를 {time.time() - t:.0f}초에 만들었습니다. 기준을 모두 지킨 것 {sum(not x['failed'] for x in takes)}개\n  {folder}/plan.json")
+        json.dump({"name": name, "file": f"{name} {s['bar'] + 1}마디", "model": w, "made": time.strftime("%Y-%m-%d %H:%M"), "scene": s, "takes": takes, "order": order, "liked": mine is not None}, f, ensure_ascii=False)
+    text(f"솔로 {len(takes)}개를 {time.time() - t:.0f}초에 만들었습니다. 기준을 모두 지킨 것 {sum(not x['failed'] for x in takes)}개{', 내 라인과 닮은 순서' if mine else ''}\n  {folder}/plan.json")
     say(done=f"{folder}/plan.json")
 
 

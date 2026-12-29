@@ -79,7 +79,7 @@ else:
         names = ["One [솔로 " + o["--take"] + "]" + x for x in (".wav", " (샘플러).wav", ".mid")]
     for n in names:
         open(folder + "/" + n, "wb").write(bytes(range(200)))
-    say(done=[])
+    say(done=[] if a[0] == "hear" else {"levels": {"turned": -6.6}})
 """
 
 
@@ -174,6 +174,12 @@ class DeskTest(unittest.TestCase):
         with open(f"{TMP}/dj/calls") as f:
             return [a for a, _ in map(json.loads, f) if a[0] == what]
 
+    def test_the_order_without_the_players_lines(self):
+        self.assertEqual(self.solo(like=False), (200, {}))
+        self.idle()
+        a = self.calls("solo")[-1]
+        self.assertEqual(a[a.index("--like") + 1], "no")
+
     def slow(self, what):
         write(f"{TMP}/dj/slow", "")
         self.assertEqual(self.solo()[0] if what == "solo" else self.ask("/api/dj/show", {"track": self.song})[0], 200)
@@ -212,6 +218,8 @@ class DeskTest(unittest.TestCase):
         id = self.made()
         self.assertEqual(id, "One 17마디")
         a, = self.calls("solo")
+        self.assertNotIn("--like", a)                                                       # by the player's lines, if there are any
+        self.assertFalse(self.ask("/api/dj")[1]["mine"])
         self.assertEqual((a[1], a[2:10], a[a.index("--model") + 1], a[-1]), (f"{TMP}/dj/one.mp3", ["--bar", "17", "--place", "before", "--bars", "8", "--many", "16"], f"{TMP}/best.safetensors", "--json"))
         self.assertEqual(self.calls("hear")[0][2:6], ["--take", "0", "--sound", os.path.realpath(f"{TMP}/studio/sounds/a.fxp")])        # the best ones become sound by themselves
         seen = [(x["what"], x["going"]) for x in list(pages.queue)]
@@ -228,6 +236,7 @@ class DeskTest(unittest.TestCase):
         self.idle()
         x = self.ask("/api/dj/plan?id=" + quote(id))[1]
         self.assertEqual((sorted(x["takes"][1]["files"]), x["takes"][1]["mixed"]), (["heard", "midi", "sampler", "track"], "mine:a"))
+        self.assertEqual([t["turned"] for t in x["takes"]], [0, -6.6, 0])
         s = self.ask("/api/dj")[1]
         self.assertEqual([(p["id"], p["bar"], p["mixed"], p["track"]) for p in s["plans"]], [(id, 17, True, self.song)])
         self.assertTrue(self.ask("/api/dj/tracks")[1][0]["made"])

@@ -81,6 +81,18 @@ class MixTest(unittest.TestCase):
         self.assertLess(rest(6.2), 1e-12)
         self.assertGreater(rest(None), 1e-3)
 
+    def test_a_track_made_too_loud(self):
+        """A few peaks above full scale stay as they are; a track that is far above it is turned down as a whole, not cut off."""
+        x = record(3); x *= .9 / np.abs(x).max()
+        few = x.copy(); few[1000:1004] = 1.2
+        self.assertEqual((mix.fits(x)[1], mix.fits(few)[1]), (0.0, 0.0))
+        self.assertIs(mix.fits(few)[0], few)
+        y, turned = mix.fits(x * 2.2)
+        self.assertAlmostEqual(np.abs(y).max(), .999, places=6)
+        self.assertAlmostEqual(turned, 20 * np.log10(.999 / 1.98), delta=.06)
+        self.assertLess(np.abs(y / np.abs(y).max() - x / np.abs(x).max()).max(), 1e-9)
+        self.assertEqual(mix.fits(np.zeros((9, 2)))[1], 0.0)
+
     def test_the_drop_is_as_loud_as_it_was(self):
         """A quiet break, and a solo whose last note lands on the drop: the first kick keeps its level, and the solo is as loud as the
         break asks for, not the drop."""

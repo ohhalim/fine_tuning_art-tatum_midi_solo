@@ -34,6 +34,16 @@ def decode(path, rate=RATE):
     return np.repeat(x[:, None], 2, 1) if one else x.reshape(-1, 2).copy()           # ffmpeg itself makes two channels of one 3 dB quieter
 
 
+def fits(x, lost=-40.0):
+    """A track that goes far above full scale (an export that was too loud) would be cut off in a 16-bit file: turned down as a whole when
+    what is cut off is louder than `lost` dB beside the track. A few peaks above it are left: every record has them. -> (track, dB)"""
+    over = np.maximum(np.abs(x) - 1, 0)
+    if (over ** 2).sum() <= 10 ** (lost / 10) * (x ** 2).sum():
+        return x, 0.0
+    g = .999 / float(np.abs(x).max())
+    return x * g, round(20 * float(np.log10(g)), 1)
+
+
 def write(path, x, rate=RATE, seed=0):
     """16-bit WAV: every player takes it. The noise of two dice hides the steps."""
     g = np.random.default_rng(seed)

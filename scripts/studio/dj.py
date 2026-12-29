@@ -24,6 +24,7 @@ from urllib.parse import parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(os.path.dirname(HERE), "dj"))
 from chords import line, named  # noqa: E402
+from like import ready  # noqa: E402
 from sounds import SOUNDS  # noqa: E402
 
 SOUND = f"factory:{next(iter(SOUNDS))}"
@@ -252,12 +253,12 @@ class Desk:
                     if path:
                         files[kind] = round(os.path.getmtime(path))
                 takes.append({"take": k, "notes": [[round(n[0] - a), round(n[1] - a), n[2]] for n in t["notes"]], "count": t["numbers"]["notes"], "why": says(t),
-                              "files": files, "sound": sounds.get(f"heard {k}", ""), "mixed": sounds.get(f"mix {k}", "")})
-            return {**self.head(id, x), "start": a, "length": s["end"] - a, "before": min(a, side), "after": side, "lines": [c[0] - a for c in s["chords"]], "chords": [c[2] for c in s["chords"]], "takes": takes}
+                              "files": files, "sound": sounds.get(f"heard {k}", ""), "mixed": sounds.get(f"mix {k}", ""), "turned": sounds.get(f"turned {k}", 0)})
+            return {**self.head(id, x), "liked": bool(x.get("liked")), "start": a, "length": s["end"] - a, "before": min(a, side), "after": side, "lines": [c[0] - a for c in s["chords"]], "chords": [c[2] for c in s["chords"]], "takes": takes}
         except (KeyError, TypeError, IndexError):
             raise self.home.Wrong("읽을 수 없는 솔로입니다.") from None
 
-    def solo(self, track, bar, place, bars, sound, model="", chords=""):
+    def solo(self, track, bar, place, bars, sound, model="", chords="", like=True):
         if place not in ("before", "on") or bars not in (8, 16):
             raise self.home.Wrong("받을 수 없는 요청입니다.")
         m = next((m for m in self.studio.models() if m["id"] == model), None)
@@ -284,7 +285,7 @@ class Desk:
             shutil.rmtree(new, ignore_errors=True)
             self.now["plan"] = id
             return lambda: self.hear(id, sound)
-        self.run("solo", [self.file(track), "--bar", int(bar), "--place", place, "--bars", bars, "--many", MANY, "--seed", int(time.time()) % 10 ** 6, "--model", m["path"], "--out", new, *(["--chords", chords] if chords else [])], then,
+        self.run("solo", [self.file(track), "--bar", int(bar), "--place", place, "--bars", bars, "--many", MANY, "--seed", int(time.time()) % 10 ** 6, "--model", m["path"], "--out", new, *(["--chords", chords] if chords else []), *([] if like else ["--like", "no"])], then,
                  track=track, bar=int(bar), many=MANY)
 
     def with_track(self, id):
@@ -295,9 +296,9 @@ class Desk:
             raise self.home.Wrong("원래 곡 파일이 없습니다. 옮겼거나 지운 것 같습니다.")
         return folder, {"plan": id, "track": number(x["scene"]["file"])}, len(x["order"])
 
-    def note(self, folder, what, takes, sound):
+    def note(self, folder, what, takes, sound, turned=0):
         f = f"{folder}/sounds.json"
-        self.home.save(f, {**self.home.read(f, {}), **{f"{what} {k}": sound for k in takes}})
+        self.home.save(f, {**self.home.read(f, {}), **{f"{what} {k}": sound for k in takes}, **({f"turned {k}": turned for k in takes} if what == "mix" else {})})
 
     def hear(self, id, sound, take=0):
         folder, about, n = self.with_track(id)
@@ -308,7 +309,7 @@ class Desk:
         folder, about, n = self.with_track(id)
         if not 1 <= int(take) <= n:
             raise self.home.Wrong("없는 솔로입니다.")
-        self.run("mix", [f"{folder}/plan.json", "--take", int(take), "--sound", self.studio.sound_path(sound)], lambda _: self.note(folder, "mix", [int(take)], sound), take=int(take), **about)
+        self.run("mix", [f"{folder}/plan.json", "--take", int(take), "--sound", self.studio.sound_path(sound)], lambda done: self.note(folder, "mix", [int(take)], sound, (done or {}).get("levels", {}).get("turned", 0)), take=int(take), **about)
 
     def reveal(self, id, kind, take):
         subprocess.Popen([os.environ.get("STUDIO_OPEN", "/usr/bin/open"), "-R", self.made(id, kind, take)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -320,7 +321,7 @@ class Desk:
         try:
             what = u.path.removeprefix("/api/dj").strip("/")
             if what == "":
-                web.answer({"job": dict(self.now), "plans": self.plans(), "models": [{"id": m["id"], "name": m["name"]} for m in self.studio.models()], "sound": SOUND, "good": [{"id": f"factory:{k}", "name": v, "group": "추천"} for k, v in SOUNDS.items()]})
+                web.answer({"job": dict(self.now), "plans": self.plans(), "models": [{"id": m["id"], "name": m["name"]} for m in self.studio.models()], "sound": SOUND, "mine": ready(f"{self.box}/mine"), "good": [{"id": f"factory:{k}", "name": v, "group": "추천"} for k, v in SOUNDS.items()]})
             elif what == "tracks":
                 web.answer(self.tracks("again" in q))
             elif what == "plan":
@@ -362,7 +363,7 @@ class Desk:
                 left -= len(x)
 
     def post(self, what, x):
-        do = {"show": lambda: self.show(x["track"]), "solo": lambda: self.solo(x["track"], x["bar"], x["place"], x["bars"], x["sound"], x.get("model", ""), x.get("chords", "")),
+        do = {"show": lambda: self.show(x["track"]), "solo": lambda: self.solo(x["track"], x["bar"], x["place"], x["bars"], x["sound"], x.get("model", ""), x.get("chords", ""), bool(x.get("like", True))),
               "chord": lambda: {"name": named([int(p) for p in x["keys"]])},
               "hear": lambda: self.hear(x["plan"], x["sound"], x.get("take", 0)), "mix": lambda: self.mix(x["plan"], x["take"], x["sound"]), "stop": self.halt,
               "reveal": lambda: self.reveal(x["plan"], x["kind"], x["take"])}.get(what)
