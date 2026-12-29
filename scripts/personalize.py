@@ -608,10 +608,10 @@ def show(run):
                       f" | {g['taste_share']:.2f}  " + (f"{v['own_copied']:.3f}" if "own_copied" in v else "-"))
         print(f"(기준: 실제 왼손 네 지표, 코드 왼손 화성·선율 각 {j.NEED:.2f} 이상, 같은 8음 각 {COPY:.2f} 이하) {'통과' if r['pass'] else '미달'}")
     print("학습에 쓰지 않은 구간의 오른손 오차 변화(음수가 가까워짐)")
-    for k, name in (("own", "직접 친 녹음"), ("liked", "표시한 구간"), ("rest", "같은 연주의 표시하지 않은 구간")):
+    for k, name in (("own", "직접 친 녹음"), ("liked", "표시한 곳"), ("rest", "같은 연주의 표시하지 않은 곳")):
         m = r["move"].get(k)
         if m and m["n"]:
-            print(f"  {name} {m['n']}개: {m['mean']:+.3f}" + (f" ± {m['err']:.3f}" if m["n"] > 1 else ""))
+            print(f"  {name} {m['n']}구간: {m['mean']:+.3f}" + (f" ± {m['err']:.3f}" if m["n"] > 1 else ""))
     if r["move"]["liked"]["n"]:
         print("  표시한 쪽으로 이동:", {None: "표본 부족(각 5개 필요)", True: "확인", False: "확인되지 않음"}[r["move"]["moved"]])
     if r.get("me"):
