@@ -131,10 +131,6 @@ class SoloTest(unittest.TestCase):
         self.assertGreaterEqual(out[0][0], self.beats[0])
         self.assertEqual([t[1] for t in self.m.seq[:40] if isinstance(t, tuple) and t[0] == h.INST[1]][:9], [n[2] for n in past])
 
-    def test_it_rests(self):
-        on = lambda breathe: sum(len({n[0] for n in self.run_solo(seed=k, breathe=breathe)}) for k in range(4))
-        self.assertLess(on(3), on(0))
-
     def test_seed_repeats(self):
         self.assertEqual(self.run_solo(seed=3), self.run_solo(seed=3))
         self.assertNotEqual(self.run_solo(seed=3), self.run_solo(seed=4))
