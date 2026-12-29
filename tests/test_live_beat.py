@@ -69,6 +69,28 @@ class BeatTest(unittest.TestCase):
             worst.append(max(abs(b.off(500 + real * k)) for k in range(0, 130)))
         self.assertLess(sorted(worst)[180], s.BESIDE)
 
+    def test_taps_after_a_long_while_still_correct_the_tempo(self):
+        """125 typed in for 124.9: after two minutes the beat is 96 ms away, more than a sixth of one, and the taps before used to be thrown away."""
+        r, real, good = random.Random(6), 60000 / 124.9, 0
+        for _ in range(100):
+            b = Beat(125)
+            for start in (0, 250, 500):
+                for k in range(start, start + 4):
+                    b.tap(500 + real * k + r.gauss(0, 12))
+            good += abs(60000 / b.gap - 124.9) < 0.03
+        self.assertGreater(good, 90)
+
+    def test_one_wrong_key_does_not_move_the_beat(self):
+        for wrong in (120, 200, -150):
+            b = Beat(125)
+            for k in range(4):
+                b.tap(480 * k)
+            b.tap(480 * 40 + wrong)
+            self.assertLess(abs(b.off(480 * 50)), 1)
+            for k in range(60, 64):                                # meant, not a slip: the second one tells
+                b.tap(480 * k + wrong)
+            self.assertLess(abs(b.off(480 * 70 + wrong)), 1)
+
     def test_a_new_beginning(self):
         b = Beat(125)
         for k in range(4):

@@ -16,6 +16,7 @@ are thrown away and written again with the new note in the context. Nothing in t
 from __future__ import annotations
 
 import _thread
+import bisect
 import collections
 import contextlib
 import fcntl
@@ -50,6 +51,8 @@ BESIDE = 25                       # ms after a place of the beat within which th
 CALM = (1, .93)                   # bound to a beat the solo fills every place of it or strikes chord after chord, over held chords above all:
                                   # it rests as often as recorded players (two_hand.rest), and each further note of a chord has this chance
 TURN = 500                        # ms: with SPLIT, the player's own solo is over after this long without a key of it
+REACH, SPREAD = 7, 90             # with SPLIT: a key up to 7 semitones above one of the left hand, struck within 90 ms of it, belongs to that chord
+HELD_OUT = 8000                   # ms: a key of the player's solo that is held so long without another one has lost its release
 BREATH, LONGER = 400, 2000        # it ends at the first gap this long, or this much later: at once would be inside a phrase two times in three
 
 
@@ -462,12 +465,18 @@ class Plan:
         self.logp = self.m.feed([("dur", d)])
         return n
 
-    def trim(self, now, sure=False):
-        """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did."""
+    def trim(self, now, sure=False, held=()):
+        """Start the context again from the last KEEP_MS of music once it is long. Returns True if it did. `held`: left-hand notes that sound
+        still; those struck before are written as if struck where the context begins."""
         if self.m.n < CAP and not sure:
             return False
-        notes = [e[0] for e in self.ev if e[0][0] >= now - KEEP_MS]
-        low = self.low
+        since, low = now - KEEP_MS, self.low
+        notes = [e[0] for e in self.ev if e[0][0] >= since]
+        first = min([n[0] for n in notes] + [now])
+        for n in held:
+            if n[0] < since:
+                n[0], n[1] = first, max(first + 20, n[1])
+                notes.append(n)
         self.rebuild(notes, min([n[0] for n in notes] + [now]) // 10 * 10)
         self.low = max(self.low, low)
         return True
@@ -486,6 +495,7 @@ class Live:
         self.down, self.lens, self.solos = {}, [], []      # lens, solos: lengths of the player's finished notes below and above the split
         self.own, self.ended, self.gap = False, 0, round(TURN * plan.pace)      # own: the player's solo goes on; ended: its last key
         self.sounding = []                                 # notes of the solo that sound, only with a split
+        self.mine, self.hit, self.began = {}, {}, 0        # keys of the player's solo that are down: [is it still thought so]; left-hand keys: when struck
         self.keys, self.pedal, self.ring, self.gone = set(), False, False, 0       # see hand and over
         self.heard = -self.breath                             # place of the last right-hand attack that sounded
         self.waiting = False                               # a left-hand note is in the inbox
@@ -516,6 +526,33 @@ class Live:
                 for n in self.sounding:
                     n[1] = min(n[1], max(n[0] + 20, t))
                 self.sounding = []
+
+    def owns(self, kind, t, p):
+        """Whether a key belongs to the player's own solo, as a list, because it may turn out not to: of a chord that reaches over the split
+        the upper keys may come first. While a solo goes on, all above the split is part of it."""
+        if kind != "on":
+            return self.mine.pop(p, [False])
+        with self.lock:
+            near = [q for q, at in self.hit.items() if t - at <= SPREAD * self.plan.pace]
+            if p >= self.plan.split and (self.own or not any(0 < p - q <= REACH for q in near)):
+                self.began = self.began if self.own else t
+                self.mine[p] = [True]
+                return self.mine[p]
+            self.hit[p] = t
+            if self.own and t - self.began <= SPREAD * self.plan.pace:
+                near.append(p)
+                for q in sorted(self.mine):
+                    if any(0 < q - x <= REACH for x in near):
+                        near.append(q)
+                        self.hit[q], self.mine.pop(q)[0] = t, False
+                        if q in self.down:
+                            self.down[q][4] = 0
+                self.own = bool(self.mine)
+        return [False]
+
+    def holding(self):
+        """Left-hand notes whose keys are down."""
+        return [n for n in self.down.values() if not n[4]]
 
     def key_down(self, t):
         """Called the moment a left-hand key goes down: a right-hand note about to sound sounds now. The model, which may be
@@ -557,13 +594,13 @@ class Live:
         got, self.waiting = [], False
         while True:
             try:
-                kind, t, p, v = self.inbox.get_nowait()
+                kind, t, p, v, *own = self.inbox.get_nowait()
             except queue.Empty:
                 break
             if kind == "pedal":
                 continue
             if kind == "on":
-                own = p >= self.plan.split
+                own = own[0][0] if own else p >= self.plan.split
                 lens = (self.solos if own else self.lens)[-24:]
                 est = sorted(lens)[len(lens) // 2] if lens else self.held // 3 if own else self.held
                 on = t // 10 * 10
@@ -593,16 +630,18 @@ class Live:
             return self.turn_delayed()
         got, start, heard = self.take(), self.clock(), None
         if self.own:
-            self.plan.trim(start)                          # a solo of a minute would fill the model's memory
+            self.plan.trim(start, held=self.holding())     # a solo of a minute would fill the model's memory
             if got:
                 self.write(got, start)
-            if start - self.ended < self.gap or any(p >= self.plan.split for p in list(self.keys)):
+            if start - self.ended < self.gap or self.mine and start - self.ended < HELD_OUT * self.plan.pace:
                 return bool(got)
             with self.lock:
                 self.own = start - self.ended < self.gap                   # a key may have come in just now
+                if not self.own:
+                    self.mine.clear()                                      # what is left in it has lost its release
             if self.own:
                 return True
-            self.plan.trim(start, sure=True)               # read once more, now with the lengths the player gave the notes
+            self.plan.trim(start, sure=True, held=self.holding())     # read once more, now with the lengths the player gave the notes
             self.log["turns"] = self.log.get("turns", 0) + 1
             start, got = self.clock(), []
         while got:                                         # the rest of a chord comes in while its first notes are answered
@@ -734,11 +773,12 @@ class Inbox(queue.Queue):
 
     def put(self, a):
         self.live.hand(*a[:3])
-        if a[0] != "pedal" and a[2] >= self.live.plan.split:
+        own = self.live.owns(*a[:3]) if a[0] != "pedal" else [False]
+        if own[0]:
             self.live.solo_key(a[0], a[1])
         elif a[0] == "on":
             self.live.key_down(a[1])
-        super().put(a)
+        super().put((*a, own))
         if a[0] == "on" and self.first is None:
             self.first = a[1]
 
@@ -944,6 +984,24 @@ def notes_of(acts, end):
     return [[n[0], max(n[1], n[0] + 20), *n[2:]] for n in out]
 
 
+def whose(notes, d):
+    """Marks the notes of the player's own solo in a performance with a split, as Live.owns took them."""
+    split, k = d.get("split", 128), d.get("pace", 1)
+    left, high, last = sorted(n for n in notes if n[2] < split), sorted(n for n in notes if n[2] >= split and not n[4]), None
+    at = [n[0] for n in left]
+    while high:
+        same = [n for n in high[:12] if n[0] - high[0][0] <= SPREAD * k]
+        high, first = high[len(same):], same[0][0]
+        near = [n[2] for n in left[bisect.bisect_left(at, first - SPREAD * k):bisect.bisect_right(at, first + SPREAD * k)]]
+        for n in sorted(same, key=lambda n: n[2]):
+            if (last is None or first - last >= TURN * k) and any(0 < n[2] - p <= REACH for p in near):
+                near.append(n[2])
+            else:
+                n[4] = 1
+        last = max([n[1] for n in same if n[4]] + [last] * (last is not None), default=None)
+    return notes
+
+
 SAVING = threading.Lock()
 
 
@@ -969,8 +1027,7 @@ def liked(folder, out_json):
         marks_all += len(marks)
         end = max([a[1] for a in d["left"]] + [p[2] for p in d["right"]] + marks, default=0)
         notes = notes_of(d["left"], end) + [list(p[1:]) for p in d["right"]]
-        for n in notes:
-            n[4] = n[4] or int(n[2] >= d.get("split", 128))          # the player's own solo is a right hand too
+        whose(notes, d)                                               # the player's own solo is a right hand too
         parts = []
         k = d.get("pace", 1)                                          # over a record the music's time runs slower than the clock
         for m in marks:
@@ -996,9 +1053,9 @@ def turns(d, marked=True):
     rests while the player solos. `marked`: also what `liked` takes."""
     if d.get("split", 128) >= 128 or not d.get("left"):
         return []
-    k, notes = d.get("pace", 1), notes_of(d["left"], max(a[1] for a in d["left"]))
+    k, notes = d.get("pace", 1), whose(notes_of(d["left"], max(a[1] for a in d["left"])), d)
     away = [] if marked else [(m - (LIKED_MS + 4000) * k, m) for m in d.get("marks", [])]
-    out, own = [], sorted(n for n in notes if n[2] >= d["split"] and not any(a <= n[0] < m for a, m in away))
+    out, own = [], sorted(n for n in notes if n[4] and not any(a <= n[0] < m for a, m in away))
     for n in own:
         if out and n[0] - max(x[1] for x in out[-1]) <= OWN_REST * k:
             out[-1].append(n)
@@ -1010,7 +1067,7 @@ def turns(d, marked=True):
         size = (x[-1][0] - a) / n or 1
         parts += [[y for y in x if min(n - 1, int((y[0] - a) / size)) == i] for i in range(n)]
     out = [(x, x[0][0], x[-1][0]) for x in parts if len(x) >= 10 and x[-1][0] - x[0][0] >= OWN_MS]
-    songs = [h.order([[*n[:4], 1] for n in x] + [n for n in notes if n[2] < d["split"] and n[1] > a and n[0] <= b]) for x, a, b in out]
+    songs = [h.order([[*n[:4], 1] for n in x] + [n for n in notes if not n[4] and n[1] > a and n[0] <= b]) for x, a, b in out]
     return [x for x in songs if not all(n[4] for n in x)]
 
 
@@ -1288,7 +1345,7 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", p
     left = Later(Hand(synth, *Hand.LEFT) if sound else mido.open_output("live solo left", virtual=True), echo, hold) \
         if sound or (hold > 0 and not iac) else None
     path = os.path.join(SESSIONS, time.strftime("%Y%m%d_%H%M%S") + ".json")
-    right, said, tapped = [], set(), []
+    right, said, tapped, low = [], set(), [], []
 
     def once(text):
         if text not in said:
@@ -1334,6 +1391,10 @@ def play(repo, weights, in_port, out_port, bits=8, minutes=3, temp="", bpm="", p
             else:
                 a = (e[0], clock(), msg.note, msg.velocity)
                 heard.append(a)
+                if beat and not tapped and e[0] == "on":
+                    low.append(msg.note)
+                    if len(low) > 3 and low[-1] in (TAP - 12, TAP + 12, TAP + 24) and len(set(low[-4:])) == 1:
+                        once("박을 맞추지 못했습니다. 맨 왼쪽 건반이 보통보다 높거나 낮은 음을 보냅니다. 건반의 옥타브 단추를 0으로 돌려 주세요.")
                 inbox.put(a)
                 if e[0] == "on":
                     once("왼손 입력을 받았습니다.")

@@ -178,6 +178,7 @@ class Host:
     def __init__(self, tell):
         self.tell, self.p, self.n, self.lock = tell, None, 0, threading.Lock()
         self.answers, self.keyboards = {}, {"names": [], "chosen": ""}
+        self.played = 0.0                                                # when the left hand was heard last
 
     def alive(self):
         return self.p is not None and self.p.poll() is None
@@ -197,6 +198,9 @@ class Host:
                 box = self.answers.pop(x["id"], None)
                 if box:
                     box.put(x)
+            elif x.get("event") == "note" and x.get("part") == "left":
+                self.played = time.monotonic()
+                self.tell(**x)
             elif x.get("event") == "keyboards":
                 self.keyboards = {"names": x["names"], "chosen": x["chosen"]}
                 self.tell(**x)
@@ -766,7 +770,7 @@ def main(port=8377):
         while True:
             time.sleep(20)
             studio.remember()
-            studio.lonely = studio.lonely + 1 if studio.state == "on" and not studio.pages.all else 0
+            studio.lonely = studio.lonely + 1 if studio.state == "on" and not studio.pages.all and time.monotonic() - studio.host.played > 60 else 0
             if studio.lonely >= 6:                                       # two minutes without a page: nobody plays, and the GPU is kept busy
                 studio.end()
     threading.Thread(target=often, daemon=True).start()
