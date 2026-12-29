@@ -6,6 +6,7 @@ import random
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -41,6 +42,16 @@ class WhoseTest(unittest.TestCase):
         self.assertEqual(len(w.groups([a, b, c])), 2)
         c["notes"] = [n for n in c["notes"] if not n[4]][:5]                                      # next to nothing is like nothing
         self.assertEqual(len(w.groups([a, b, c])), 2)
+
+    def test_a_cadence_does_not_make_two_tunes_one(self):
+        a, b = take("a", 1), take("b", 2)
+        here = [n for n in a["notes"] if not n[4] and 40000 <= n[0] < 60000]                      # twenty notes at the same time in both
+        b["notes"] = sorted([n for n in b["notes"] if n[4] or not 40000 <= n[0] < 60000] + here)
+        self.assertEqual(len(w.groups([a, b])), 2)
+        still = [{"title": x, "notes": [[t, t + 200, 40 + t // 250 % 2 * k, 60, 0] for t in range(0, 600000, 250)]} for k, x in ((5, "a"), (7, "b"))]
+        t = time.time()
+        self.assertEqual(len(w.groups(still)), 2)                                                 # two notes in turn for ten minutes
+        self.assertLess(time.time() - t, 5)
 
     def test_verdict(self):
         good = w.verdict([row(5.0, 4.8 + i / 100, 4.9, 4.95) for i in range(8)])

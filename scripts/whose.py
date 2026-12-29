@@ -34,14 +34,16 @@ class Unknown(SystemExit):
 
 
 def same_hand(a, b, notes=12, ms=20):
-    """Is there a place where both have one and the same left hand? Long takes over one left hand are cut at the rests of either (own_playing.cut_long),
-    so that their parts need not begin together."""
+    """Do both have one and the same left hand where they overlap? Takes over one left hand share its clock (record_takes.py), and long ones are cut
+    at the rests of either (own_playing.cut_long), so that their parts need not begin together. A cadence two tunes share is not enough."""
     x, y = ([n for n in r["notes"] if not n[4]] for r in (a, b))
-    at = {}
-    for i in range(len(y) - notes + 1):
-        at.setdefault(tuple(n[2] for n in y[i:i + notes]), []).append(i)
-    return any(all(abs((x[i + k][0] - x[i][0]) - (y[q + k][0] - y[q][0])) <= ms for k in range(notes))
-               for i in range(len(x) - notes + 1) for q in at.get(tuple(n[2] for n in x[i:i + notes]), ()))
+    if not x or not y:
+        return False
+    lo, hi = max(min(n[0] for n in v) for v in (x, y)) - ms, min(max(n[0] for n in v) for v in (x, y)) + ms
+    x, y = ([n for n in v if lo <= n[0] <= hi] for v in (x, y))
+    at = {(n[0] // ms, n[2]) for n in y}
+    same = sum(any((n[0] // ms + d, n[2]) in at for d in (-1, 0, 1)) for n in x)
+    return min(len(x), len(y)) >= notes and same >= .8 * max(len(x), len(y))
 
 
 def groups(songs):
