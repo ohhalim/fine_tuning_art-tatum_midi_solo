@@ -135,12 +135,17 @@ def check(songs, folder, base, start, others, train, log=print):
     return [{"start": x["start"], "me": x["me"], "others": {a: x[a] for a in others}} for _, x in sorted(rate.items())]
 
 
-def judge(c, path=None):
-    """The verdict on the player's recordings, or an Unknown that says why there is none. The GPU is the caller's."""
+def taken(c, path=None):
+    """The player's recordings that have been read in."""
     songs = p.read(path or c.own)
     if not songs:
         raise Unknown("읽어 둔 녹음 없음. 먼저 personalize.sh read <녹음 폴더>")
-    songs = songs["train"] + songs["test"]
+    return songs["train"] + songs["test"]
+
+
+def judge(c, path=None):
+    """The verdict on the player's recordings, or an Unknown that says why there is none. The GPU is the caller's."""
+    songs = taken(c, path)
     old, lora, log, prev, data = p.in_use(c)
     first = prev["teacher"] if prev else lora                            # before it has heard the player
     with_ = p.compared(c, first)
@@ -152,6 +157,7 @@ def judge(c, path=None):
 
 def run(path=None):
     c = p.Place()
+    taken(c, path)                                                       # said at once, not after waiting for the GPU
     with p.gpu(c.lock):
         say(judge(c, path))
 

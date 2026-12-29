@@ -120,6 +120,18 @@ class WhoseTest(unittest.TestCase):
             self.assertRaises(SystemExit, w.inside, f"{d}/b.json")
         self.assertFalse(os.path.exists(f"{d}/b.json"))
 
+    def test_without_recordings_it_does_not_wait_for_the_gpu(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with mock.patch.object(p, "Place", lambda: self.place(d)), mock.patch.object(p, "gpu", side_effect=AssertionError("GPU를 기다림")):
+            self.assertRaisesRegex(w.Unknown, "읽어 둔 녹음 없음", w.run)
+            p.save(self.place(d).own, {"train": [take("own t0", 0)], "test": []})
+            self.assertRaisesRegex(AssertionError, "GPU를 기다림", w.run)
+
+    @staticmethod
+    def place(d, make=p.Place):
+        return make(d)
+
     def test_what_is_judged(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
