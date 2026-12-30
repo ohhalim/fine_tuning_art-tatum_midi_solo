@@ -36,7 +36,7 @@ import live_solo as s  # noqa: E402
 import solo_judge as j  # noqa: E402
 import two_hand as h  # noqa: E402
 
-BOX = "/Users/ohhalim/git_box"
+BOX = os.environ.get("JAZZ_HOME", "/Users/ohhalim/git_box")          # another computer: the folder that setup_personal.py of the model page fills
 ROOT, ARIA, LOCK = f"{BOX}/two_hand", f"{BOX}/t3_aria", f"{BOX}/.gpu_lock"
 BASE = f"{ARIA}/ckpt/model-gen.safetensors"
 UPDATES, LR, SHARE = 300, 1e-4, 0.3          # share: part of the training windows drawn from marked stretches
