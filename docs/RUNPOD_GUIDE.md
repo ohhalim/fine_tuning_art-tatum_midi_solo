@@ -25,7 +25,7 @@
 # RunPod 터미널에서
 cd /workspace
 
-git clone https://github.com/ohhalim/fine_tuning_art-tatum_midi_solo.git
+git clone https://github.com/ohhalim/realtime-jazz-partner.git
 cd fine_tuning_art-tatum_midi_solo
 git checkout feature/music-transformer-qlora
 ```
