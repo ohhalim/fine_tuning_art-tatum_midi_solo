@@ -76,7 +76,8 @@ else:
         ks = [int(o["--take"])] if o["--take"] != "0" else [1, 2, 3]
         names = ["듣기 %d.wav" % k for k in ks]
     else:
-        names = ["One [솔로 " + o["--take"] + "]" + x for x in (".wav", " (샘플러).wav", ".mid")]
+        sound = " " + os.path.basename(o["--sound"])[:-4]
+        names = ["One [솔로 " + o["--take"] + x for x in (sound + "].wav", sound + "] (샘플러).wav", "].mid")]
     for n in names:
         open(folder + "/" + n, "wb").write(bytes(range(200)))
     say(done=[] if a[0] == "hear" else {"levels": {"turned": -6.6}})
@@ -241,6 +242,25 @@ class DeskTest(unittest.TestCase):
         s = self.ask("/api/dj")[1]
         self.assertEqual([(p["id"], p["bar"], p["mixed"], p["track"]) for p in s["plans"]], [(id, 17, True, self.song)])
         self.assertTrue(self.ask("/api/dj/tracks")[1][0]["made"])
+
+    def test_another_sound_leaves_the_track_that_rekordbox_has(self):
+        write(f"{TMP}/studio/sounds/b.fxp", "b")
+        self.addCleanup(os.remove, f"{TMP}/studio/sounds/b.fxp")
+        id = self.made()
+        folder = f"{TMP}/dj/out/{id}"
+        wavs = lambda: sorted(x for x in os.listdir(folder) if x.endswith("].wav"))
+        track = lambda take: os.path.basename(self.desk.made(id, "track", take))
+        write(f"{folder}/One [솔로 1].wav", "made before the names had a sound")
+        self.assertEqual(track(1), "One [솔로 1].wav")
+        for k, sound in enumerate("ab"):
+            self.assertEqual(self.ask("/api/dj/mix", {"plan": id, "take": 1, "sound": f"mine:{sound}"})[0], 200)
+            self.idle()
+            os.utime(f"{folder}/One [솔로 1 {sound}].wav", (time.time() + k + 1,) * 2)
+            self.assertEqual(track(1), f"One [솔로 1 {sound}].wav")                           # the page shows the newest
+        self.assertEqual(wavs(), ["One [솔로 1 a].wav", "One [솔로 1 b].wav", "One [솔로 1].wav"])
+        write(f"{folder}/One [솔로 10 a].wav", "another solo")
+        self.assertEqual(track(1), "One [솔로 1 b].wav")
+        self.assertEqual(track(10), "One [솔로 10 a].wav")
 
     def test_chords_that_the_user_knows(self):
         self.assertEqual(self.ask("/api/dj/chord", {"keys": [45, 55, 60, 64]}), (200, {"name": "Am7"}))

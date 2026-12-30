@@ -117,6 +117,15 @@ class MixTest(unittest.TestCase):
         a, b = ((lambda y: y[int(4 * R):int(7.8 * R)])(files[k]) for k in ("proper", "loud"))
         self.assertAlmostEqual(mix.loudness(b) - mix.loudness(a), 20 * np.log10(.999 / .95), delta=.15)
 
+    def test_a_file_for_each_sound(self):
+        """A track that rekordbox has keeps its sound when the solo is made again with another one. The notes are the same: one MIDI file."""
+        at = {"file": "", "bpm": 125.0, "start": 4000.0, "end": 7840.0, "place": "before"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(make, "played", lambda s, t, sound: [(t[0]["notes"], tone(t[0]["notes"], 5, 4 - make.LEAD / 1000))]), mock.patch.object(mix, "decode", lambda path: record(12)):
+            for sound in ("Synth/SY Eiano [LT]", "/x/내 소리.fxp"):
+                out = make.mixed(at, self.notes, d, "One 17마디 [솔로 2]", sound)
+                self.assertTrue(all(os.path.isfile(out[x]) for x in ("track", "sampler", "midi")))
+            self.assertEqual(sorted(os.listdir(d)), sorted(["One 17마디 [솔로 2].mid"] + [f"One 17마디 [솔로 2 {x}]{y}.wav" for x in ("SY Eiano LT", "내 소리") for y in ("", " (샘플러)")]))
+
     def test_the_drop_is_as_loud_as_it_was(self):
         """A quiet break, and a solo whose last note lands on the drop: the first kick keeps its level, and the solo is as loud as the
         break asks for, not the drop."""
