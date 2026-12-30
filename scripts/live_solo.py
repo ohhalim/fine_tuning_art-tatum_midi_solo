@@ -190,6 +190,7 @@ class MlxModel:
         from aria.inference.model_mlx import TransformerLM
         from aria.model import ModelConfig
         self.mx, self.np, self.torch = mx, np, torch
+        mx.set_cache_limit(1 << 30)                        # else MLX keeps what it has used: 3.8 to 14 GB within 21 minutes of playing
         tok = AbsTokenizer()
         self.vocab = [tok.decode([i])[0] for i in range(tok.vocab_size)]
         self.id = {t: i for i, t in enumerate(self.vocab)}
