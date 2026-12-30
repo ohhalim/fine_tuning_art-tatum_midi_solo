@@ -1,6 +1,15 @@
-# 실시간 재즈 즉흥연주 파트너
+# Realtime Jazz Partner
 
-왼손으로 코드를 치면 AI가 오른손 솔로를 바로 이어서 연주하는 프로그램. 맥 한 대에서 실행되며, 피아니스트나 내 연주를 가르쳐 개인화하고, 디제잉용 드롭 솔로도 만듦.
+**A jazz improvisation partner you can personalize.** You play left-hand chords, and it improvises the right hand and answers in about 50 ms, on one laptop. Teach it about 30 minutes of your own playing, and its solos move toward your note choices and timing. It can also write a solo for the bars before a drop in a DJ set.
+
+**Model and personalization kit: [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner)**
+
+<details>
+<summary><b>🇰🇷 한국어로 보기 (Korean)</b></summary>
+
+**나에게 맞출 수 있는 실시간 재즈 즉흥연주 파트너.** 왼손으로 코드를 치면 AI가 오른손 솔로를 약 0.05초 만에 바로 이어서 연주하는 프로그램. 맥 한 대에서 실행되며, 내 연주 약 30분을 가르치면 솔로가 내 음 선택과 타이밍 쪽으로 이동. 디제잉용 드롭 솔로도 만듦.
+
+모델과 개인화 꾸러미: [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner)
 
 - 입력: MIDI 건반, 맥 자판, 화면의 코드 단추
 - 출력: 세럼·내장 악기 소리, 또는 FL Studio로 보내는 MIDI
@@ -9,7 +18,6 @@
 
 > **지금 상태 (2026-12-30).** 연주, 스튜디오 화면, 개인화, 드롭 솔로 네 기능 모두 동작. 속도와 음의 규칙은 자동 시험으로 확인. **사람이 듣고 좋다고 확인한 기록은 아직 없음**(`quality_claimed: false`). 본인 녹음을 가르친 모델도 아직 없음.
 
----
 
 ## 1. 이 소스코드로 할 수 있는 것
 
@@ -26,18 +34,7 @@
 
 ## 2. 동작 방식
 
-```mermaid
-flowchart LR
-    L["왼손<br/>건반 · 자판 · 화면"] --> P["live_solo.py<br/>친 음과 만든 음을 한 음열로"]
-    P --> M["Aria + LoRA<br/>MLX 8비트"]
-    M --> C["연주 규칙<br/>늦은 음 버리기 · 쉬기 · 화음"]
-    C --> P
-    C --> S["소리<br/>세럼 · 내장 악기 · FL Studio"]
-    R["내 녹음 · 피아니스트 MIDI"] --> T["personalize.py<br/>LoRA 학습 약 300회"]
-    T --> J{"실제 시간 채점"}
-    J -->|합격| M
-    J -->|미달| K["지금 모델 유지"]
-```
+왼손(건반·자판·화면) → 친 음과 만든 음을 한 음열로 → Aria + LoRA → 연주 규칙(늦은 음 버리기, 쉬기, 화음) → 소리. 개인화는 내 녹음으로 LoRA를 약 300회 학습하고, 실제 시간 채점에 합격할 때만 모델을 바꿈. 그림은 영어 본문의 [How it works](#2-how-it-works).
 
 - 양손 구분: 왼손은 피아노, 오른손은 기타 토큰으로 바꿔 한 음열에 넣음. 모델은 두 손을 다른 악기로 보고 오른손만 이어 씀
 - 반응: 새 왼손 음이 들어오면 아직 울리지 않은 계획을 버리고 다시 만듦. 왼손 소리를 30 ms 늦춰 두 손을 맞춤
@@ -87,13 +84,13 @@ flowchart LR
 
 ## 4. 실행 준비
 
-**모델 가중치, 학습 자료, 음원은 저장소에 없음.** 저장소만 받아서는 시험은 돌릴 수 있지만 연주는 할 수 없음. 학습 자료를 받는 곳은 [자료 출처](#자료-출처).
+**모델 가중치, 학습 자료, 음원은 저장소에 없음.** 저장소만 받아서는 시험은 돌릴 수 있지만 연주는 할 수 없음. 연주하거나 내 연주를 가르치려면 [허깅페이스 페이지](https://huggingface.co/ohhalim/realtime-jazz-partner)에서 시작(가중치, 설치 프로그램, 명령이 있음). 학습 자료를 받는 곳은 [자료 출처](#자료-출처).
 
 필요한 것
 
 - Apple Silicon 맥(M1 Max 32GB에서만 확인), Python 3.12, Xcode 명령줄 도구, `ffmpeg`, `fluidsynth`
 - [Aria](https://github.com/EleutherAI/aria) 저장소(`c2f67bc`)와 생성용 가중치, `mlx` 0.25.2, `torch`, `mido`, `python-rtmidi`
-- LoRA를 합친 가중치. 학습은 `scripts/two_hand.py train`, 합치기는 `scripts/live_solo.py merge`
+- LoRA를 합친 가중치. 허깅페이스 페이지의 `merge.py`나 `setup_personal.py`로 만듦
 - 선택: 세럼, FL Studio, rekordbox 6
 
 가중치 없이 되는 것
@@ -114,7 +111,7 @@ bash personalize.sh dry     # 모델 없이 개인화 흐름만 확인(약 20초
 ```
 
 - 실행 파일은 [`scripts/launch`](scripts/launch)에 있는 사본. 실제로 쓰는 원본은 저장소 밖 `~/git_box/two_hand`
-- 경로가 이 맥 기준(`/Users/ohhalim/git_box`)으로 적혀 있음. 다른 컴퓨터에서는 실행 파일과 `scripts/live_solo.py`, `scripts/personalize.py`, `scripts/studio/server.py`, `scripts/dj/make.py`의 경로 수정 필요
+- 경로가 이 맥 기준(`/Users/ohhalim/git_box`)으로 적혀 있음. 다른 컴퓨터에서는 실행 파일과 `scripts/studio/server.py`, `scripts/dj/make.py`의 경로 수정 필요. 개인화와 실시간 연주는 환경 변수 `JAZZ_HOME`으로 폴더를 정함
 
 ## 5. 코드 위치
 
@@ -156,3 +153,150 @@ bash personalize.sh dry     # 모델 없이 개인화 흐름만 확인(약 20초
 - 사용 설명: [연주](docs/LIVE_SOLO.md) · [스튜디오](docs/STUDIO.md) · [개인화](docs/PERSONALIZE.md) · [드롭 솔로](docs/DJ_SOLO.md)
 - 실험 기록: [양손 모델과 개인화 1~152](docs/experiments/TWO_HAND_OVERFIT.md) · [실시간 파트너 조사](docs/experiments/REALTIME_PARTNER_RESEARCH.md) · [D0~D4 연구 요약](docs/RESEARCH_SUMMARY.md)
 - 전체 목록: [docs/README.md](docs/README.md)
+
+---
+
+</details>
+
+- **In:** a MIDI keyboard, the Mac's own keys, or chord buttons on a web page
+- **Out:** sound from Serum or built-in instruments, or MIDI to FL Studio
+- **Model:** [Aria](https://github.com/EleutherAI/aria) (about 660M parameters) with a LoRA adapter trained here, run in MLX at 8 bits
+- **When and who:** November 2025 to December 2026, a one-person project
+
+> **Status (2026-12-30).** Live playing, the studio page, personalization and drop solos all work. Speed and the rules of the notes are checked by automatic tests. **No one has yet confirmed by listening that the solos sound good** (`quality_claimed: false`), and no model has been taught on the author's own recordings yet.
+
+---
+
+## 1. What you can do with this code
+
+The guides linked here, the experiment records and the programs' messages are in Korean.
+
+| Feature | What it does | Run | Guide |
+|---|---|---|---|
+| Live playing | Listens to the left hand and writes the right-hand solo note by note. If the left hand rests for 8 seconds, the solo stops too; play again and it goes on | `play.sh` | [LIVE_SOLO](docs/LIVE_SOLO.md) |
+| Trading solos | While you play above a chosen key the AI rests; when you stop, it takes over | `SPLIT=72 play.sh` | [LIVE_SOLO](docs/LIVE_SOLO.md) |
+| Playing to a track | Give the tempo of the track that is playing and tap the beat about four times; the solo follows it | `BPM=126 play.sh` | [DJ_SOLO](docs/DJ_SOLO.md) |
+| Studio page | One web page to play, edit the Serum sound, choose a pianist and train | `studio.sh` | [STUDIO](docs/STUDIO.md) |
+| Personalization | Learns about 30 minutes of your two-handed playing, or a pianist you choose. The model is replaced only if it did not get worse, and one command goes back | `personalize.sh` | [PERSONALIZE](docs/PERSONALIZE.md) |
+| "Is it me?" check | Decides whether the new model really learned you, by comparing it with models of other pianists | `personalize.sh whose` | [PERSONALIZE](docs/PERSONALIZE.md) |
+| Drop solos | Makes 32 solos for the bars before the drop of a track analyzed in rekordbox, ranks them, and writes the chosen one into a copy of the track | `scripts/dj/make.py`, or the DJ page of the studio | [DJ_SOLO](docs/DJ_SOLO.md) |
+| Automatic judge | Compares each solo with real playing: does it fit the left hand, is the melody natural, does it loop, is it on the beat | `scripts/solo_judge.py` | [Experiments](docs/experiments/TWO_HAND_OVERFIT.md) |
+
+## 2. How it works
+
+```mermaid
+flowchart LR
+    L["Left hand<br/>keyboard · Mac keys · web page"] --> P["live_solo.py<br/>played and written notes in one sequence"]
+    P --> M["Aria + LoRA<br/>MLX, 8 bits"]
+    M --> C["Playing rules<br/>drop late notes · rest · chords"]
+    C --> P
+    C --> S["Sound<br/>Serum · built-in · FL Studio"]
+    R["Your recordings · pianists' MIDI"] --> T["personalize.py<br/>about 300 LoRA updates"]
+    T --> J{"Judged in real time"}
+    J -->|pass| M
+    J -->|fail| K["Keep the current model"]
+```
+
+- **Two hands as two instruments.** The left hand is written with piano tokens and the right hand with guitar tokens, in one sequence. The model hears two instruments and continues only the right hand.
+- **Fast answers.** When a new left-hand note arrives, planned notes that have not sounded yet are thrown away and written again. The sound of the left hand is held back 30 ms so that the hands land together.
+- **Personalization.** The large model stays as it is and only a small adapter learns. Some recordings are kept aside for checking, and a model that fails the checks is not used.
+
+## 3. What was done
+
+### Timeline
+
+| When | Work | Outcome |
+|---|---|---|
+| 2025-11 to 2026-09 | Trained a 13.4M-parameter Music Transformer, LoRA adapters per pianist, and a bar-by-bar real-time player | Data and the amount of training were the bottleneck. Whether the pianists can be told apart by ear was not confirmed. [Summary](docs/RESEARCH_SUMMARY.md), [README of that time](docs/archive/README_2026-10.md) |
+| 2026-10 | Surveyed methods again, moved to Aria, built MLX streaming with cache rollback | None of the outputs heard were worth keeping. Stopped short training runs and pasting licks together. [Record](docs/experiments/REALTIME_PARTNER_RESEARCH.md) |
+| 2026-12-22 on | Trained with the two hands told apart | The current model and live playing |
+| 2026-12-25 on | The whole personalization loop, the studio page, the drop-solo tool | The features above |
+
+### Problems solved
+
+| Problem | Cause and fix | Result |
+|---|---|---|
+| Memory kept growing when left on for an hour | The math library kept the memory it had used: limited to 1 GB. The sound program also left temporary data behind for every note: now freed at once | Player: 14 GB after 21 min → 2.2 GB after 64 min. Sound program: 9.1 → 0.06 KB a note |
+| Solos drifted higher and higher in long playing | Good and bad examples in training differed in pitch height. Trained again on pairs matched in height | 22 of 66 four-minute performances → 0 |
+| Unwanted swing | Paired its own solos over the same left hand and taught it to prefer the one that swings less | Swing ratio .46 → .32 (against the model before, 720 passages) |
+| Did it learn this person, or just any pianist? | Keep some recordings aside and compare with models of other pianists | Recognized 3 of 4 pianists; 2 of 12 wrong pairings were taken for a match |
+| Drop solos never rested | Make 32 instead of 16 and rank the ones that never rest lower | Among the top solos, those that hardly rest: .53 → .04 (64 places) |
+
+### Measurements of the current model
+
+720 passages played in real time without sound on an M1 Max (32 GB). The rates are the share of passages above a line set from real pianists' playing.
+
+| Left hand | Harmony | Melody | Beat | No looping | Notes per second | Median reaction |
+|---|---|---|---|---|---|---|
+| As a pianist played it | .91 | .86 | 1.00 | .91 | 5.5 | 48 ms |
+| Plain chords | .94 | .91 | .89 | .87 | 5.2 | 49 ms |
+
+- 64 minutes without a break: none of 28,132 notes dropped for being late, median reaction 45 → 47 ms
+- 64 minutes with the page, Serum and the player together: all 27,293 solo notes and 3,947 left-hand notes delivered, 1 dropped, median reaction 47 → 46 ms. Only the memory of the sound program failed; after the fix, an 18-minute run passed (experiments 151 and 152)
+
+### Tried and not adopted
+
+Criteria were written down before each run, and failures were recorded as they came out. Numbers refer to [TWO_HAND_OVERFIT](docs/experiments/TWO_HAND_OVERFIT.md).
+
+- Two hours of recordings instead of 30 minutes: closer to the person, but worse harmony over plain chords (146)
+- Teaching the same recordings three times as long: failed twice (116, 149)
+- Adding the person's interval habits when choosing notes: only more looping (148)
+- Teaching it to prefer, of two solos, the one closer to the person: failed three times. Worse beat (102), almost no effect and worse harmony (104), worse melody and more swing (131)
+
+## 4. Running it
+
+**Weights, training data and audio are not in this repository.** With the code alone you can run the tests but not play.
+
+**To play or to teach it your own playing,** start from the [Hugging Face page](https://huggingface.co/ohhalim/realtime-jazz-partner). It has the weights, a setup program and the commands. You need an Apple Silicon Mac (tested only on an M1 Max with 32 GB).
+
+**Tests,** without weights or a GPU:
+
+```bash
+pip install torch numpy mido==1.3.3 pretty_midi tqdm safetensors
+bash scripts/run_tests.sh              # all 140 files
+bash scripts/run_tests.sh live_solo    # one of them
+```
+
+**The author's own setup.** The files in [`scripts/launch`](scripts/launch) (`play.sh`, `studio.sh`, `personalize.sh`) are copies of the ones used on one Mac:
+
+```bash
+bash play.sh sound          # MIDI keyboard, sound from the Mac
+bash play.sh sound keys     # no MIDI keyboard: the Mac's own keys
+bash studio.sh              # the web page
+bash personalize.sh dry     # walks through personalization without a model (about 20 s)
+```
+
+- They contain that Mac's paths (`/Users/ohhalim/git_box`), and so do `scripts/studio/server.py` and `scripts/dj/make.py`. The personalization loop and the live player take another folder from the `JAZZ_HOME` environment variable
+- Also used: Python 3.12, Xcode command line tools, `ffmpeg`, `fluidsynth`, Aria at `c2f67bc`, `mlx` 0.25.2, `python-rtmidi`. Optional: Serum, FL Studio, rekordbox 6
+
+## 5. Where things are
+
+| Path | |
+|---|---|
+| `scripts/live_solo.py`, `scripts/beat.py` | Live playing and following a beat |
+| `scripts/two_hand.py`, `scripts/contrast.py` | Two-hand training, and training on pairs |
+| `scripts/personalize.py`, `scripts/own_playing.py`, `scripts/record_takes.py`, `scripts/whose.py` | Personalization, reading recordings, recording, the "is it me?" check |
+| `scripts/solo_judge.py` | Automatic judge |
+| `scripts/studio/` | Web server, web page, and the sound program that hosts Serum (Swift) |
+| `scripts/dj/` | Track analysis, reading rekordbox, making and ranking solos, writing them into a track |
+| `tests/` | About 1,300 unit tests |
+| `inference/`, `music_transformer/`, `archive/` | Code of the Music Transformer period, up to September 2026 |
+
+## 6. Not known yet
+
+- Whether it sounds good. The current model has only been judged automatically
+- What personalization does with the author's own recordings. So far pianists' recordings stood in for them. The effect was small and differed from person to person: the distance of intervals and note spacing shrank by about a quarter, and some pianists barely moved. Learning from another pianist also shrinks that distance, so the part that belongs to the person is not settled: 8 points [−0, +14] in the first four pianists, 44 points [+15, +57] in four others. Details in [PERSONALIZE](docs/PERSONALIZE.md)
+- Long playing on a real keyboard, and use with real DJ gear
+- Reaction and memory over an hour with the studio, FL Studio and rekordbox all open
+
+## 7. Data
+
+- Pianists' MIDI: [PiJAMA](https://zenodo.org/records/8354955) (Drew Edwards, Simon Dixon, Emmanouil Benetos; [paper](https://transactions.ismir.net/articles/10.5334/tismir.162), TISMIR 2023), automatic transcriptions of jazz piano recordings, 120 pianists and 2,777 performances
+- License, as stated on its download page: [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Credit required, non-commercial use only
+- Unpack it into `midi_dataset/`, which git ignores. Commits from 2026-01-17 to 2026-12-30 still contain the files, under the same license
+
+## Documents (in Korean)
+
+- Guides: [live playing](docs/LIVE_SOLO.md) · [studio](docs/STUDIO.md) · [personalization](docs/PERSONALIZE.md) · [drop solos](docs/DJ_SOLO.md)
+- Experiments: [two-hand model and personalization, 1 to 152](docs/experiments/TWO_HAND_OVERFIT.md) · [real-time partner survey](docs/experiments/REALTIME_PARTNER_RESEARCH.md) · [D0 to D4 summary](docs/RESEARCH_SUMMARY.md)
+- Everything: [docs/README.md](docs/README.md)
