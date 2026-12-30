@@ -46,7 +46,8 @@ MIDI 건반을 연결하고 실행. 솔로는 `live solo out`, 왼손은 `live s
 
 ```bash
 export JAZZ_HOME=~/jazz
-python scripts/live_solo.py play $JAZZ_HOME/t3_aria/aria "$(cat $JAZZ_HOME/two_hand/best.txt)" auto virtual
+python scripts/live_solo.py play $JAZZ_HOME/t3_aria/aria \
+    "$(cat $JAZZ_HOME/two_hand/best.txt)" auto virtual
 ```
 
 ### 내 연주 가르치기
@@ -212,12 +213,12 @@ This project contains:
 - **Drop solos**: a tool that writes a solo for the bars before the drop of a DJ track
 - **An automatic judge** that compares solos with real pianists' playing
 
-| | |
-|---|---|
-| **In** | A MIDI keyboard, the Mac's own keys, or chord buttons on a web page |
-| **Out** | Sound from Serum or built-in instruments, or MIDI to FL Studio |
-| **Model** | [Aria](https://github.com/EleutherAI/aria) (about 660M parameters) with a LoRA adapter trained here, run in MLX at 8 bits |
-| **When and who** | November 2025 to December 2026, a one-person project |
+At a glance:
+
+- **In:** a MIDI keyboard, the Mac's own keys, or chord buttons on a web page
+- **Out:** sound from Serum or built-in instruments, or MIDI to FL Studio
+- **Model:** [Aria](https://github.com/EleutherAI/aria) (about 660M parameters) with a LoRA adapter trained here, run in MLX at 8 bits
+- **When and who:** November 2025 to December 2026, a one-person project
 
 > [!NOTE]
 > This is a research project by one person. All results are computed from MIDI. **No one has yet confirmed by listening that the solos sound good** (`quality_claimed: false`), and no model has been taught on the author's own recordings yet.
@@ -246,7 +247,8 @@ Connect a MIDI keyboard and run the player. The solo comes out of a MIDI port na
 
 ```bash
 export JAZZ_HOME=~/jazz
-python scripts/live_solo.py play $JAZZ_HOME/t3_aria/aria "$(cat $JAZZ_HOME/two_hand/best.txt)" auto virtual
+python scripts/live_solo.py play $JAZZ_HOME/t3_aria/aria \
+    "$(cat $JAZZ_HOME/two_hand/best.txt)" auto virtual
 ```
 
 ### Teach it your playing
@@ -273,7 +275,7 @@ The messages these programs print are in Korean.
 
 ## Models
 
-| Name | | Size | Where |
+| Name | Description | Size | Where |
 |---|---|---|---|
 | Realtime Jazz Partner | The starting model: a rank-32 LoRA adapter for Aria | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner) |
 | Four comparison adapters | Each taught on one pianist. Used only to check that your model learned you | 67 MB each | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner/tree/main/personal) |
