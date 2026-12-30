@@ -4,7 +4,7 @@
 
 - 전체 소개: [저장소 README](../README.md)
 - 사용 설명: [실시간 연주](LIVE_SOLO.md), [스튜디오 화면](STUDIO.md), [개인화](PERSONALIZE.md), [드롭 솔로](DJ_SOLO.md)
-- 실험 기록: [양손 모델과 개인화 1~150](experiments/TWO_HAND_OVERFIT.md), [실시간 파트너 조사](experiments/REALTIME_PARTNER_RESEARCH.md)
+- 실험 기록: [양손 모델과 개인화 1~152](experiments/TWO_HAND_OVERFIT.md), [실시간 파트너 조사](experiments/REALTIME_PARTNER_RESEARCH.md)
 - 이전 시기: [2026년 10월까지의 README](archive/README_2026-10.md), [D0~D4 연구 요약](RESEARCH_SUMMARY.md)
 - 작성 규칙: [WRITING_STYLE](WRITING_STYLE.md)
 
