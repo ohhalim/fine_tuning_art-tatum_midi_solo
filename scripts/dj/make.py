@@ -193,14 +193,14 @@ def pieces(s, takes, names, folder, sound=SOUND, around=4, tell=None):
 
 
 def mixed(s, notes, folder, name, sound=SOUND):
-    """Files of one solo: the track with it, the solo alone for a sampler pad (as many bars again of silence, so that a pad on repeat
+    """Files of one solo, those with sound named after it (rekordbox may hold the ones of another sound): the track with it, the solo alone for a sampler pad (as many bars again of silence, so that a pad on repeat
     comes back in time), and MIDI. -> {what: path, "levels": numbers}"""
     import numpy as np
     import mix
     os.makedirs(folder, exist_ok=True)
-    beat, base = 60000 / s["bpm"], f"{folder}/{name}"
+    beat, base = 60000 / s["bpm"], f"{folder}/" + re.sub(r"\]$", lambda _: f" {called(sound)}]", name)
     (play, dry), = played(s, [{"notes": notes}], sound)
-    out = {"track": base + ".wav", "sampler": base + " (샘플러).wav", "midi": base + ".mid"}
+    out = {"track": base + ".wav", "sampler": base + " (샘플러).wav", "midi": f"{folder}/{name}.mid"}
     midi(out["midi"], play, s["start"], s["bpm"])
     track, turned = mix.fits(mix.decode(s["file"]))                    # before the solo comes in: its bars would be turned down twice
     done, out["levels"] = mix.into(track, dry, (s["start"] - LEAD) / 1000, play, beat, drop=s["end"] / 1000 if s["place"] == "before" else None)
@@ -212,6 +212,11 @@ def mixed(s, notes, folder, name, sound=SOUND):
     alone = alone + mix.echo(alone, beat)
     mix.write(out["sampler"], mix.limit(alone * 10 ** ((-14 - mix.loudness(alone[:n // 2])) / 20)))
     return out
+
+
+def called(sound):
+    """The name of a sound inside the brackets of a file name."""
+    return re.sub(r"[\[\]]+", "", safe(re.sub(r"\.fxp$", "", os.path.basename(sound))))
 
 
 def safe(x):

@@ -477,7 +477,7 @@ function showPlan() {
   $('about').textContent = `${spot(plan)}. ${plan.liked ? '기준을 지킨 것부터, 내 라인과 닮은' : '잘된'} 순서로 ${plan.takes.length}개. 코드 ${plan.chords.join(' ')}`
   const best = plan.takes.slice(0, 6), none = best.some(t => !t.files.heard), other = best.some(t => t.sound && t.sound !== chosen)
   $('changed').hidden = !!job.going || !(none || other)
-  $('changedtext').textContent = none ? '아직 소리가 없는 솔로가 있습니다.' : '솔로 소리를 바꿨습니다. 곡 파일도 바꾼 소리로 만들어집니다.'
+  $('changedtext').textContent = none ? '아직 소리가 없는 솔로가 있습니다.' : '솔로 소리를 바꿨습니다. 곡 파일은 바꾼 소리로 따로 저장되고, 먼저 만든 파일은 그대로 남습니다.'
   $('rehear').textContent = none ? `위의 ${best.length}개 소리 만들기` : '바꾼 소리로 다시 듣기'
   $('takes').replaceChildren(...plan.takes.map(takeCard))
   plan.takes.forEach(drawRoll)
