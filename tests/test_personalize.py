@@ -659,5 +659,14 @@ class PersonalizeTest(unittest.TestCase):
             self.assertTrue(on <= {n[0] for n in x["notes"] if n[4]})
 
 
+class Home(unittest.TestCase):
+    def test_another_folder(self):
+        """JAZZ_HOME moves everything the loop and the player write, so that another computer needs no change to the code."""
+        code = "import personalize as p; c = p.Place(); print(p.BASE, c.best, c.own, c.songs, c.sessions, c.lock, sep='\\n')"
+        with tempfile.TemporaryDirectory() as d:
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env={**os.environ, "JAZZ_HOME": d, "PYTHONPATH": os.pathsep.join([os.path.dirname(p.__file__), os.environ.get("PYTHONPATH", "")])}).stdout.split()
+            self.assertEqual(out, [f"{d}/{x}" for x in ("t3_aria/ckpt/model-gen.safetensors", "two_hand/best.txt", "two_hand/own/own.json", "two_hand/data.json", "live_solo_sessions", ".gpu_lock")])
+
+
 if __name__ == "__main__":
     unittest.main()

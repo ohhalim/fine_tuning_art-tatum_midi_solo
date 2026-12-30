@@ -969,7 +969,7 @@ def sim(repo, weights, data_json, out, bits=8, every=6, temp=TEMP, ms="-", seed=
               "refused", log["refused"], flush=True)
 
 
-SESSIONS = "/Users/ohhalim/git_box/live_solo_sessions"
+SESSIONS = os.path.join(os.environ.get("JAZZ_HOME", "/Users/ohhalim/git_box"), "live_solo_sessions")
 LIKED_MS = 12000                  # a mark covers this much music before it
 
 
