@@ -15,9 +15,11 @@ func code(_ s: String) -> OSType { s.utf8.reduce(0) { $0 << 8 | OSType($1) } }
 
 let outLock = NSLock()
 func say(_ x: [String: Any]) {
-    guard let d = try? JSONSerialization.data(withJSONObject: x) else { return }
-    outLock.lock(); defer { outLock.unlock() }
-    FileHandle.standardOutput.write(d + Data([10]))
+    autoreleasepool {                                                             // CoreMIDI's thread and the one reading stdin never empty their own: 9 KB a note stayed
+        guard let d = try? JSONSerialization.data(withJSONObject: x) else { return }
+        outLock.lock(); defer { outLock.unlock() }
+        FileHandle.standardOutput.write(d + Data([10]))
+    }
 }
 
 struct Failure: Error { let text: String }
@@ -440,8 +442,10 @@ if !CommandLine.arguments.contains("--files") {                                 
 }
 Thread.detachNewThread {
     while let l = readLine() {
-        guard let m = (try? JSONSerialization.jsonObject(with: Data(l.utf8))) as? [String: Any] else { continue }
-        if m["cmd"] as? String == "keys" { act(m) } else { DispatchQueue.main.async { act(m) } }        // keys do not wait for a window being drawn
+        autoreleasepool {
+            guard let m = (try? JSONSerialization.jsonObject(with: Data(l.utf8))) as? [String: Any] else { return }
+            if m["cmd"] as? String == "keys" { act(m) } else { DispatchQueue.main.async { act(m) } }    // keys do not wait for a window being drawn
+        }
     }
     DispatchQueue.main.async { parts.values.forEach { $0.quiet() }; engine.stop(); exit(0) }
 }
