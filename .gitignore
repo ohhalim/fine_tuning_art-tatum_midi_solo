@@ -14,6 +14,7 @@ data/manifests/
 data/roles/
 data/roles_sp60/
 pijama_midis/
+midi_dataset/
 
 # 생성 산출물
 samples/
