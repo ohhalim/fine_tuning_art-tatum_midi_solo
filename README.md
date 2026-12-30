@@ -1,6 +1,8 @@
 # Realtime Jazz Partner
 
 [![tests](https://github.com/ohhalim/realtime-jazz-partner/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/ohhalim/realtime-jazz-partner/actions/workflows/tests.yml)
+[![Code license: Apache 2.0](https://img.shields.io/badge/code-Apache_2.0-blue.svg)](LICENSE)
+[![Weights license: CC BY-NC 4.0](https://img.shields.io/badge/weights-CC_BY--NC_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
 
 Realtime Jazz Partner is a personalizable model and player for live jazz improvisation. You play left-hand chords, and it improvises the right hand as MIDI, answering in about 50 ms on a MacBook. Taught about 30 minutes of your own playing, its solos move toward your note choices and timing. It is a LoRA adapter for [Aria](https://github.com/EleutherAI/aria) (about 660M parameters), run in MLX at 8 bits.
 
@@ -197,7 +199,7 @@ bash personalize.sh dry     # 모델 없이 개인화 흐름만 확인(약 20초
 ## 라이선스와 출처
 
 - 모델 가중치와 `personal/` 파일: [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). 출처 표시, 비상업적 이용만 가능
-- 코드: 라이선스 파일 아직 없음. `music_transformer/`는 MIT([LICENSE](music_transformer/LICENSE))
+- 코드: [Apache 2.0](LICENSE), 저작권 2025-2026 ohhalim. 출처를 밝히면 상업적 이용도 가능. 제외: 다른 사람의 코드를 바탕으로 한 `music_transformer/`([MIT](music_transformer/LICENSE)), Google의 `notebooks/Magenta_RT_Demo.ipynb`, 연주를 변환한 자료 `data/`
 - 학습 자료: [PiJAMA](https://zenodo.org/records/8354955)(Drew Edwards, Simon Dixon, Emmanouil Benetos. [논문](https://transactions.ismir.net/articles/10.5334/tismir.162), TISMIR 2023). 재즈 피아노 녹음을 자동으로 옮겨 적은 자료, 피아니스트 120명 2,777곡, CC BY-NC 4.0. 배포 페이지에서 받아 `midi_dataset/`에 풀며 git에는 올리지 않음. 2026-01-17부터 2026-12-30까지의 커밋에는 받은 파일이 남아 있으며 같은 조건을 따름
 - 바탕 모델: [Aria](https://github.com/EleutherAI/aria), Apache 2.0
 
@@ -404,7 +406,7 @@ In Korean.
 ## License and Attribution
 
 - **Model weights and the files in `personal/`:** [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), because of the training data. Credit required, non-commercial use only
-- **Code:** no license file has been added yet, except for `music_transformer/`, which is [MIT](music_transformer/LICENSE)
+- **Code:** [Apache 2.0](LICENSE), copyright 2025-2026 ohhalim. Not covered: `music_transformer/`, which is built on the work of others under [MIT](music_transformer/LICENSE); `notebooks/Magenta_RT_Demo.ipynb`, by Google; and `data/`, which holds processed performances
 - **Training data:** [PiJAMA](https://zenodo.org/records/8354955) (Drew Edwards, Simon Dixon, Emmanouil Benetos; [paper](https://transactions.ismir.net/articles/10.5334/tismir.162), TISMIR 2023), automatic transcriptions of jazz piano recordings, 120 pianists and 2,777 performances, CC BY-NC 4.0. Unpack it into `midi_dataset/`, which git ignores. Commits from 2026-01-17 to 2026-12-30 still contain the files, under the same license
 - **Base model:** [Aria](https://github.com/EleutherAI/aria) by Louis Bradshaw and co-authors, Apache 2.0
 
