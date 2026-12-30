@@ -262,6 +262,17 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(track(1), "One [솔로 1 b].wav")
         self.assertEqual(track(10), "One [솔로 10 a].wav")
 
+    def test_a_stop_leaves_no_half_written_track(self):
+        id = self.made()
+        write(f"{TMP}/dj/slow", "")
+        self.assertEqual(self.ask("/api/dj/mix", {"plan": id, "take": 1, "sound": "mine:a"})[0], 200)
+        self.assertTrue(until(lambda: self.desk.now["step"] == "mix"))
+        write(f"{TMP}/dj/out/{id}/One [솔로 1 a].wav.new", "half")
+        self.ask("/api/dj/stop", {})
+        self.idle()
+        self.assertEqual(self.desk.now["failed"], "멈췄습니다.")
+        self.assertEqual([x for x in os.listdir(f"{TMP}/dj/out/{id}") if "솔로" in x], [])
+
     def test_chords_that_the_user_knows(self):
         self.assertEqual(self.ask("/api/dj/chord", {"keys": [45, 55, 60, 64]}), (200, {"name": "Am7"}))
         self.assertIn("모르는 코드", self.solo(chords="Am7 H")[1]["error"])

@@ -135,6 +135,9 @@ class Desk:
                 failed = self.reason(what, "", [repr(e)])
         if failed and what == "solo":
             shutil.rmtree(f"{self.out}/.new", ignore_errors=True)
+        for x in glob.glob(f"{glob.escape(self.out)}/*/*.wav.new") if failed else ():             # what mix.write had not finished: up to 100 MB
+            with contextlib.suppress(OSError):
+                os.remove(x)
         with self.studio.lock:
             if what == "solo":
                 self.studio.morning()
