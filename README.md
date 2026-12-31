@@ -1,6 +1,6 @@
-# Realtime Jazz Partner
+# Train Your Own Realtime Jazz Partner
 
-[![tests](https://github.com/ohhalim/realtime-jazz-partner/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/ohhalim/realtime-jazz-partner/actions/workflows/tests.yml)
+[![tests](https://github.com/ohhalim/train-your-own-realtime-jazz-partner/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/ohhalim/train-your-own-realtime-jazz-partner/actions/workflows/tests.yml)
 [![Code license: Apache 2.0](https://img.shields.io/badge/code-Apache_2.0-blue.svg)](LICENSE)
 [![Weights license: CC BY-NC 4.0](https://img.shields.io/badge/weights-CC_BY--NC_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
 
@@ -14,7 +14,7 @@
 
 Under the hood it is a LoRA adapter for [Aria](https://github.com/EleutherAI/aria) (about 660M parameters), run in MLX at 8 bits. A starting model is included, so you can also play before training.
 
-🤗 [Model and personalization kit](https://huggingface.co/ohhalim/realtime-jazz-partner)  
+🤗 [Model and personalization kit](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner)  
 📖 [Documentation](#documentation) (in Korean)  
 🛠 [Development log](#development-log): how it was built, what was solved, what did not work
 
@@ -31,7 +31,7 @@ Under the hood it is a LoRA adapter for [Aria](https://github.com/EleutherAI/ari
 
 시작 모델이 들어 있어 학습 전에도 연주 가능. 디제잉용 드롭 솔로도 만듦.
 
-🤗 [모델과 개인화 꾸러미](https://huggingface.co/ohhalim/realtime-jazz-partner) · 📖 [사용 설명](#문서) · 🛠 [만든 과정](#만든-과정)
+🤗 [모델과 개인화 꾸러미](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner) · 📖 [사용 설명](#문서) · 🛠 [만든 과정](#만든-과정)
 
 > **지금 상태 (2026-12-31).** 연주, 스튜디오 화면, 개인화, 드롭 솔로 모두 동작. **사람이 듣고 좋다고 확인한 기록은 아직 없음**(`quality_claimed: false`). 본인 녹음을 가르친 모델도 아직 없음.
 
@@ -45,13 +45,13 @@ Under the hood it is a LoRA adapter for [Aria](https://github.com/EleutherAI/ari
 Apple Silicon 맥(M1 Max 32GB에서만 확인), Python 3.11 이상(3.12에서 시험), `git`, 빈 공간 약 6 GB 필요.
 
 ```bash
-git clone https://github.com/ohhalim/realtime-jazz-partner.git
-cd realtime-jazz-partner
+git clone https://github.com/ohhalim/train-your-own-realtime-jazz-partner.git
+cd train-your-own-realtime-jazz-partner
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install torch safetensors huggingface_hub
 
 # 모델과, Aria 코드·가중치를 받아 ~/jazz를 채우는 설치 프로그램
-hf download ohhalim/realtime-jazz-partner --local-dir ~/jazz-kit
+hf download ohhalim/train-your-own-realtime-jazz-partner --local-dir ~/jazz-kit
 python ~/jazz-kit/setup_personal.py ~/jazz
 pip install -e ~/jazz/t3_aria/aria mlx==0.25.2 mido==1.3.3 python-rtmidi numpy
 ```
@@ -93,11 +93,11 @@ bash scripts/run_tests.sh live_solo    # 하나만
 
 | 이름 | 내용 | 크기 | 위치 |
 |---|---|---|---|
-| Realtime Jazz Partner | 시작 모델. Aria에 붙이는 LoRA 어댑터(랭크 32) | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner) |
-| 비교용 어댑터 4개 | 피아니스트 네 명을 따로 배운 것. 본인 확인에만 사용 | 각 67 MB | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner/tree/main/personal) |
+| Train Your Own Realtime Jazz Partner | 시작 모델. Aria에 붙이는 LoRA 어댑터(랭크 32) | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner) |
+| 비교용 어댑터 4개 | 피아니스트 네 명을 따로 배운 것. 본인 확인에만 사용 | 각 67 MB | [Hugging Face](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner/tree/main/personal) |
 | Aria | 바탕 모델. 약 6.6억 파라미터 | 2.6 GB | [loubb/aria-medium-base](https://huggingface.co/loubb/aria-medium-base) |
 
-학습 방법과 자료는 [모델 설명](https://huggingface.co/ohhalim/realtime-jazz-partner#training-details)에 있음.
+학습 방법과 자료는 [모델 설명](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner#training-details)에 있음.
 
 ## 할 수 있는 것
 
@@ -261,13 +261,13 @@ At a glance:
 Requires an Apple Silicon Mac (tested only on an M1 Max with 32 GB), Python 3.11 or newer (tested with 3.12), `git` and about 6 GB of space.
 
 ```bash
-git clone https://github.com/ohhalim/realtime-jazz-partner.git
-cd realtime-jazz-partner
+git clone https://github.com/ohhalim/train-your-own-realtime-jazz-partner.git
+cd train-your-own-realtime-jazz-partner
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install torch safetensors huggingface_hub
 
 # The model, and a setup program that fetches Aria's code and weights and fills ~/jazz
-hf download ohhalim/realtime-jazz-partner --local-dir ~/jazz-kit
+hf download ohhalim/train-your-own-realtime-jazz-partner --local-dir ~/jazz-kit
 python ~/jazz-kit/setup_personal.py ~/jazz
 pip install -e ~/jazz/t3_aria/aria mlx==0.25.2 mido==1.3.3 python-rtmidi numpy
 ```
@@ -311,11 +311,11 @@ The messages these programs print are in Korean.
 
 | Name | Description | Size | Where |
 |---|---|---|---|
-| Realtime Jazz Partner | The starting model: a rank-32 LoRA adapter for Aria | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner) |
-| Four comparison adapters | Each taught on one pianist. Used only to check that your model learned you | 67 MB each | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner/tree/main/personal) |
+| Train Your Own Realtime Jazz Partner | The starting model: a rank-32 LoRA adapter for Aria | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner) |
+| Four comparison adapters | Each taught on one pianist. Used only to check that your model learned you | 67 MB each | [Hugging Face](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner/tree/main/personal) |
 | Aria | The base model, about 660M parameters | 2.6 GB | [loubb/aria-medium-base](https://huggingface.co/loubb/aria-medium-base) |
 
-Training data and steps are described in the [model card](https://huggingface.co/ohhalim/realtime-jazz-partner#training-details).
+Training data and steps are described in the [model card](https://huggingface.co/ohhalim/train-your-own-realtime-jazz-partner#training-details).
 
 ## Features
 
@@ -460,10 +460,10 @@ In Korean.
 
 ```bibtex
 @software{ohhalim2026realtimejazzpartner,
-  title  = {Realtime Jazz Partner: add your own MIDI and its style changes toward yours},
+  title  = {Train Your Own Realtime Jazz Partner: add your own MIDI and its style changes toward yours},
   author = {ohhalim},
   year   = {2026},
-  url    = {https://github.com/ohhalim/realtime-jazz-partner}
+  url    = {https://github.com/ohhalim/train-your-own-realtime-jazz-partner}
 }
 
 @inproceedings{bradshawscaling,

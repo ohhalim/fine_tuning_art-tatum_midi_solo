@@ -132,7 +132,7 @@ Colab 세션 제한(12시간)을 피하려면 RunPod 사용
 
 ```bash
 # SSH 접속 후
-git clone https://github.com/ohhalim/realtime-jazz-partner.git
+git clone https://github.com/ohhalim/train-your-own-realtime-jazz-partner.git
 cd fine_tuning_art-tatum_midi_solo
 
 # JAX GPU 설치
