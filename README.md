@@ -40,6 +40,33 @@ Under the hood it is a LoRA adapter for [Aria](https://github.com/EleutherAI/ari
 - 모델: [Aria](https://github.com/EleutherAI/aria)(약 6.6억 파라미터)에 직접 만든 LoRA 어댑터를 붙여 MLX 8비트로 실행
 - 기간: 2025-11 ~ 2026-12, 1인 프로젝트
 
+## 무엇이 다른가
+
+**대부분의 음악 모델은 누구에게나 똑같이 연주함. 이 모델은 *나*를 다시 배우도록 만든 것.**
+
+- **내 MIDI로 배움.** 내 연주 약 30분, 내 맥에서 한두 시간. 클라우드도 업로드도 없음
+- **나를 배웠다는 것을 증명해야 함.** 따로 빼 둔 내 연주로 다른 피아니스트의 모델과 비교하고, 불합격이면 쓰지 않음
+- **내가 친 뒤가 아니라 치는 동안 솔로를 함.** 코드를 치면 그 위에서 솔로가 이어지고 약 0.05초 만에 반응. 코드를 바꾸면 아직 울리지 않은 음을 다시 씀
+- **소리가 아니라 음을 씀.** 솔로가 MIDI라서 소리를 직접 고르고 음 하나하나를 고칠 수 있음
+
+### 다른 시스템과 비교
+
+| | 이 프로젝트 | Magenta RealTime 2, 3 | Aria | JAM_BOT |
+|---|---|---|---|---|
+| 출력 | MIDI | 오디오 | MIDI | MIDI |
+| 용도 | 내가 치는 왼손 위에서 재즈 솔로 즉흥연주 | 글·오디오·MIDI로 조종하는 실시간 오디오(2), 오디오 반주(3) | 피아노 연주 이어 쓰기 | 연주자 한 명(Jordan Rudess)과 무대에서 즉흥연주 |
+| *내* 연주 배우기 | 꾸러미 포함. 내 MIDI를 넣으면 내 모델이 나옴 | "앞으로 지원 예정"이라고 안내 | 학습 코드 공개. README에 개인화 꾸러미 설명은 없음 | 그 연주자의 연습 녹음으로 학습. 자료는 비공개 |
+| 실시간 실행 | Apple Silicon 맥(M1 Max에서 시험) | Apple Silicon 맥 | Apple Silicon 맥용 시연 프로그램 | NVIDIA RTX 4090 |
+
+각 프로젝트의 README와 논문 기준(2026년 12월): [Magenta RealTime](https://github.com/magenta/magenta-realtime) · [Aria](https://github.com/EleutherAI/aria) · [JAM_BOT](https://zenodo.org/records/17706584). 연주자 한 명을 배운 모델이라는 발상은 새것이 아니며, JAM_BOT이 매진된 공연에서 먼저 보여 줌. 이 프로젝트가 더한 것은 집에서 내 MIDI로 직접 학습시키는 재즈용 모델과, 정말 나를 배웠는지 가리는 시험. Magenta RealTime처럼 여러 스타일의 완성된 소리를 만들지는 않음.
+
+### 한 사람이 맥북 한 대로 만든 것
+
+- **약 6.6억 파라미터 모델의 노트북 실시간 즉흥연주**: 64분 연속 연주에서 음 28,132개 가운데 늦어서 버린 음 0
+- **개인화 전 과정**: MIDI 폴더에서 시험을 마친 연주용 모델까지 1시간 43분
+- **연주자를 가려내는 시험**: 피아니스트 4명 중 3명을 알아봄. 남을 본인으로 착각한 것은 12번 중 2번
+- **번호를 붙인 실험 152개**(실패 포함)와 단위 시험 1,300여 개
+
 ## 설치
 
 Apple Silicon 맥(M1 Max 32GB에서만 확인), Python 3.11 이상(3.12에서 시험), `git`, 빈 공간 약 6 GB 필요.
@@ -237,6 +264,33 @@ bash personalize.sh dry     # 모델 없이 개인화 흐름만 확인(약 20초
 ---
 
 </details>
+
+## What makes it different
+
+**Most music models play the same for everyone. This one is built to be retrained on *you*.**
+
+- **It learns from your own MIDI.** About 30 minutes of your playing and one to two hours on your own Mac. No cloud, no upload.
+- **It has to prove it learned you.** The new model is compared with models of other pianists on playing of yours that was kept aside. If it fails, it is not used.
+- **It solos while you play, not after you.** You play the chords and the solo runs over them, reacting in about 50 ms. Change the chord and it rewrites the notes that have not sounded yet.
+- **It writes notes, not audio.** The solo is MIDI, so you choose the sound and can edit every note.
+
+### Next to other systems
+
+| | This project | Magenta RealTime 2 and 3 | Aria | JAM_BOT |
+|---|---|---|---|---|
+| Output | MIDI | Audio | MIDI | MIDI |
+| Made for | Improvising a jazz solo over your left hand, while you play | Live audio steered by text, audio and MIDI (2), or accompanying audio (3) | Continuing a piano performance | Improvising on stage with one artist, Jordan Rudess |
+| Learning *your* playing | Kit included: your MIDI in, your model out | "Future updates will support supervised fine-tuning" | Training code is public; its README describes no personalization kit | Trained on that artist's practice sessions; the data is not released |
+| Real time on | Apple Silicon Mac (tested on an M1 Max) | Apple Silicon Mac | Demo for Apple Silicon Mac | NVIDIA RTX 4090 |
+
+From each project's README or paper, December 2026: [Magenta RealTime](https://github.com/magenta/magenta-realtime) · [Aria](https://github.com/EleutherAI/aria) · [JAM_BOT](https://zenodo.org/records/17706584). A model trained on one player is not a new idea: JAM_BOT took one to a sold-out concert. What this project adds is a jazz version you can train at home on your own MIDI, with a test of whether it learned you. It does not make finished sound in many styles, as Magenta RealTime does.
+
+### Built by one person on one MacBook
+
+- **A model of about 660M parameters improvising live on a laptop**: 64 minutes without a break, none of 28,132 notes dropped for being late
+- **The whole personalization loop**: from a folder of MIDI files to a tested, playable model in 1 hour 43 minutes
+- **A test that tells players apart**: it recognized 3 of 4 pianists, and took 2 of 12 wrong pairings for a match
+- **152 numbered experiments**, failures included, and about 1,300 unit tests
 
 This project contains:
 
