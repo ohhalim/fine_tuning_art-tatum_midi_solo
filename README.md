@@ -4,7 +4,7 @@
 [![Code license: Apache 2.0](https://img.shields.io/badge/code-Apache_2.0-blue.svg)](LICENSE)
 [![Weights license: CC BY-NC 4.0](https://img.shields.io/badge/weights-CC_BY--NC_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
 
-## Add your own MIDI data, and its style changes toward *yours*.
+## A real-time jazz improvisation partner. Add your own MIDI data, and its style changes toward *yours*.
 
 1. **Add your MIDI.** About 30 minutes of your own two-handed playing: one long take or separate tunes.
 2. **Train.** It fine-tunes on your playing in one to two hours, on your own Mac. Your MIDI is not uploaded anywhere.
@@ -21,7 +21,7 @@ Under the hood it is a LoRA adapter for [Aria](https://github.com/EleutherAI/ari
 <details>
 <summary><b>🇰🇷 한국어로 보기 (Korean)</b></summary>
 
-## 내 MIDI 데이터를 추가하면, 연주 스타일이 내 쪽으로 바뀌는 실시간 재즈 파트너
+## 실시간 재즈 즉흥연주 파트너. 내 MIDI 데이터를 추가하면 연주 스타일이 내 쪽으로 바뀜
 
 1. **내 MIDI 넣기.** 내가 양손으로 친 연주 약 30분. 한 번에 길게 친 파일도, 곡마다 나눈 파일도 가능
 2. **학습.** 내 맥에서 한두 시간 동안 내 연주를 배움. 내 MIDI는 어디에도 올리지 않음
