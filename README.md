@@ -1,21 +1,37 @@
-# Realtime Jazz Partner
+# Improvise Like Me
 
-[![tests](https://github.com/ohhalim/realtime-jazz-partner/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/ohhalim/realtime-jazz-partner/actions/workflows/tests.yml)
+[![tests](https://github.com/ohhalim/improvise-like-me/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/ohhalim/improvise-like-me/actions/workflows/tests.yml)
 [![Code license: Apache 2.0](https://img.shields.io/badge/code-Apache_2.0-blue.svg)](LICENSE)
 [![Weights license: CC BY-NC 4.0](https://img.shields.io/badge/weights-CC_BY--NC_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
 
-Realtime Jazz Partner is a personalizable model and player for live jazz improvisation. You play left-hand chords, and it improvises the right hand as MIDI, answering in about 50 ms on a MacBook. Taught about 30 minutes of your own playing, its solos move toward your note choices and timing. It is a LoRA adapter for [Aria](https://github.com/EleutherAI/aria) (about 660M parameters), run in MLX at 8 bits.
+## Give it your MIDI. Get a real-time jazz partner trained on *you*.
 
-🤗 [Model and personalization kit](https://huggingface.co/ohhalim/realtime-jazz-partner)  
+1. **Drop in your MIDI.** About 30 minutes of your own two-handed playing: one long take or separate tunes.
+2. **Train.** It fine-tunes on your playing in one to two hours, on your own Mac. Your MIDI is not uploaded anywhere.
+3. **Jam.** You play left-hand chords, and your model improvises the right-hand solo live, answering in about 50 ms.
+
+**Did it really learn *you*?** With about 30 minutes to work with, it sets some of your playing aside and tests whether learning from you predicts it better than models taught on other pianists do. A model that fails is not used, and one command takes you back.
+
+Under the hood it is a LoRA adapter for [Aria](https://github.com/EleutherAI/aria) (about 660M parameters), run in MLX at 8 bits. A starting model is included, so you can also play before training.
+
+🤗 [Model and personalization kit](https://huggingface.co/ohhalim/improvise-like-me)  
 📖 [Documentation](#documentation) (in Korean)  
 🛠 [Development log](#development-log): how it was built, what was solved, what did not work
 
 <details>
 <summary><b>🇰🇷 한국어로 보기 (Korean)</b></summary>
 
-나에게 맞출 수 있는 실시간 재즈 즉흥연주 모델과 프로그램. 왼손으로 코드를 치면 AI가 오른손 솔로를 약 0.05초 만에 바로 이어서 연주하며, 맥 한 대에서 실행. 내 연주 약 30분을 가르치면 솔로가 내 음 선택과 타이밍 쪽으로 이동. 디제잉용 드롭 솔로도 만듦.
+## 내 MIDI를 넣으면, 나를 배운 실시간 재즈 파트너가 됨
 
-🤗 [모델과 개인화 꾸러미](https://huggingface.co/ohhalim/realtime-jazz-partner) · 📖 [사용 설명](#문서) · 🛠 [만든 과정](#만든-과정)
+1. **내 MIDI 넣기.** 내가 양손으로 친 연주 약 30분. 한 번에 길게 친 파일도, 곡마다 나눈 파일도 가능
+2. **학습.** 내 맥에서 한두 시간 동안 내 연주를 배움. 내 MIDI는 어디에도 올리지 않음
+3. **함께 연주.** 왼손으로 코드를 치면 내 모델이 오른손 솔로를 약 0.05초 만에 바로 이어서 연주
+
+**정말 나를 배웠는가.** 연주가 30분쯤 있으면 일부를 빼 두고, 나를 배운 모델이 다른 피아니스트를 배운 모델보다 그 부분을 잘 맞히는지 확인. 불합격이면 쓰지 않고, 명령 하나로 되돌림.
+
+시작 모델이 들어 있어 학습 전에도 연주 가능. 디제잉용 드롭 솔로도 만듦.
+
+🤗 [모델과 개인화 꾸러미](https://huggingface.co/ohhalim/improvise-like-me) · 📖 [사용 설명](#문서) · 🛠 [만든 과정](#만든-과정)
 
 > **지금 상태 (2026-12-31).** 연주, 스튜디오 화면, 개인화, 드롭 솔로 모두 동작. **사람이 듣고 좋다고 확인한 기록은 아직 없음**(`quality_claimed: false`). 본인 녹음을 가르친 모델도 아직 없음.
 
@@ -29,37 +45,38 @@ Realtime Jazz Partner is a personalizable model and player for live jazz improvi
 Apple Silicon 맥(M1 Max 32GB에서만 확인), Python 3.11 이상(3.12에서 시험), `git`, 빈 공간 약 6 GB 필요.
 
 ```bash
-git clone https://github.com/ohhalim/realtime-jazz-partner.git
-cd realtime-jazz-partner
+git clone https://github.com/ohhalim/improvise-like-me.git
+cd improvise-like-me
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install torch safetensors huggingface_hub
 
 # 모델과, Aria 코드·가중치를 받아 ~/jazz를 채우는 설치 프로그램
-hf download ohhalim/realtime-jazz-partner --local-dir ~/jazz-kit
+hf download ohhalim/improvise-like-me --local-dir ~/jazz-kit
 python ~/jazz-kit/setup_personal.py ~/jazz
 pip install -e ~/jazz/t3_aria/aria mlx==0.25.2 mido==1.3.3 python-rtmidi numpy
 ```
 
 ## 빠른 시작
 
-### 연주
+### 1. 내 MIDI로 학습
 
-MIDI 건반을 연결하고 실행. 솔로는 `live solo out`, 왼손은 `live solo left`라는 MIDI 포트로 나가므로 악기 프로그램이나 DAW에서 받아 소리를 냄.
+내가 양손으로 친 연주 약 30분을 MIDI 파일로 `~/jazz/recordings`에 넣음. 길게 친 파일 하나나 나눠 친 녹음 세 개 이상, 여러 곡이면 더 좋고, 왼손은 나중에 함께 칠 때와 같은 방식. MIDI로 내보낼 수 있는 프로그램이면 무엇이든 가능. `left`와 `right`라는 이름으로 트랙을 나눈 파일이 가장 정확하고, 한 트랙에 양손이 있으면 규칙으로 나누므로 일부 틀림.
+
+```bash
+export JAZZ_HOME=~/jazz
+python scripts/own_playing.py read $JAZZ_HOME/recordings $JAZZ_HOME/two_hand/own/own.json   # 파일 점검
+python scripts/personalize.py          # 한두 시간. 확인을 모두 통과할 때만 내 모델로 교체
+python scripts/personalize.py undo     # 이전 모델로 되돌리기
+```
+
+### 2. 내 모델과 연주
+
+MIDI 건반을 연결하고 실행. 학습 전에는 시작 모델로 연주. 솔로는 `live solo out`, 왼손은 `live solo left`라는 MIDI 포트로 나가므로 악기 프로그램이나 DAW에서 받아 소리를 냄.
 
 ```bash
 export JAZZ_HOME=~/jazz
 python scripts/live_solo.py play $JAZZ_HOME/t3_aria/aria \
     "$(cat $JAZZ_HOME/two_hand/best.txt)" auto virtual
-```
-
-### 내 연주 가르치기
-
-양손 연주 약 30분을 MIDI 파일로 `~/jazz/recordings`에 넣고 실행. 여러 곡, 나중에 함께 칠 때와 같은 방식의 왼손.
-
-```bash
-python scripts/own_playing.py read $JAZZ_HOME/recordings $JAZZ_HOME/two_hand/own/own.json
-python scripts/personalize.py          # 한두 시간. 확인을 모두 통과할 때만 모델 교체
-python scripts/personalize.py undo     # 이전 모델로 되돌리기
 ```
 
 ### 시험
@@ -76,22 +93,22 @@ bash scripts/run_tests.sh live_solo    # 하나만
 
 | 이름 | 내용 | 크기 | 위치 |
 |---|---|---|---|
-| Realtime Jazz Partner | 시작 모델. Aria에 붙이는 LoRA 어댑터(랭크 32) | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner) |
-| 비교용 어댑터 4개 | 피아니스트 네 명을 따로 배운 것. 본인 확인에만 사용 | 각 67 MB | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner/tree/main/personal) |
+| Improvise Like Me | 시작 모델. Aria에 붙이는 LoRA 어댑터(랭크 32) | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/improvise-like-me) |
+| 비교용 어댑터 4개 | 피아니스트 네 명을 따로 배운 것. 본인 확인에만 사용 | 각 67 MB | [Hugging Face](https://huggingface.co/ohhalim/improvise-like-me/tree/main/personal) |
 | Aria | 바탕 모델. 약 6.6억 파라미터 | 2.6 GB | [loubb/aria-medium-base](https://huggingface.co/loubb/aria-medium-base) |
 
-학습 방법과 자료는 [모델 설명](https://huggingface.co/ohhalim/realtime-jazz-partner#training-details)에 있음.
+학습 방법과 자료는 [모델 설명](https://huggingface.co/ohhalim/improvise-like-me#training-details)에 있음.
 
 ## 할 수 있는 것
 
 | 기능 | 내용 | 실행 | 설명서 |
 |---|---|---|---|
+| 개인화 | 내 양손 녹음 약 30분이나 고른 피아니스트를 학습. 나빠지지 않았을 때만 모델 교체, 한 번에 되돌리기 | `personalize.sh` | [PERSONALIZE](docs/PERSONALIZE.md) |
+| 본인 확인 | 새 모델이 정말 나를 배웠는지, 다른 피아니스트 모델과 비교해 판정 | `personalize.sh whose` | [PERSONALIZE](docs/PERSONALIZE.md) |
 | 실시간 연주 | 왼손을 듣고 오른손 솔로를 한 음씩 생성. 왼손이 8초 쉬면 솔로도 멈추고, 다시 치면 이어짐 | `play.sh` | [LIVE_SOLO](docs/LIVE_SOLO.md) |
 | 번갈아 솔로 | 정한 건반 위쪽을 내가 치면 AI는 쉬고, 멈추면 이어받음 | `SPLIT=72 play.sh` | [LIVE_SOLO](docs/LIVE_SOLO.md) |
 | 곡에 맞춰 연주 | 틀어 놓은 곡의 빠르기를 적고 박을 네 번쯤 눌러 주면 솔로가 그 박을 따름 | `BPM=126 play.sh` | [DJ_SOLO](docs/DJ_SOLO.md) |
 | 스튜디오 화면 | 웹 화면 하나에서 연주, 세럼 소리 편집, 피아니스트 선택, 학습 | `studio.sh` | [STUDIO](docs/STUDIO.md) |
-| 개인화 | 내 양손 녹음 약 30분이나 고른 피아니스트를 학습. 나빠지지 않았을 때만 모델 교체, 한 번에 되돌리기 | `personalize.sh` | [PERSONALIZE](docs/PERSONALIZE.md) |
-| 본인 확인 | 새 모델이 정말 나를 배웠는지, 다른 피아니스트 모델과 비교해 판정 | `personalize.sh whose` | [PERSONALIZE](docs/PERSONALIZE.md) |
 | 드롭 솔로 | rekordbox에서 분석한 곡의 드롭 앞에 들어갈 솔로 32개를 만들어 순서를 매기고, 고른 것을 곡 파일에 넣어 저장 | `scripts/dj/make.py`, 스튜디오의 디제잉 화면 | [DJ_SOLO](docs/DJ_SOLO.md) |
 | 자동 채점 | 솔로가 왼손과 어울리는지, 선율이 자연스러운지, 되풀이가 많은지, 박이 맞는지를 실제 연주 기준과 비교 | `scripts/solo_judge.py` | [실험 기록](docs/experiments/TWO_HAND_OVERFIT.md) |
 
@@ -99,11 +116,25 @@ bash scripts/run_tests.sh live_solo    # 하나만
 
 왼손(건반·자판·화면) → 친 음과 만든 음을 한 음열로 → Aria + LoRA → 연주 규칙(늦은 음 버리기, 쉬기, 화음) → 소리. 개인화는 내 녹음으로 LoRA를 약 300회 학습하고, 실제 시간 채점에 합격할 때만 모델을 바꿈. 그림은 영어 본문의 [How it works](#how-it-works).
 
+- 개인화: 큰 모델은 그대로 두고 작은 어댑터만 학습. 확인용 녹음을 따로 빼 두고, 채점에 떨어지면 교체하지 않음
 - 양손 구분: 왼손은 피아노, 오른손은 기타 토큰으로 바꿔 한 음열에 넣음. 모델은 두 손을 다른 악기로 보고 오른손만 이어 씀
 - 반응: 새 왼손 음이 들어오면 아직 울리지 않은 계획을 버리고 다시 만듦. 왼손 소리를 30 ms 늦춰 두 손을 맞춤
-- 개인화: 큰 모델은 그대로 두고 작은 어댑터만 학습. 확인용 녹음을 따로 빼 두고, 채점에 떨어지면 교체하지 않음
 
 ## 평가
+
+### 정말 그 사람을 배우는가
+
+사용자 대신 피아니스트의 녹음으로 시험. 괄호는 95% 구간.
+
+| 질문 | 결과 |
+|---|---|
+| 그 사람이 친 다른 곡을 다른 피아니스트의 모델보다 잘 맞히는가 | 4명 중 3명. 남을 본인으로 착각한 것은 12번 중 2번 |
+| 솔로가 그 사람 쪽으로 움직이는가(음정과 음 간격의 거리) | 네 명에서 24% [13, 28], 다른 네 명에서 25% [1, 34] 가까워짐. 여덟 명 중 두 명은 거의 움직이지 않음 |
+| 그중 본인만의 몫은 얼마인가 | 정해지지 않음. 앞의 네 명 8%p [−0, +14], 다른 네 명 44%p [+15, +57]. 다른 피아니스트를 배워도 거리가 일부 줄어듦 |
+
+공개한 파일로 빈 폴더에서 전 과정을 한 번 실행: 피아니스트 한 명의 곡 7개, 1시간 43분, 모든 확인 합격, 되돌리기 정상.
+
+### 실시간 연주
 
 실제 시간 연주 720구간, 소리 없음, M1 Max 32GB. 통과율은 실제 피아니스트의 연주로 정한 기준을 넘은 구간의 비율. 왼손은 학습에서 뺀 한 피아니스트(Barry Harris)의 곡 3개에서 가져왔고, 줄마다 180구간.
 
@@ -209,8 +240,8 @@ bash personalize.sh dry     # 모델 없이 개인화 흐름만 확인(약 20초
 
 This project contains:
 
-- **Live playing**: a real-time engine that listens to the left hand and writes the solo note by note
 - **Personalization**: training on your own recordings, with a check that the model learned *you* and not pianists in general
+- **Live playing**: a real-time engine that listens to the left hand and writes the solo note by note
 - **Studio**: a web page to play, edit the Serum sound, choose a pianist and train
 - **Drop solos**: a tool that writes a solo for the bars before the drop of a DJ track
 - **An automatic judge** that compares solos with real pianists' playing
@@ -230,37 +261,38 @@ At a glance:
 Requires an Apple Silicon Mac (tested only on an M1 Max with 32 GB), Python 3.11 or newer (tested with 3.12), `git` and about 6 GB of space.
 
 ```bash
-git clone https://github.com/ohhalim/realtime-jazz-partner.git
-cd realtime-jazz-partner
+git clone https://github.com/ohhalim/improvise-like-me.git
+cd improvise-like-me
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install torch safetensors huggingface_hub
 
 # The model, and a setup program that fetches Aria's code and weights and fills ~/jazz
-hf download ohhalim/realtime-jazz-partner --local-dir ~/jazz-kit
+hf download ohhalim/improvise-like-me --local-dir ~/jazz-kit
 python ~/jazz-kit/setup_personal.py ~/jazz
 pip install -e ~/jazz/t3_aria/aria mlx==0.25.2 mido==1.3.3 python-rtmidi numpy
 ```
 
 ## Quickstart
 
-### Play
+### 1. Train it on your MIDI
 
-Connect a MIDI keyboard and run the player. The solo comes out of a MIDI port named `live solo out` and your left hand out of `live solo left`; connect both to a synth or a DAW.
+Put about 30 minutes of your own two-handed playing into `~/jazz/recordings` as MIDI files: one long take or separate recordings (at least three), better several tunes, with the kind of left hand you will use when playing with it. Any program that exports MIDI will do. Files with one track named `left` and one named `right` work best; if both hands are on one track, they are split by rule, with some mistakes.
+
+```bash
+export JAZZ_HOME=~/jazz
+python scripts/own_playing.py read $JAZZ_HOME/recordings $JAZZ_HOME/two_hand/own/own.json   # checks your files
+python scripts/personalize.py          # one to two hours; your model is used only if every check passes
+python scripts/personalize.py undo     # back to the model before
+```
+
+### 2. Play with your model
+
+Connect a MIDI keyboard and run the player. Before training it plays the starting model. The solo comes out of a MIDI port named `live solo out` and your left hand out of `live solo left`; connect both to a synth or a DAW.
 
 ```bash
 export JAZZ_HOME=~/jazz
 python scripts/live_solo.py play $JAZZ_HOME/t3_aria/aria \
     "$(cat $JAZZ_HOME/two_hand/best.txt)" auto virtual
-```
-
-### Teach it your playing
-
-Put about 30 minutes of your two-handed playing into `~/jazz/recordings` as MIDI files: several tunes, with the kind of left hand you will use when playing with it.
-
-```bash
-python scripts/own_playing.py read $JAZZ_HOME/recordings $JAZZ_HOME/two_hand/own/own.json
-python scripts/personalize.py          # one to two hours; replaces the model only if every check passes
-python scripts/personalize.py undo     # back to the model before
 ```
 
 ### Run the tests
@@ -279,22 +311,22 @@ The messages these programs print are in Korean.
 
 | Name | Description | Size | Where |
 |---|---|---|---|
-| Realtime Jazz Partner | The starting model: a rank-32 LoRA adapter for Aria | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner) |
-| Four comparison adapters | Each taught on one pianist. Used only to check that your model learned you | 67 MB each | [Hugging Face](https://huggingface.co/ohhalim/realtime-jazz-partner/tree/main/personal) |
+| Improvise Like Me | The starting model: a rank-32 LoRA adapter for Aria | 67 MB | [Hugging Face](https://huggingface.co/ohhalim/improvise-like-me) |
+| Four comparison adapters | Each taught on one pianist. Used only to check that your model learned you | 67 MB each | [Hugging Face](https://huggingface.co/ohhalim/improvise-like-me/tree/main/personal) |
 | Aria | The base model, about 660M parameters | 2.6 GB | [loubb/aria-medium-base](https://huggingface.co/loubb/aria-medium-base) |
 
-Training data and steps are described in the [model card](https://huggingface.co/ohhalim/realtime-jazz-partner#training-details).
+Training data and steps are described in the [model card](https://huggingface.co/ohhalim/improvise-like-me#training-details).
 
 ## Features
 
 | Feature | What it does | Run | Guide |
 |---|---|---|---|
+| Personalization | Learns about 30 minutes of your two-handed playing, or a pianist you choose. The model is replaced only if it did not get worse, and one command goes back | `personalize.sh` | [PERSONALIZE](docs/PERSONALIZE.md) |
+| "Is it me?" check | Decides whether the new model really learned you, by comparing it with models of other pianists | `personalize.sh whose` | [PERSONALIZE](docs/PERSONALIZE.md) |
 | Live playing | Listens to the left hand and writes the right-hand solo note by note. If the left hand rests for 8 seconds, the solo stops too; play again and it goes on | `play.sh` | [LIVE_SOLO](docs/LIVE_SOLO.md) |
 | Trading solos | While you play above a chosen key the AI rests; when you stop, it takes over | `SPLIT=72 play.sh` | [LIVE_SOLO](docs/LIVE_SOLO.md) |
 | Playing to a track | Give the tempo of the track that is playing and tap the beat about four times; the solo follows it | `BPM=126 play.sh` | [DJ_SOLO](docs/DJ_SOLO.md) |
 | Studio page | One web page to play, edit the Serum sound, choose a pianist and train | `studio.sh` | [STUDIO](docs/STUDIO.md) |
-| Personalization | Learns about 30 minutes of your two-handed playing, or a pianist you choose. The model is replaced only if it did not get worse, and one command goes back | `personalize.sh` | [PERSONALIZE](docs/PERSONALIZE.md) |
-| "Is it me?" check | Decides whether the new model really learned you, by comparing it with models of other pianists | `personalize.sh whose` | [PERSONALIZE](docs/PERSONALIZE.md) |
 | Drop solos | Makes 32 solos for the bars before the drop of a track analyzed in rekordbox, ranks them, and writes the chosen one into a copy of the track | `scripts/dj/make.py`, or the DJ page of the studio | [DJ_SOLO](docs/DJ_SOLO.md) |
 | Automatic judge | Compares each solo with real playing: does it fit the left hand, is the melody natural, does it loop, is it on the beat | `scripts/solo_judge.py` | [Experiments](docs/experiments/TWO_HAND_OVERFIT.md) |
 
@@ -313,11 +345,25 @@ flowchart LR
     J -->|fail| K["Keep the current model"]
 ```
 
+- **Personalization.** The large model stays as it is and only a small adapter learns. Some recordings are kept aside for checking, and a model that fails the checks is not used.
 - **Two hands as two instruments.** The left hand is written with piano tokens and the right hand with guitar tokens, in one sequence. The model hears two instruments and continues only the right hand.
 - **Fast answers.** When a new left-hand note arrives, planned notes that have not sounded yet are thrown away and written again. The sound of the left hand is held back 30 ms so that the hands land together.
-- **Personalization.** The large model stays as it is and only a small adapter learns. Some recordings are kept aside for checking, and a model that fails the checks is not used.
 
 ## Evaluation
+
+### Does it learn the person?
+
+Measured with recordings of professional pianists standing in for the user. Values in brackets are 95% intervals.
+
+| Question | Result |
+|---|---|
+| Does it predict that person's unheard tunes better than models taught on other pianists? | Yes for 3 of 4 pianists. Of 12 wrong pairings, 2 were mistaken for a match |
+| Do the solos move toward that person? (distance of intervals and note spacing) | 24% closer [13, 28] in four pianists, 25% [1, 34] in four others. Two of those eight barely moved |
+| How much of that is specific to the person? | Not settled: 8 points [−0, +14] in the first four, 44 points [+15, +57] in the others. Learning from *any* pianist also closes part of the distance |
+
+The whole loop was also run once from an empty folder with the published files and seven tunes of one pianist: 1 hour 43 minutes, every check passed, and `undo` worked.
+
+### Real-time playing
 
 720 passages played in real time without sound on an M1 Max (32 GB). The rates are the share of passages above a line set from real pianists' playing. The left hands come from three tunes by one pianist (Barry Harris) that were kept out of training, 180 passages for each row.
 
@@ -413,11 +459,11 @@ In Korean.
 ## Citation
 
 ```bibtex
-@software{ohhalim2026realtimejazzpartner,
-  title  = {Realtime Jazz Partner: a personalizable real-time jazz improvisation model},
+@software{ohhalim2026improviselikeme,
+  title  = {Improvise Like Me: a real-time jazz partner trained on your own MIDI},
   author = {ohhalim},
   year   = {2026},
-  url    = {https://github.com/ohhalim/realtime-jazz-partner}
+  url    = {https://github.com/ohhalim/improvise-like-me}
 }
 
 @inproceedings{bradshawscaling,

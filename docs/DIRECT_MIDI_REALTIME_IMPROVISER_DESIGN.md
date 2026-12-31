@@ -2,7 +2,7 @@
 
 - 작성일: 2026-09-03
 - 상태: 선행연구 반영 설계 초안
-- 관련 이슈: [#1472 직접 MIDI 실시간 즉흥연주 런타임 설계](https://github.com/ohhalim/realtime-jazz-partner/issues/1472)
+- 관련 이슈: [#1472 직접 MIDI 실시간 즉흥연주 런타임 설계](https://github.com/ohhalim/improvise-like-me/issues/1472)
 - 선행연구 조사: [`RESEARCH.md`](../exa-results/music-ml-improvisation-landscape-2026-09-03/RESEARCH.md)
 
 ## 1. Decision
